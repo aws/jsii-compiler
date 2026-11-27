@@ -209,6 +209,13 @@ for (const [name, ruleSet] of Object.entries(baseTsconfigs)) {
 // Remove TypeScript devDependency (it's a direct/normal dependency here)
 project.deps.removeDependency('typescript');
 
+// Code imports TypeScript as `#typescript`, so the jsii 7.x lines (which map it to the TypeScript 7 package) only differ
+// from this branch in the mapping here.
+project.package.addField('imports', {
+  '#typescript': 'typescript',
+  '#typescript/*': 'typescript/*',
+});
+
 // Run tests with swc instead of ts-jest. swc doesn't type-check, so the test suite is type-checked with `tsc` before
 // the tests run (see `typecheckTests`).
 project.deps.removeDependency('ts-jest');
@@ -283,6 +290,8 @@ project.tsconfigDev.addExclude('negatives/**/*.ts');
 // The root tsconfig is composite, so the test project must list the src files that tests import
 project.tsconfigDev.addInclude('../src/**/*.ts');
 project.eslint?.addIgnorePattern('test/negatives/**/*.ts');
+// Treat `#typescript` as internal, so import ordering is the same on every release line.
+project.tryFindObjectFile('.eslintrc.json')?.patch(JsonPatch.add('/settings/import~1internal-regex', '^#'));
 
 // Customize ESLint rules
 project.tsconfigDev.addInclude('build-tools/**/*.ts');
