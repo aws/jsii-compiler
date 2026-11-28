@@ -291,16 +291,18 @@ describe('leftover usage of deprecated types', () => {
 });
 
 describe('a class merged with an interface', () => {
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3012
   test.each([
     [
       'a deprecated base class of the class',
       `
         ${DEPRECATED}
         export class Base {}
+        export interface IRetained {}
         export class Klass extends Base {}
-        export interface Klass { readonly extra: string }
+        export interface Klass extends IRetained { readonly extra: string }
       `,
+      'class Klass {',
+      'interface Klass extends IRetained {',
     ],
     [
       'a deprecated base class that is replaced by its own base class',
@@ -311,6 +313,8 @@ describe('a class merged with an interface', () => {
         export class Klass extends Base {}
         export interface Klass { readonly extra: string }
       `,
+      'class Klass extends Root {',
+      'interface Klass {',
     ],
     [
       'a deprecated class that the interface extends',
@@ -320,9 +324,14 @@ describe('a class merged with an interface', () => {
         export class Klass {}
         export interface Klass extends Base {}
       `,
+      'class Klass {',
+      'interface Klass {',
     ],
-  ])('fails when it has %s', (_, source) => {
-    expect(() => strip(source)).toThrow('Expected a ClassDeclaration, found a InterfaceDeclaration');
+  ])('strips %s', (_, source, classDeclaration, interfaceDeclaration) => {
+    const output = declarations(strip(source));
+    expect(output).toContain(classDeclaration);
+    expect(output).toContain(interfaceDeclaration);
+    expect(output).not.toMatch(/\bBase\b/);
   });
 });
 

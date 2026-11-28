@@ -124,21 +124,20 @@ export class DeprecatedRemover {
       // For classes, we erase `@deprecated` base classes, replacing as needed
       const additionalInterfaces = new Set<string>();
       if (isClassType(typeInfo) && typeInfo.base != null && strippedFqns.has(typeInfo.base)) {
+        const strippedBase = bindings.getClassRelatedNode(assembly.types[typeInfo.base] as ClassType)!;
         while (typeInfo.base != null && strippedFqns.has(typeInfo.base)) {
           const oldBase = assembly.types[typeInfo.base] as ClassType;
           if (oldBase.interfaces) for (const addFqn of oldBase.interfaces) additionalInterfaces.add(addFqn);
           typeInfo.base = replaceWithClass.get(typeInfo.base);
         }
+        const baseType = typeInfo.base ? assembly.types[typeInfo.base] : undefined;
         this.transformations.push(
-          typeInfo.base != null
-            ? Transformation.replaceBaseClass(
-                this.typeChecker,
-                bindings.getClassRelatedNode(typeInfo)!,
-                typeInfo.base in assembly.types
-                  ? bindings.getClassRelatedNode(assembly.types[typeInfo.base] as ClassType) ?? typeInfo.base
-                  : typeInfo.base,
-              )
-            : Transformation.removeBaseClass(this.typeChecker, bindings.getClassRelatedNode(typeInfo)!),
+          Transformation.replaceBaseClass(
+            this.typeChecker,
+            bindings.getClassRelatedNode(typeInfo)!,
+            strippedBase,
+            baseType && isClassType(baseType) ? bindings.getClassRelatedNode(baseType) ?? typeInfo.base : typeInfo.base,
+          ),
         );
       }
 
@@ -424,53 +423,53 @@ class Transformation {
   public static replaceBaseClass(
     typeChecker: ts.TypeChecker,
     node: ts.ClassDeclaration,
-    baseClass: ts.ClassDeclaration | string,
+    strippedBase: ts.ClassDeclaration,
+    replacement: ts.ClassDeclaration | string | undefined,
   ) {
+    const baseName = Transformation.fullyQualifiedName(typeChecker, strippedBase);
     return new Transformation(typeChecker, node, (declaration) => {
-      if (!ts.isClassDeclaration(declaration)) {
-        throw new JsiiError(`Expected a ClassDeclaration, found a ${ts.SyntaxKind[declaration.kind]}`);
+      if (!ts.isClassDeclaration(declaration) && !ts.isInterfaceDeclaration(declaration)) {
+        throw new JsiiError(
+          `Expected a ClassDeclaration or InterfaceDeclaration, found a ${ts.SyntaxKind[declaration.kind]}`,
+        );
       }
-      const { typeExpression: newBaseClass, syntheticImport } = Transformation.typeReference(
-        baseClass,
-        declaration,
-        typeChecker,
+      // A merged class and interface share a name but have separate extends clauses.
+      const clauses = declaration.heritageClauses;
+      const extendsClause = clauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword);
+      const oldBase = extendsClause?.types.find(
+        (type) => Transformation.fullyQualifiedName(typeChecker, type.expression) === baseName,
       );
-      const existingClause = declaration.heritageClauses?.find(
-        (clause) => clause.token === ts.SyntaxKind.ExtendsKeyword,
-      );
-      return {
-        node: ts.factory.updateClassDeclaration(
-          declaration,
-          declaration.modifiers,
-          declaration.name,
-          declaration.typeParameters,
-          [
-            ...(declaration.heritageClauses ?? []).filter((clause) => clause !== existingClause),
-            existingClause
-              ? ts.factory.updateHeritageClause(existingClause, [newBaseClass])
-              : ts.factory.createHeritageClause(ts.SyntaxKind.ExtendsKeyword, [newBaseClass]),
-          ],
-          declaration.members,
-        ),
-        syntheticImports: syntheticImport && [syntheticImport],
-      };
-    });
-  }
+      if (!clauses || !extendsClause || !oldBase) {
+        return { node: declaration };
+      }
 
-  public static removeBaseClass(typeChecker: ts.TypeChecker, node: ts.ClassDeclaration) {
-    return new Transformation(typeChecker, node, (declaration) => {
-      if (!ts.isClassDeclaration(declaration)) {
-        throw new JsiiError(`Expected a ClassDeclaration, found a ${ts.SyntaxKind[declaration.kind]}`);
-      }
+      const newBase =
+        replacement == null ? undefined : Transformation.typeReference(replacement, declaration, typeChecker);
+      const types = extendsClause.types.flatMap((type) =>
+        type === oldBase ? (newBase ? [newBase.typeExpression] : []) : [type],
+      );
+      const heritage = clauses.flatMap((clause) =>
+        clause === extendsClause ? (types.length ? [ts.factory.updateHeritageClause(clause, types)] : []) : [clause],
+      );
       return {
-        node: ts.factory.updateClassDeclaration(
-          declaration,
-          declaration.modifiers,
-          declaration.name,
-          declaration.typeParameters,
-          declaration.heritageClauses?.filter((clause) => clause.token !== ts.SyntaxKind.ExtendsKeyword),
-          declaration.members,
-        ),
+        node: ts.isClassDeclaration(declaration)
+          ? ts.factory.updateClassDeclaration(
+              declaration,
+              declaration.modifiers,
+              declaration.name,
+              declaration.typeParameters,
+              heritage,
+              declaration.members,
+            )
+          : ts.factory.updateInterfaceDeclaration(
+              declaration,
+              declaration.modifiers,
+              declaration.name,
+              declaration.typeParameters,
+              heritage,
+              declaration.members,
+            ),
+        syntheticImports: newBase?.syntheticImport && [newBase.syntheticImport],
       };
     });
   }
