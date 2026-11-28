@@ -761,14 +761,18 @@ function _allTypeReferences(assm: spec.Assembly): readonly AnnotatedTypeReferenc
     }
     if (type.interfaces) {
       const node = bindings.getClassOrInterfaceRelatedNode(type);
+      const heritageClause = node?.heritageClauses?.find(
+        (hc) =>
+          hc.token === (spec.isInterfaceType(type) ? ts.SyntaxKind.ExtendsKeyword : ts.SyntaxKind.ImplementsKeyword),
+      );
       for (const iface of type.interfaces) {
+        const shortName = iface.split('.').pop();
+        const typeNode =
+          heritageClause?.types.find((t) => _heritageTypeName(t) === shortName) ??
+          (type.interfaces.length === 1 ? heritageClause?.types[0] : undefined);
         typeReferences.push({
           fqn: iface,
-          node: node?.heritageClauses?.find(
-            (hc) =>
-              hc.token ===
-              (spec.isInterfaceType(type) ? ts.SyntaxKind.ImplementsKeyword : ts.SyntaxKind.ExtendsKeyword),
-          ),
+          node: typeNode,
         });
       }
     }
@@ -795,6 +799,16 @@ function _allTypeReferences(assm: spec.Assembly): readonly AnnotatedTypeReferenc
       for (const t of type.union.types) _collectTypeReferences(t, node);
     }
   }
+}
+
+function _heritageTypeName(typeNode: ts.ExpressionWithTypeArguments): string | undefined {
+  if (ts.isIdentifier(typeNode.expression)) {
+    return typeNode.expression.text;
+  }
+  if (ts.isPropertyAccessExpression(typeNode.expression)) {
+    return typeNode.expression.name.text;
+  }
+  return undefined;
 }
 
 function _isEmpty(array: undefined | any[]): array is undefined {
