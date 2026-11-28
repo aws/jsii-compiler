@@ -256,6 +256,22 @@ describe('jsii compile', () => {
       expect(fs.existsSync(path.join(dir, 'tsconfig.json'))).toBe(false);
     });
 
+    test.each([
+      ['strict', { notAnOption: true }, 'TS5023', 'notAnOption'],
+      ['strict', { noEmitOnErorr: true }, 'TS5025', 'noEmitOnErorr'],
+      ['off', { target: 'es1999' }, 'TS6046', '--target'],
+      ['minimal', { declaration: 'true' }, 'TS5024', 'declaration'],
+    ])('reports invalid compiler options with validation set to %s', async (rules, overrides, code, option) => {
+      const dir = project({ 'tsconfig.json': JSON.stringify(userTsconfig(overrides)) });
+      const result = await runCli(dir, '--tsconfig', 'tsconfig.json', '--validate-tsconfig', rules);
+      const output = result.stdout + result.stderr;
+
+      expect(result.exitCode).toBe(-1);
+      expect(output).toContain(code);
+      expect(output).toContain(option);
+      expect(output).not.toContain('got: undefined');
+    });
+
     test('jsii.tsconfig in package.json selects the configuration', async () => {
       const dir = project(
         { 'tsconfig.dev.json': JSON.stringify(userTsconfig()) },
