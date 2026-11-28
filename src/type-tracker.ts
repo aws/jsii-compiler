@@ -23,15 +23,16 @@ export class TypeTracker {
   public getEnumMembers(fqn: string): Record<string, ts.EnumMember> {
     const enumDecl = this.getEnum(fqn);
 
-    return Object.fromEntries(
-      enumDecl.members.filter(ts.isEnumMember).map((mem) => [asIdentifier(mem.name).text, mem]),
-    );
+    return Object.fromEntries(enumDecl.members.filter(ts.isEnumMember).map((mem) => [memberName(mem.name), mem]));
   }
 }
 
-function asIdentifier(x: ts.Node): ts.Identifier {
-  if (ts.isIdentifier(x)) {
-    return x;
+/**
+ * The name of an enum member, which can be written as an identifier (`A`) or a string literal (`'A'`)
+ */
+function memberName(name: ts.PropertyName): string {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) {
+    return name.text;
   }
-  throw new Error(`Expected identifier, got ${JSON.stringify(x)}`);
+  throw new Error(`Expected an identifier or string literal as enum member name, got ${ts.SyntaxKind[name.kind]}`);
 }
