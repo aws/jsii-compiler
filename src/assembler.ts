@@ -2985,7 +2985,7 @@ export class Assembler {
       }
       // strada: initializer docs come from the constructor symbol's JSDoc
       // (summary/remarks + tags like @default), same as any member.
-      const ctorDocs = ctorSym ? this._visitDocumentation(ctorSym) : this._docsFromDeclJsDoc(effectiveCtor);
+      const ctorDocs = this._visitDocumentation(ctorSym);
       if (ctorDocs) {
         initializer.docs = ctorDocs;
       }
@@ -3953,75 +3953,6 @@ export class Assembler {
     }
     const result = textLines.join('\n').trim();
     return result === '' ? undefined : result;
-  }
-
-  /**
-   * Build a jsii docs object from a declaration's leading JSDoc, mirroring what
-   * `_visitDocumentation` produces from the symbol doc APIs (summary/remarks +
-   * the doc tags jsii consumes). Used for constructor (initializer) docs, where
-   * no symbol-level doc read exists on the ts path.
-   */
-  private _docsFromDeclJsDoc(decl: any): any | undefined {
-    const block = this._leadingJsDocBlock(decl);
-    if (!block) {
-      return undefined;
-    }
-    const lines = this._jsDocLines(block);
-    const commentLines: string[] = [];
-    const tags: Array<{ name: string; text: string }> = [];
-    let current: { name: string; text: string[] } | undefined;
-    for (const line of lines) {
-      const tm = /^@([A-Za-z][\w-]*)\s*(.*)$/.exec(line);
-      if (tm) {
-        if (current) {
-          tags.push({ name: current.name, text: current.text.join('\n') });
-        }
-        current = { name: tm[1], text: [tm[2]] };
-      } else if (current) {
-        current.text.push(line);
-      } else {
-        commentLines.push(line);
-      }
-    }
-    if (current) {
-      tags.push({ name: current.name, text: current.text.join('\n') });
-    }
-    const docs: any = {};
-    const comment = commentLines.join('\n').trim();
-    if (comment) {
-      const { summary, remarks } = this._splitSummary(comment);
-      if (remarks) {
-        docs.remarks = remarks;
-      }
-      docs.summary = summary;
-    }
-    for (const tag of tags) {
-      const tagText = renderTagLinks(tag.text);
-      switch (tag.name) {
-        case 'default':
-          docs.default = tagText.trim();
-          break;
-        case 'deprecated':
-          docs.deprecated = tagText.trim();
-          docs.stability = 'deprecated';
-          break;
-        case 'stability':
-          docs.stability = tagText.trim();
-          break;
-        case 'example':
-          docs.example = tagText.replace(/^\n/, '');
-          break;
-        case 'returns':
-          docs.returns = tagText.trim();
-          break;
-        case 'see':
-          docs.see = tagText.trim();
-          break;
-        default:
-          break;
-      }
-    }
-    return Object.keys(docs).length ? docs : undefined;
   }
 
   /**
