@@ -2148,8 +2148,13 @@ export class Assembler {
    * `_visitNode`). One error per such namespace that declares types.
    */
   private _validateNoNamespaceInType(sym: any, decl: any, fqn: string): void {
-    const { SyntaxKind } = this.ts;
+    const { SyntaxKind, SymbolFlags } = this.ts;
     if (decl.kind === SyntaxKind.EnumDeclaration) {
+      return;
+    }
+    // Without a namespace merged into the type, its exports are its static members, which are neither namespaces
+    // nor types. Reading them is a round trip to the TypeScript 7 process per type (aws-cdk-lib: 18,786 of 20,433).
+    if ((sym.flags & SymbolFlags.Module) === 0) {
       return;
     }
     const typeKinds = [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration];
