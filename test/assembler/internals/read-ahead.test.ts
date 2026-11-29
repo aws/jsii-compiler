@@ -48,6 +48,8 @@ const SOURCE = {
   `,
 };
 
+// Compiles a project (public input); only the failure of the batches is injected: input does not make the TypeScript
+// process fail a request, so the spy is how the fallback is reached.
 test('the assembly is the same when no batch can be read ahead', () => {
   const normal = compileJsiiForTest(SOURCE).assembly;
 
