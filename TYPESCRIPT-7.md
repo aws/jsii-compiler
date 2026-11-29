@@ -103,15 +103,17 @@ as `tsc --showConfig` does on TypeScript 6.0. On `main`, `jsii` drops these erro
 
 | Case | `main` | TypeScript 7 |
 |---|---|---|
-| Unknown option, or one TypeScript 7 removed (`importsNotUsedAsValues`, `charset`, `prepend`, ...) | ignored, `✨ Successful`; `strict` reports a removed option as `Unexpected field` | `tsconfig.json:15:3 - error TS5023: Unknown compiler option 'bogusOption'.` |
-| Value of the wrong type (`"declaration": "yes"`) | `strict`: `declaration: Expected value true, got: undefined`; other rule sets: ignored | `tsconfig.json:4:18 - error TS5024: Compiler option 'declaration' requires a value of type boolean.` |
-| Value that is not allowed (`"target": "es1999"`, or `es3` and `module: "none"`, which TypeScript 7 removed) | `strict`: `target: ... got: undefined`; other rule sets: ignored, the default is used | `tsconfig.json:14:13 - error TS6046: Argument for '--target' option must be: 'es6', ...` |
+| A removed option (`"charset": "utf8"`) | `error TS5102: Option 'charset' has been removed. Please remove it from your configuration.`, the build fails (exit code 1) | `error TS5023: Unknown compiler option 'charset'.`, then `[ERROR] Invalid compiler options in <path>` (exit code -1) |
 | `extends` a file that does not exist | ignored, `✨ Successful` | `error TS5083: Cannot read file '<dir>/missing.json'.` |
 | `extends` a file that cannot be parsed | ignored, `✨ Successful` | `base.json:1:29 - error TS1109: Expression expected.` (with TS1005, TS1328, ...) |
 | Circular `extends` | ignored, `✨ Successful` | `error TS18000: Circularity detected while resolving configuration: {0}` |
-| A rejected option in a file the tsconfig `extends` | ignored, `✨ Successful` | `base.json:1:21 - error TS5023: Unknown compiler option 'bogus'.` |
 | Every input excluded (for example `outDir` equal to `rootDir`, so `include` matches nothing) | `error JSII0004: Could not find "main" file: <dir>/lib/index.ts` only | `error TS18003: No inputs were found in config file '<dir>/tsconfig.json'. ...` next to the JSII0004 |
 | `--tsconfig sub/tsconfig.json` with a relative `extends` or relative paths | resolved against the project root, so the base is not found and skipped | resolved against `sub/`, like `tsc` |
+
+Options TypeScript rejects (unknown options TS5023 and TS5025, values of the wrong type TS5024, values that are not
+allowed TS6046), in the tsconfig or in a file it `extends`, stop the build the same way on both: TypeScript's errors,
+then `[ERROR] Invalid compiler options in <path>` (exit code -1). For those, only `jsii validate-tsconfig` differs:
+`main` validates the options that are left, and TypeScript 7 prints the errors (exit code 1).
 
 With such errors, the rule set is not checked: the `JSII4000` violations for the options TypeScript could read come once
 the errors are fixed. The TS18000 text ends in a literal `{0}` in TypeScript 7.1.0-beta, where TypeScript 6.0 prints
@@ -121,8 +123,8 @@ the chain of files; that is a TypeScript 7 bug.
 them (aws/jsii-compiler#2982, #2991, #3029). Matching that on TypeScript 7 meant hiding the errors of the TypeScript 7
 program and keeping a copy of TypeScript 6.0's option table. `jsii` on TypeScript 7 follows `tsc` instead.
 
-**Who is affected:** projects with a broken user tsconfig that built before: a typo in an option, a value or an option
-TypeScript 7 removed, or a broken `extends`. They fix the tsconfig. Generated tsconfigs are not affected.
+**Who is affected:** projects with a user tsconfig that built before: one with an option TypeScript 7 removed, or a
+broken `extends`. They fix the tsconfig. Generated tsconfigs are not affected.
 
 ## Options from `extends` are listed after the file's own
 
