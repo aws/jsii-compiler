@@ -12,10 +12,10 @@
   ],
   "coverageThreshold": {
     "global": {
-      "statements": 92.8,
-      "lines": 92.8,
-      "functions": 93.2,
-      "branches": 92.7
+      "statements": 97,
+      "lines": 97,
+      "functions": 96,
+      "branches": 93.6
     }
   },
   "watchPathIgnorePatterns": [
