@@ -105,21 +105,12 @@ test('a suggestion is shown in green', () => {
   expect(suggestion).toContain('\u001b[92msuggestion');
 });
 
-// Direct: no project makes a diagnostic of the message category, the one that gets the default color.
 test('a message is shown in blue', () => {
-  const text = formatDiagnostic(
-    {
-      category: DiagnosticCategory.Message,
-      code: 1,
-      messageText: 'something happened',
-      file: undefined,
-      start: undefined,
-      length: undefined,
-    },
-    process.cwd(),
-  );
+  // A needless `;` between the members of a class is reported as a message.
+  const diagnostics = format('export class Klass {\n  ;\n}');
 
-  expect(text).toContain('\u001b[94mmessage');
+  const message = diagnostics.find((text) => plain(text).includes('JSII9996'))!;
+  expect(message).toContain('\u001b[94mmessage');
 });
 
 // Direct: a diagnostic that points into a file that is gone (or has no text) cannot be made by compiling a project.
