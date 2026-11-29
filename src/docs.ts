@@ -354,13 +354,16 @@ function rejoinMultilineInlineLinks(comment: string, symbol: ts.Symbol): string 
  * Close such links where TypeScript cut them and give the rest of the line back to the text.
  */
 function closeUnterminatedLinksFromParts(comment: string, parts: readonly ts.JSDocComment[]): string {
+  // Only link tags are link parts. `{@code}`, `{@inheritDoc}` and the like are plain text.
+  const linkOpener = /\{@link(?:code|plain)?\b/g;
   let searchFrom = 0;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     if (!ts.isJSDocLinkLike(part)) {
       continue;
     }
-    const start = comment.indexOf('{@', searchFrom);
+    linkOpener.lastIndex = searchFrom;
+    const start = linkOpener.exec(comment)?.index ?? -1;
     const end = start >= 0 ? comment.indexOf('}', start) : -1;
     if (end < 0) {
       break;
@@ -370,7 +373,7 @@ function closeUnterminatedLinksFromParts(comment: string, parts: readonly ts.JSD
     const source = part.getText();
     const lineBreak = source.indexOf('\n');
     const next = parts[i + 1];
-    const closedLater = next?.kind === ts.SyntaxKind.JSDocText && next.text.includes('}');
+    const closedLater = next?.kind === ts.SyntaxKind.JSDocText && leakedCloseIndex(next.text) >= 0;
     if (source.includes('}') || lineBreak < 0 || closedLater) {
       continue;
     }
@@ -389,6 +392,17 @@ function closeUnterminatedLinksFromParts(comment: string, parts: readonly ts.JSD
   return comment;
 }
 
+/**
+ * The index of the `}` that closes a truncated link in the text that follows it, or -1.
+ *
+ * A `}` only closes the link when no other inline tag (such as `{@code x}`) opens before it.
+ */
+function leakedCloseIndex(text: string): number {
+  const close = text.indexOf('}');
+  const open = text.indexOf('{');
+  return open >= 0 && open < close ? -1 : close;
+}
+
 function rejoinTruncatedLinksFromParts(comment: string, parts: readonly ts.JSDocComment[]): string {
   let searchFrom = 0;
   for (let i = 0; i < parts.length - 1; i++) {
@@ -401,7 +415,7 @@ function rejoinTruncatedLinksFromParts(comment: string, parts: readonly ts.JSDoc
     if (part.getText().includes('}')) {
       continue;
     }
-    const leakedClose = rest.text.indexOf('}');
+    const leakedClose = leakedCloseIndex(rest.text);
     if (leakedClose < 0) {
       continue;
     }
