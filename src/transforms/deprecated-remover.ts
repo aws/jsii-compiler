@@ -452,7 +452,7 @@ class Transformation {
           ],
           declaration.members,
         ),
-        syntheticImports: syntheticImport && [syntheticImport],
+        syntheticImport,
       };
     });
   }
