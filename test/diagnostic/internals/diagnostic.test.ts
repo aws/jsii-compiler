@@ -2,153 +2,144 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import {
-  Diagnostic,
-  DiagnosticMessageChain,
-  DiagnosticCategory,
-  flattenDiagnosticMessageText,
-  formatDiagnosticWithColorAndContext,
-  getLineAndCharacterOfPosition,
-} from '../../../src/diagnostic';
+import { Diagnostic, DiagnosticCategory } from '../../../src/diagnostic';
+import { compileJsiiForTest } from '../../../src/helpers';
+import { formatDiagnostic } from '../../../src/utils';
 
-const chain = (messageText: string, next?: DiagnosticMessageChain[]): DiagnosticMessageChain => ({
-  category: DiagnosticCategory.Message,
-  code: 0,
-  messageText,
-  next,
-});
+// How a diagnostic is shown: its category in its color, the lines of code it points to with a squiggle under the range,
+// and the nested messages of a chain. The tests compile a small project and format the diagnostics it reports.
+// (The CLI strips the colors; the formatter itself, which the compiler's helpers print as it is, keeps them.)
 
 // eslint-disable-next-line no-control-regex
 const plain = (text: string) => text.replace(/\u001b\[\d+m/g, '');
 
-describe('flattenDiagnosticMessageText', () => {
-  test('keeps a string', () => {
-    expect(flattenDiagnosticMessageText('plain')).toBe('plain');
-  });
+/** Compile a project, and format the diagnostics it reports. */
+function format(source: string | { 'index.ts': string; [name: string]: string }, packageJson?: object): string[] {
+  const result = compileJsiiForTest(source, { captureDiagnostics: true, ...(packageJson ? { packageJson } : {}) });
+  return result.diagnostics.map((d) => formatDiagnostic(d as Diagnostic, process.cwd()));
+}
 
-  test('puts each nested message on its own line, indented two spaces per level', () => {
-    expect(flattenDiagnosticMessageText(chain('top', [chain('one', [chain('deeper')]), chain('two')]))).toBe(
-      'top\n  one\n    deeper\n  two',
-    );
-  });
+/** The first error of a project that fails. */
+function firstError(source: string | { 'index.ts': string; [name: string]: string }): string {
+  const result = compileJsiiForTest(source, { captureDiagnostics: true });
+  const error = result.diagnostics.find((d) => d.category === DiagnosticCategory.Error)!;
+  return formatDiagnostic(error as Diagnostic, path.dirname(error.file!.fileName));
+}
 
-  test('uses the given new line', () => {
-    expect(flattenDiagnosticMessageText(chain('top', [chain('one')]), '\r\n')).toBe('top\r\n  one');
-  });
+test('an error shows its code, the line it is on and a squiggle under the range, in red', () => {
+  const error = firstError('export class A {}\nexport const x: number = "text";\n');
+
+  expect(error).toContain('\u001b[91merror');
+  expect(plain(error)).toBe(
+    [
+      "index.ts:2:14 - error TS2322: Type 'string' is not assignable to type 'number'.",
+      '',
+      '2 export const x: number = "text";',
+      '               ~',
+      '',
+    ].join('\n'),
+  );
 });
 
-describe('getLineAndCharacterOfPosition', () => {
-  test.each([
-    [0, { line: 0, character: 0 }],
-    [3, { line: 0, character: 3 }],
-    [4, { line: 1, character: 0 }],
-    [9, { line: 2, character: 1 }],
-  ])('offset %d', (offset, expected) => {
-    expect(getLineAndCharacterOfPosition('abc\ndef\nghi', offset)).toEqual(expected);
-  });
+test('a tab in the line is shown as a space', () => {
+  const error = firstError('export class A {}\nexport const x:\tnumber = "text";\n');
+
+  expect(plain(error)).toContain('2 export const x: number = "text";');
 });
 
-describe('formatDiagnosticWithColorAndContext', () => {
-  let dir: string;
-
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-diagnostic-'));
-  });
-
-  afterEach(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  const base = {
-    code: 1234,
-    messageText: 'something happened',
-    file: undefined,
-    start: undefined,
-    length: undefined,
-  };
-
-  test.each([
-    [DiagnosticCategory.Error, 'error', '\u001b[91m'],
-    [DiagnosticCategory.Warning, 'warning', '\u001b[93m'],
-    [DiagnosticCategory.Suggestion, 'suggestion', '\u001b[92m'],
-    [DiagnosticCategory.Message, 'message', '\u001b[94m'],
-  ])('category %d is %s, in its color', (category, name, color) => {
-    const text = formatDiagnosticWithColorAndContext({ ...base, category }, dir);
-    expect(text).toContain(`${color}${name}`);
-    expect(plain(text)).toContain(`${name} TS1234: something happened\n`);
-  });
-
-  test('shows the lines of a range, with a squiggle, from the text of the diagnostic', () => {
-    const file = path.join(dir, 'a.ts');
-    const diagnostic: Diagnostic = {
-      ...base,
+// Direct: the diagnostics the compiler reads from TypeScript 7 have no chain of messages, so no project makes one.
+test('the nested messages of a chain are indented, one level for each step', () => {
+  const text = formatDiagnostic(
+    {
       category: DiagnosticCategory.Error,
-      file: { fileName: file, text: 'const a = 1;\nconst\tb = oops;\n' },
-      start: 23,
-      length: 4,
-    };
-    expect(plain(formatDiagnosticWithColorAndContext(diagnostic, dir))).toBe(
-      ['a.ts:2:11 - error TS1234: something happened', '', '2 const b = oops;', '            ~~~~', ''].join('\n'),
-    );
-  });
+      code: 2416,
+      messageText: {
+        category: DiagnosticCategory.Error,
+        code: 2416,
+        messageText: 'top',
+        next: [
+          {
+            category: DiagnosticCategory.Error,
+            code: 1,
+            messageText: 'one',
+            next: [{ category: DiagnosticCategory.Error, code: 2, messageText: 'deeper' }],
+          },
+          { category: DiagnosticCategory.Error, code: 3, messageText: 'two' },
+        ],
+      },
+      file: undefined,
+      start: undefined,
+      length: undefined,
+    },
+    process.cwd(),
+  );
 
-  test('reads the text from disk when the diagnostic does not carry it', () => {
-    const file = path.join(dir, 'a.ts');
-    fs.writeFileSync(file, 'one\ntwo\n');
-    const text = plain(
-      formatDiagnosticWithColorAndContext(
-        { ...base, category: DiagnosticCategory.Warning, file: { fileName: file }, start: 4, length: 3 },
-        dir,
-      ),
-    );
-    expect(text).toContain('a.ts:2:1 - warning TS1234');
-    expect(text).toContain('2 two');
-  });
+  expect(plain(text)).toBe('error TS2416: top\n  one\n    deeper\n  two\n');
+});
 
-  test('shows only the location when the file cannot be read', () => {
-    const text = plain(
-      formatDiagnosticWithColorAndContext(
-        { ...base, category: DiagnosticCategory.Error, file: { fileName: path.join(dir, 'missing.ts') }, start: 0 },
-        dir,
-      ),
-    );
-    expect(text).toBe('missing.ts - error TS1234: something happened\n');
-  });
+test('a range of more than five lines is shortened with an ellipsis', () => {
+  const properties = Array.from({ length: 10 }, (_, i) => `property${i}: number;`).join(' ');
+  const values = Array.from({ length: 10 }, (_, i) => `  property${i}: ${i},`).join('\n');
+  const error = firstError(
+    `export class A {}\nexport function f(_: { ${properties} missing: string }) { return 1; }\nexport const x = f({\n${values}\n});\n`,
+  );
 
-  test('elides the middle of a range of more than five lines', () => {
-    const source = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n');
-    const text = plain(
-      formatDiagnosticWithColorAndContext(
-        {
-          ...base,
-          category: DiagnosticCategory.Error,
-          file: { fileName: path.join(dir, 'a.ts'), text: source },
-          start: 0,
-          length: source.length,
-        },
-        dir,
-      ),
-    );
-    expect(text).toContain('...');
-    expect(text).toContain('line 2');
-    expect(text).not.toContain('line 5');
-    expect(text).toContain('line 10');
-  });
+  const text = plain(error);
+  expect(text).toContain('...');
+  expect(text).toContain('\n  4   property0: 0,');
+  expect(text).toContain('\n 13   property9: 9,');
+  expect(text).not.toContain('property4: 4,');
+});
 
-  test('keeps a file name that is not absolute, and has no message chain to show', () => {
-    const text = plain(
-      formatDiagnosticWithColorAndContext(
-        {
-          ...base,
-          category: DiagnosticCategory.Message,
-          messageText: chain('top', [chain('nested')]),
-          file: { fileName: 'relative.ts', text: 'x' },
-          start: 0,
-          length: 1,
-        },
-        dir,
-      ),
+test('a warning is shown in yellow', () => {
+  const diagnostics = format('export class Klass { public base(): void {} }');
+
+  const warning = diagnostics.find((text) => plain(text).includes('JSII5018'))!;
+  expect(warning).toContain('\u001b[93mwarning');
+});
+
+test('a suggestion is shown in green', () => {
+  const diagnostics = format('export class Klass {}', { description: undefined, homepage: undefined });
+
+  const suggestion = diagnostics.find((text) => plain(text).includes('JSII0001'))!;
+  expect(suggestion).toContain('\u001b[92msuggestion');
+});
+
+// Direct: no project makes a diagnostic of the message category, the one that gets the default color.
+test('a message is shown in blue', () => {
+  const text = formatDiagnostic(
+    {
+      category: DiagnosticCategory.Message,
+      code: 1,
+      messageText: 'something happened',
+      file: undefined,
+      start: undefined,
+      length: undefined,
+    },
+    process.cwd(),
+  );
+
+  expect(text).toContain('\u001b[94mmessage');
+});
+
+// Direct: a diagnostic that points into a file that is gone (or has no text) cannot be made by compiling a project.
+test('only the location is shown when the file cannot be read', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-diagnostic-'));
+  try {
+    const text = formatDiagnostic(
+      {
+        category: DiagnosticCategory.Error,
+        code: 1234,
+        messageText: 'something happened',
+        file: { fileName: path.join(dir, 'missing.ts') },
+        start: 0,
+        length: 1,
+      },
+      dir,
     );
-    expect(text).toContain('relative.ts:1:1 - message TS1234: top\n  nested\n');
-  });
+
+    expect(plain(text)).toBe('missing.ts - error TS1234: something happened\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
