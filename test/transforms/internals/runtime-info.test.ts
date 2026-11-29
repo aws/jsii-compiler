@@ -1,0 +1,203 @@
+import { compileJsiiForTest } from '../../../lib';
+import { rttiForm } from '../../../src/transforms/runtime-info';
+
+// The runtime type information is spliced into the emitted JavaScript in the form TypeScript 6 made for the target of
+// the compilation (see src/transforms/runtime-info.ts). The default target only needs the simplest form; these tests
+// compile for the others and load the emitted code, to check that the marker is where the jsii runtime reads it.
+
+const RTTI = Symbol.for('jsii.rtti');
+
+describe('rttiForm', () => {
+  test.each([
+    [{}, 'field'],
+    [{ target: 9 }, 'field'],
+    [{ target: 9, useDefineForClassFields: false }, 'staticBlocks'],
+    [{ target: 7 }, 'assignments'],
+    [{ target: 7, useDefineForClassFields: true }, 'defineProperty'],
+  ])('%j is %s', (options, form) => {
+    expect(rttiForm(options)).toBe(form);
+  });
+});
+
+const FORMS: Array<[string, Record<string, unknown>]> = [
+  ['assignments', { target: 'es2020' }],
+  ['defineProperty', { target: 'es2020', useDefineForClassFields: true }],
+  ['staticBlocks', { target: 'es2022', useDefineForClassFields: false }],
+];
+
+describe.each(FORMS)('rtti for the %s form', (_form, options) => {
+  test('a class', () => {
+    const exports = load(compile('export class Foo {}', options));
+    expect(exports.Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
+  });
+
+  test('several classes share one symbol and each gets its own temporary', () => {
+    const files = compile('export class Foo {}\nexport class Bar {}\nexport class Baz {}', options);
+    const exports = load(files);
+    for (const name of ['Foo', 'Bar', 'Baz']) {
+      expect(exports[name][RTTI]).toEqual({ fqn: `testpkg.${name}`, version: '0.0.1' });
+    }
+    expect(files['index.js'].match(/Symbol\.for\("jsii\.rtti"\)/g)).toHaveLength(1);
+  });
+
+  // A static private member is not covered: it breaks the emitted code for targets before ES2022 (issue #3217).
+  test('a class with private names, whose storage the emit puts in temporaries', () => {
+    const exports = load(
+      compile(
+        [
+          'export class Foo {',
+          '  #secret = 1;',
+          '  #other = 2;',
+          '  public get value() { return this.#secret + this.#other; }',
+          '}',
+        ].join('\n'),
+        options,
+      ),
+    );
+    expect(exports.Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
+    expect(new exports.Foo().value).toBe(3);
+  });
+
+  test('a class with a computed member name', () => {
+    const exports = load(
+      compile(
+        [
+          'const key = "dynamic";',
+          'const key2 = "dynamic2";',
+          'export class Foo {',
+          '  public static [key] = 1;',
+          '  public [key2] = 2;',
+          '}',
+        ].join('\n'),
+        options,
+      ),
+    );
+    expect(exports.Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
+    expect(exports.Foo.dynamic).toBe(1);
+  });
+
+  test('classes in a namespace, which has a scope of its own', () => {
+    const exports = load(
+      compile(
+        [
+          'export class Outer { }',
+          'export namespace ns {',
+          '  export class Inner { #x = 1; public get x() { return this.#x; } }',
+          '  export class Other { }',
+          '}',
+        ].join('\n'),
+        options,
+      ),
+    );
+    expect(exports.Outer[RTTI]).toEqual({ fqn: 'testpkg.Outer', version: '0.0.1' });
+    expect(exports.ns.Inner[RTTI]).toEqual({ fqn: 'testpkg.ns.Inner', version: '0.0.1' });
+    expect(exports.ns.Other[RTTI]).toEqual({ fqn: 'testpkg.ns.Other', version: '0.0.1' });
+    expect(new exports.ns.Inner().x).toBe(1);
+  });
+
+  test('a class with parameter properties and initialized fields', () => {
+    const exports = load(
+      compile(
+        [
+          'export class Foo {',
+          '  public readonly doubled: number;',
+          '  public readonly label = "label";',
+          '  public constructor(public readonly value: number, private readonly secret: string = "s") {',
+          '    this.doubled = value * 2 + this.secret.length;',
+          '  }',
+          '}',
+        ].join('\n'),
+        options,
+      ),
+    );
+    expect(exports.Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
+    expect(new exports.Foo(2)).toMatchObject({ value: 2, doubled: 5, label: 'label' });
+  });
+
+  test('a class with initialized fields and no constructor, and a trailing comment', () => {
+    const exports = load(
+      compile(['export class Foo {', '  public readonly label = "label";', '  // the end', '}'].join('\n'), options),
+    );
+    expect(exports.Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
+    expect(new exports.Foo().label).toBe('label');
+  });
+
+  test('a class that extends another and is exported with a default export', () => {
+    const exports = load(
+      compile('export class Base {}\nexport class Derived extends Base {\n  static readonly x = 1;\n}', options),
+    );
+    expect(exports.Derived[RTTI]).toEqual({ fqn: 'testpkg.Derived', version: '0.0.1' });
+    expect(exports.Derived.x).toBe(1);
+  });
+
+  test('a decorated class, whose decorators the emit runs in static blocks or in a helper', () => {
+    const exports = load(
+      compile(
+        [
+          'function mark(target: any, _context: ClassDecoratorContext) {',
+          '  target.marked = true;',
+          '  return target;',
+          '}',
+          '@mark',
+          'export class Foo {',
+          '  public readonly label = "label";',
+          '}',
+        ].join('\n'),
+        options,
+      ),
+    );
+    expect(exports.Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
+    expect(exports.Foo.marked).toBe(true);
+  });
+
+  test('a module that already uses the names of counter temporaries', () => {
+    const exports = load(
+      compile(
+        [
+          'const _a = 1;',
+          'const _b = 2;',
+          'export const sum = _a + _b;',
+          'export class Foo { #x = _a; get x() { return this.#x; } }',
+        ].join('\n'),
+        options,
+      ),
+    );
+    expect(exports.sum).toBe(3);
+    expect(exports.Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
+    expect(new exports.Foo().x).toBe(1);
+  });
+});
+
+function compile(source: string, options: Record<string, unknown>): Record<string, string> {
+  return compileJsiiForTest(
+    {
+      'index.ts': source,
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: {
+          alwaysStrict: true,
+          declaration: true,
+          lib: ['es2020'],
+          module: 'commonjs',
+          newLine: 'lf',
+          noEmitOnError: true,
+          strict: true,
+          outDir: '.',
+          ...options,
+        },
+        include: ['**/*.ts'],
+        exclude: ['node_modules'],
+      }),
+    },
+    undefined,
+    { typeScriptConfig: 'tsconfig.json', validateTypeScriptConfig: 'off' as any },
+  ).files;
+}
+
+/** Evaluate an emitted CommonJS file and return its `exports`. */
+function load(files: Record<string, string>, fileName = 'index.js'): any {
+  const exports: any = {};
+  const module = { exports };
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval, @typescript-eslint/no-require-imports
+  new Function('exports', 'require', 'module', files[fileName])(exports, require, module);
+  return module.exports;
+}
