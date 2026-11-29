@@ -80,6 +80,7 @@ function runWorker(options: { noEmitOnError?: boolean; packageDir?: string; stop
   return { messages, done };
 }
 
+// Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
 test('checks and emits the project, then parses the emitted files that hold classes', () => {
   fs.writeFileSync(path.join(projectRoot, 'a.ts'), 'export class A {}\n');
   fs.writeFileSync(path.join(projectRoot, 'b.ts'), 'export const b = 1;\n');
@@ -103,6 +104,7 @@ test('checks and emits the project, then parses the emitted files that hold clas
   expect(Atomics.load(done, 1)).toBe(1);
 });
 
+// Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
 test('does not parse the emitted files once it was told to stop', () => {
   fs.writeFileSync(path.join(projectRoot, 'a.ts'), 'export class A {}\n');
 
@@ -112,6 +114,7 @@ test('does not parse the emitted files once it was told to stop', () => {
   expect(messages[0].emit.emittedFiles).toEqual([expect.stringMatching(/a\.js$/)]);
 });
 
+// Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
 test('does not emit when errors skip the emit', () => {
   fs.writeFileSync(path.join(projectRoot, 'a.ts'), 'export const x: number = "a";\n');
 
@@ -122,6 +125,7 @@ test('does not emit when errors skip the emit', () => {
   ]);
 });
 
+// Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
 test('emits despite errors when they do not skip the emit', () => {
   fs.writeFileSync(path.join(projectRoot, 'a.ts'), 'export const x: number = "a";\n');
 
@@ -131,6 +135,7 @@ test('emits despite errors when they do not skip the emit', () => {
   expect(messages[0].emit.emittedFiles).toEqual([expect.stringMatching(/a\.js$/)]);
 });
 
+// Direct: jest cannot see worker threads, and no project makes the worker fail to load TypeScript.
 test('posts the error when the TypeScript package cannot be loaded', () => {
   const { messages, done } = runWorker({ packageDir: path.join(projectRoot, 'no-typescript-here') });
 
