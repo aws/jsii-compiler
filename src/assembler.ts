@@ -3374,7 +3374,12 @@ export class Assembler {
     const baseSyms = erasedBases.map((b) => b.getSymbol?.() ?? b.symbol).filter((s) => s != null);
     if (isInterface) {
       for (const declaringSym of [sym, ...baseSyms]) {
-        const declaringType = this.checker.getDeclaredTypeOfSymbol(declaringSym);
+        // The type of an interface declaration is the declared type of its symbol. `_visitMembers` already read it,
+        // so this saves a round trip to the TypeScript 7 process per interface (aws-cdk-lib: 16,669).
+        const declaringType =
+          declaringSym === sym
+            ? this.checker.getTypeAtLocation(decl)
+            : this.checker.getDeclaredTypeOfSymbol(declaringSym);
         for (const member of declaringType ? this.checker.getPropertiesOfType(declaringType) : []) {
           const memberDecl = (member.valueDeclaration ?? member.declarations?.[0])?.resolve(this.project);
           const ownerId =
