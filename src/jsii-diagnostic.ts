@@ -893,7 +893,11 @@ export class JsiiDiagnostic implements Diagnostic {
 
   private readonly domain = JsiiDiagnostic.DOMAIN;
 
-  public readonly category: DiagnosticCategory;
+  /**
+   * A `DiagnosticCategory`, typed as a number so that `isJsiiDiagnostic` also narrows a classic `ts.Diagnostic`
+   * (the intersection of two enum types is empty).
+   */
+  public readonly category: number;
   public readonly code: number = JSII_DIAGNOSTICS_CODE;
   public readonly jsiiCode: number;
   public readonly messageText: string;

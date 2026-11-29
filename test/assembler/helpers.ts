@@ -1,5 +1,4 @@
-import { flattenDiagnosticMessageText } from 'typescript';
-import { Diagnostic } from '../../src/diagnostic';
+import { Diagnostic, flattenDiagnosticMessageText } from 'typescript';
 import { compileJsiiForTest, TestCompilationOptions } from '../../src/helpers';
 import { JsiiDiagnostic } from '../../src/jsii-diagnostic';
 
