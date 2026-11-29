@@ -32,6 +32,8 @@ export type MultipleSourceFiles = {
  */
 export interface HelperDiagnostic extends Diagnostic {
   readonly file: any;
+  /** The related information of a jsii diagnostic, typed loosely for the same reason as `file`. */
+  readonly relatedInformation?: any[];
 }
 
 /**
