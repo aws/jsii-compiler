@@ -172,7 +172,14 @@ export function rttiInsertions(
 // @TODO(NEXT): only reproduces TypeScript 6's statement layout (see Temporaries); after 7.1's first release, assign the
 // rtti temporary in a statement of its own.
 function pendingInsertion(pending: readonly any[], first: string, temps: Temporaries): Insertion {
-  const before = pending.find((assignment) => isCounterName(assignment.left.text) && temps.isTemporary(assignment));
+  // The functions of private methods and accessors (`_Foo_m = function _Foo_m() {...}`) come after it too.
+  const before = pending.find(
+    (assignment) =>
+      (isCounterName(assignment.left.text) &&
+        temps.isTemporary(assignment) &&
+        !temps.isClassAliasAssignment(assignment)) ||
+      assignment.right?.kind === temps.kinds.FunctionExpression,
+  );
   if (before != null) {
     return { offset: before.left.getStart(), text: `${first}, ` };
   }
@@ -234,6 +241,22 @@ function afterClassStatement(jsClass: any, jsSource: any, k: any): number {
   return text === `exports.${name} = ${name};` || text === `exports.default = ${name};` ? next.end : jsClass.end;
 }
 
+/**
+ * The nodes the emit hoists temporaries into (a `var _a, _b;` at the top of their body): functions, and the
+ * members of a class with a body of their own (`static next() { var _b, _c; ... }`).
+ */
+function scopeKinds(k: any): any[] {
+  return [
+    k.FunctionExpression,
+    k.FunctionDeclaration,
+    k.ArrowFunction,
+    k.MethodDeclaration,
+    k.GetAccessor,
+    k.SetAccessor,
+    k.Constructor,
+  ];
+}
+
 /** `_a` … `_z`, `_0`, `_1` …: the names of TypeScript's counter temporaries. */
 function isCounterName(name: string): boolean {
   return /^_(?:[a-z]|\d+)$/.test(name);
@@ -261,8 +284,8 @@ interface Scope {
 /**
  * The temporary names of a file, as TypeScript 6 made them for the rtti and for
  * the emit's own temporaries together: hoisted into one `var` per scope (the
- * file, or a function such as a namespace's), in the order the class transform
- * hoisted them (per class: private-name storage, then the rtti, then the
+ * file, a function such as a namespace's, or a method), in the order the class transform
+ * hoisted them (per class: private-name storage and the class alias, then the rtti, then the
  * computed keys), and named from a counter per scope (`_a`, `_b`, …, without
  * `_i` and `_n`) when that `var` statement was printed: outer scopes first,
  * skipping the identifiers of the `.ts` file and the names of enclosing scopes.
@@ -279,6 +302,11 @@ class Temporaries {
     this.collect();
   }
 
+  /** The syntax kinds of the emitted file. */
+  public get kinds(): any {
+    return this.file.k;
+  }
+
   public request(jsClass: any): void {
     this.scopeOf(jsClass).requests.push(jsClass);
   }
@@ -290,6 +318,12 @@ class Temporaries {
   /** Whether an assignment's left side is one of the emit's temporaries in the scope it is in. */
   public isTemporary(assignment: any): boolean {
     return this.scopeOf(assignment).existing.includes(assignment.left.text);
+  }
+
+  /** Whether an assignment sets the alias the emit makes for a class (`_a = Foo`) for its static private names. */
+  public isClassAliasAssignment(assignment: any): boolean {
+    const scope = this.scopeOf(assignment);
+    return scope.existing.includes(assignment.left.text) && this.isClassAlias(scope, assignment.left.text);
   }
 
   /**
@@ -380,12 +414,18 @@ class Temporaries {
     for (const [index, old] of scope.existing.entries()) {
       const firstUse = scope.uses.get(old)?.[0];
       const anchor = firstUse != null ? ownerStart(firstUse.getStart(this.file.jsSource)) : Number.MAX_SAFE_INTEGER;
-      entries.push({ anchor, rank: isCounterName(old) ? 2 : 0, index, old });
+      // The class alias (for static private names) is hoisted with the class's private-name storage, in the
+      // emit's order, before the rtti.
+      const rank = !isCounterName(old) || this.isClassAlias(scope, old) ? 0 : 2;
+      entries.push({ anchor, rank, index, old });
     }
     for (const [index, jsClass] of scope.requests.entries()) {
       entries.push({ anchor: jsClass.getStart(this.file.jsSource), rank: 1, index, rtti: jsClass });
     }
-    entries.sort((l, r) => l.anchor - r.anchor || l.rank - r.rank || l.index - r.index);
+    // A scope without rtti of its own (a method under a class with rtti) keeps the order of its `var`.
+    if (scope.requests.length > 0) {
+      entries.sort((l, r) => l.anchor - r.anchor || l.rank - r.rank || l.index - r.index);
+    }
 
     const taken = new Set<string>(scope.existing.filter((n) => !isCounterName(n)));
     for (let outer = scope.parent; outer != null; outer = outer.parent) {
@@ -421,7 +461,7 @@ class Temporaries {
   /** Find the scopes, the emit's own temporaries in them, their uses and the classes. */
   private collect(): void {
     const { jsSource, k } = this.file;
-    const functions = [k.FunctionExpression, k.FunctionDeclaration, k.ArrowFunction];
+    const functions = scopeKinds(k);
     const temporaryDeclaration = (statement: any): any =>
       statement?.kind === k.VariableStatement && /^var _[\w$]+(?:, _[\w$]+)*;$/.test(statement.getText(jsSource))
         ? statement
@@ -480,9 +520,25 @@ class Temporaries {
     jsSource.forEachChild((child: any) => visit(child, root));
   }
 
+  /** Whether a temporary of the scope is assigned a class of the scope (`_a = Foo`). */
+  private isClassAlias(scope: Scope, name: string): boolean {
+    const { k } = this.file;
+    const classNames = new Set(scope.classes.map((c) => c.name?.text).filter((n) => n != null));
+    return (scope.uses.get(name) ?? []).some((use) => {
+      const parent = use.parent;
+      return (
+        parent?.kind === k.BinaryExpression &&
+        parent.operatorToken.kind === k.EqualsToken &&
+        parent.left === use &&
+        parent.right.kind === k.Identifier &&
+        classNames.has(parent.right.text)
+      );
+    });
+  }
+
   private scopeOf(node: any): Scope {
     const { k } = this.file;
-    const functions = [k.FunctionExpression, k.FunctionDeclaration, k.ArrowFunction];
+    const functions = scopeKinds(k);
     for (let current = node.parent; current != null; current = current.parent) {
       if (functions.includes(current.kind) || current.kind === k.SourceFile) {
         return this.scopes.get(current)!;
