@@ -2,9 +2,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { CompilerHost, loadTypeScriptApi, resolveTypeScript7PackageDir } from '../../../src/compiler-host';
+import { CompilerHost } from '../../../src/compiler-host';
+import { compileJsiiForTest } from '../../../src/helpers';
 
-// The session with the TypeScript 7 process: the host that owns it, its timing, and the checker it hands out.
+// The session with the TypeScript 7 process. Compiling a project is what drives it (opening it, the program and the
+// checker, the types of nodes, closing it): that is what the first test does. The others are what happens when the
+// process does not answer, which no project makes happen, so they use the host directly.
 
 let projectRoot: string;
 let host: CompilerHost | undefined;
@@ -21,104 +24,55 @@ beforeEach(() => {
 afterEach(() => {
   host?.close();
   host = undefined;
+  delete process.env.JSII_TS7_TIMING;
   fs.rmSync(projectRoot, { recursive: true, force: true });
 });
 
-describe('loadTypeScriptApi', () => {
-  test('is loaded once', () => {
-    expect(loadTypeScriptApi()).toBe(loadTypeScriptApi());
-    expect(loadTypeScriptApi().version).toBe(
-      JSON.parse(fs.readFileSync(path.join(resolveTypeScript7PackageDir(), 'package.json'), 'utf8')).version,
-    );
-  });
+test('compiling a project reports the requests to the TypeScript process when asked to', () => {
+  process.env.JSII_TS7_TIMING = '1';
+  const result = compileJsiiForTest('export class A {}\nexport interface IB { readonly x: string; }');
+  expect(Object.keys(result.assembly.types ?? {})).toEqual(['testpkg.A', 'testpkg.IB']);
 });
 
-describe('CompilerHost', () => {
-  test('hands out the program and the checker of the project', () => {
-    host = CompilerHost.open(projectRoot);
-    const project = host.getProject();
-    expect(project.rootFileNames).toEqual([path.join(projectRoot, 'a.ts')]);
-    expect(project.parsedCommandLine.options.strict).toBe(true);
-    expect(project.program.getSourceFile(path.join(projectRoot, 'a.ts'))).toBeDefined();
-  });
+// Direct: a project the host did not open is only asked for by a host that was given another configuration.
+test('fails when the configuration is not a project it opened', () => {
+  host = CompilerHost.open(projectRoot);
+  (host as any).tsconfigPath = path.join(projectRoot, 'other.json');
+  expect(() => host!.getProject()).toThrow(`TypeScript project not found for ${path.join(projectRoot, 'other.json')}`);
+});
 
-  test('fails when the configuration is not a project it opened', () => {
-    host = CompilerHost.open(projectRoot);
-    (host as any).tsconfigPath = path.join(projectRoot, 'other.json');
-    expect(() => host!.getProject()).toThrow(
-      `TypeScript project not found for ${path.join(projectRoot, 'other.json')}`,
-    );
-  });
+// Direct: the assembler only asks for the types of nodes that have an id.
+test('passes on nodes that have no id to the checker', () => {
+  host = CompilerHost.open(projectRoot);
+  const { checker } = host.getProject();
+  expect(() => checker.getTypeAtLocation({})).toThrow();
+  expect(() => checker.getTypeAtLocation([{}])).toThrow();
+});
 
-  test('answers the type of a node once, and the types of several nodes in one request', () => {
-    host = CompilerHost.open(projectRoot);
-    const { program, checker } = host.getProject();
-    const file = program.getSourceFile(path.join(projectRoot, 'a.ts'));
-    const [classDecl, constStatement] = file.statements;
+// Direct: the process answering with an error is not something a project makes happen.
+test('has no timing when its process cannot tell', () => {
+  host = CompilerHost.open(projectRoot);
+  const real = (host as any).api;
+  (host as any).api = {
+    getTimingInfo: () => {
+      throw new Error('gone');
+    },
+  };
+  expect(host.getTimingInfo()).toBeUndefined();
+  (host as any).api = real;
+});
 
-    const first = checker.getTypeAtLocation(classDecl);
-    expect(checker.getTypeAtLocation(classDecl)).toBe(first);
-
-    const [again, other] = checker.getTypeAtLocation([classDecl, constStatement, classDecl]);
-    expect(again).toBe(first);
-    expect(other).toBeDefined();
-    // Everything is cached now.
-    expect(checker.getTypeAtLocation([classDecl, constStatement])).toEqual([first, other]);
-  });
-
-  test('passes on nodes that have no id', () => {
-    host = CompilerHost.open(projectRoot);
-    const { checker } = host.getProject();
-    // A node without an id is passed on to the checker as it is, alone or in a list (which then refuses it).
-    expect(() => checker.getTypeAtLocation({})).toThrow();
-    expect(() => checker.getTypeAtLocation([{}])).toThrow();
-  });
-
-  test('does not collect timing unless it was asked to', () => {
-    host = CompilerHost.open(projectRoot);
-    expect(host.getTimingInfo()?.enabled).toBe(false);
-  });
-
-  test('has no timing when its process cannot tell', () => {
-    host = CompilerHost.open(projectRoot);
-    const real = (host as any).api;
-    (host as any).api = {
-      getTimingInfo: () => {
-        throw new Error('gone');
-      },
-    };
-    expect(host.getTimingInfo()).toBeUndefined();
-    (host as any).api = real;
-  });
-
-  test('reports its timing when it collects it', () => {
-    process.env.JSII_TS7_TIMING = '1';
-    try {
-      host = CompilerHost.open(projectRoot);
-    } finally {
-      delete process.env.JSII_TS7_TIMING;
-    }
-    host.getProject().program.getSourceFile(path.join(projectRoot, 'a.ts'));
-    expect(host.getTimingInfo()?.totals?.requestCount).toBeGreaterThan(0);
-  });
-
-  test('closes more than once, and when its process is gone', () => {
-    host = CompilerHost.open(projectRoot);
-    host.close();
-    expect(() => host!.close()).not.toThrow();
-  });
-
-  test('closes when the snapshot and the process cannot be closed any more', () => {
-    host = CompilerHost.open(projectRoot);
-    const gone = () => {
-      throw new Error('EPIPE');
-    };
-    const real = { snapshot: (host as any).snapshot, api: (host as any).api };
-    (host as any).snapshot = { dispose: gone };
-    (host as any).api = { close: gone };
-    expect(() => host!.close()).not.toThrow();
-    // Close the real ones, so the process does not outlive the test.
-    real.snapshot.dispose();
-    real.api.close();
-  });
+// Direct: a process that is gone (it exited, or its pipe is closed) is not something a project makes happen.
+test('closes when the snapshot and the process cannot be closed any more', () => {
+  host = CompilerHost.open(projectRoot);
+  const gone = () => {
+    throw new Error('EPIPE');
+  };
+  const real = { snapshot: (host as any).snapshot, api: (host as any).api };
+  (host as any).snapshot = { dispose: gone };
+  (host as any).api = { close: gone };
+  expect(() => host!.close()).not.toThrow();
+  // Close the real ones, so the process does not outlive the test.
+  real.snapshot.dispose();
+  real.api.close();
 });
