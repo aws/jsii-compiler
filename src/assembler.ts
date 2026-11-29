@@ -276,11 +276,14 @@ export class Assembler implements Emitter {
       usedFeatures: _assemblyFeatures(this.usedFeatures), // might be appended later
     };
 
-    if (this.deprecatedRemover) {
-      this._diagnostics.push(...this.deprecatedRemover.removeFrom(assembly));
-    }
+    const removalDiagnostics = this.deprecatedRemover?.removeFrom(assembly) ?? [];
+    this._diagnostics.push(...removalDiagnostics);
 
-    if (this.warningsInjector) {
+    // A public API that still uses a stripped type (JSII3999) refers to a type that is no longer in the
+    // assembly. The build fails on that error anyway, and the deprecation warnings cannot be made for it.
+    const strippedTypeInUse = removalDiagnostics.some((diag) => diag.category === ts.DiagnosticCategory.Error);
+
+    if (this.warningsInjector && !strippedTypeInUse) {
       const jsiiMetadata = {
         ...(assembly.metadata?.jsii ?? {}),
         ...{ compiledWithDeprecationWarnings: true },
