@@ -18,13 +18,7 @@ import type { ParsedJs } from './background-check';
 import { TypeScriptApi, TypeScriptProject } from './compiler-host';
 import { DeclarationsStripper, DeclarationsStripping } from './transforms/deprecated-remover';
 import { DeprecationWarningsInjector } from './transforms/deprecation-warnings';
-import {
-  EmittedFile,
-  pairClasses,
-  prependStatements,
-  rewrittenBodyEdits,
-  withoutSourceMapComment,
-} from './transforms/emitted-js';
+import { EmittedFile, pairClasses, prependStatements, withoutSourceMapComment } from './transforms/emitted-js';
 import { rttiInsertions } from './transforms/runtime-info';
 import { insertIntoEmittedJs, Insertion } from './transforms/source-map';
 
@@ -184,15 +178,7 @@ export function emitProject(
       }
     }
     if (!classesHere || !classesHere.length) {
-      if (options.deprecationWarnings) {
-        // No jsii class, but the classic transformer still rewrote the bodies of the file (see rewrittenBodyEdits).
-        const js = fs.readFileSync(outPath, 'utf8');
-        const updated = withRewrittenBodies(ts, project, outPath, js);
-        if (updated !== js) {
-          fs.writeFileSync(outPath, updated, { encoding: 'utf8' });
-        }
-      }
-      continue; // JS without exported classes: no rtti to inject, leave as written
+      continue; // JS without exported classes: no rtti or warnings to inject, leave as written
     }
     // Read the server-written JS, add the rtti (and deprecation warning calls), write it back.
     // Only a small fraction of files (those declaring exported classes) are touched.
@@ -218,17 +204,16 @@ function addToEmittedJs(
   const tsFile = path.resolve(options.projectRoot, classesHere[0].relSrc);
   const tsSource = project.program.getSourceFile(tsFile);
   const retained =
-    tsSource != null ? parseEmittedJs(project, jsFile, jsText, options.emitResult?.parsedJs, tsSource) : undefined;
+    tsSource != null ? parseEmittedJs(project, jsFile, jsText, tsSource, options.emitResult?.parsedJs) : undefined;
   try {
     const jsSource = retained?.sourceFile;
     const classes =
       jsSource != null ? pairClasses(tsSource, jsSource, ts.SyntaxKind, retained?.jsClassIndices) : undefined;
     if (classes == null) {
       LOG.warn(`ts backend: the classes of ${jsFile} do not match ${tsFile}; rtti appended, no deprecation warnings`);
-      const js = options.deprecationWarnings ? withRewrittenBodies(ts, project, jsFile, jsText) : jsText;
       // @TODO(NEXT): fallback rtti form, different from the static member main emits; it only hides a pairing miss.
       // After 7.1's first release: make this the only rtti form, or fail the build instead of warning.
-      return injectRtti(js, rttiSnippet(classesHere, options.assembly.version));
+      return injectRtti(jsText, rttiSnippet(classesHere, options.assembly.version));
     }
     const file: EmittedFile = { jsFile, jsText, jsSource, tsFile, tsSource, k: ts.SyntaxKind, classes };
 
@@ -252,32 +237,9 @@ function addToEmittedJs(
     if (prepend.length > 0) {
       edits.push(...prependStatements(jsText, jsSource, tsSource, ts.SyntaxKind, prepend));
     }
-    if (options.deprecationWarnings) {
-      // The rtti may remove the same comments (in a constructor the emit made up): keep one of each edit.
-      const keys = new Set(edits.map((e) => `${e.offset}:${e.length ?? 0}:${e.text}`));
-      edits.push(
-        ...rewrittenBodyEdits(jsText, jsSource, ts.SyntaxKind).filter(
-          (e) => !keys.has(`${e.offset}:${e.length ?? 0}:${e.text}`),
-        ),
-      );
-    }
     return insertIntoEmittedJs(jsFile, jsText, edits);
   } finally {
     retained?.dispose();
-  }
-}
-
-/** The emitted `.js` with the edits of `rewrittenBodyEdits` applied. */
-function withRewrittenBodies(ts: TypeScriptApi, project: TypeScriptProject, jsFile: string, jsText: string): string {
-  // shortcut: a file without any comment has nothing to lose; skip parsing it.
-  if (!/\/\/(?!# sourceMappingURL=)|\/\*/.test(jsText)) {
-    return jsText;
-  }
-  const retained = parseEmittedJs(project, jsFile, jsText);
-  try {
-    return insertIntoEmittedJs(jsFile, jsText, rewrittenBodyEdits(jsText, retained.sourceFile, ts.SyntaxKind));
-  } finally {
-    retained.dispose();
   }
 }
 
@@ -291,11 +253,11 @@ function parseEmittedJs(
   project: TypeScriptProject,
   jsFile: string,
   jsText: string,
+  sourceFileOfProgram: any,
   parsedJs?: (jsFile: string, text: string) => ParsedJs | undefined,
-  sourceFileOfProgram?: any,
 ): { sourceFile: any; jsClassIndices?: readonly number[]; dispose(): void } {
   const text = withoutSourceMapComment(jsText);
-  const parsed = sourceFileOfProgram != null ? parsedJs?.(jsFile, text) : undefined;
+  const parsed = parsedJs?.(jsFile, text);
   if (parsed != null) {
     const api: any = project.api;
     const RemoteSourceFile = sourceFileOfProgram.constructor;

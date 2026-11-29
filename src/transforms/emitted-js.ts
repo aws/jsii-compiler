@@ -178,30 +178,18 @@ export function statementInsertion(
 
 /**
  * With --add-deprecation-warnings, the classic transformer replaced the body of
- * every method, accessor and constructor it reached (in any class or object
- * literal, whether or not it added a call), and did not look inside them. The
- * TypeScript 6 printer then lost the comments before the closing `}` of each
- * such body (aws/jsii-compiler#3001). The edits that remove the same comments.
+ * each method, accessor and constructor it added a warning call to. The
+ * TypeScript 6 printer then lost the comments before the closing `}` of such a
+ * body. The edits that remove the same comments from the body of `member`.
  */
-// @TODO(NEXT): this deletes user comments only because TS6's printer lost them (aws/jsii-compiler#3001); TS7's
-// emit keeps them. After 7.1's first release: delete this function and its call in the emitter.
-export function rewrittenBodyEdits(jsText: string, jsSource: any, k: any): Insertion[] {
-  const edits: Insertion[] = [];
-  const kinds = [k.MethodDeclaration, k.GetAccessor, k.SetAccessor, k.Constructor];
-  const visit = (node: any): undefined => {
-    if (kinds.includes(node.kind) && node.body != null) {
-      const body = node.body;
-      const open = body.getStart(jsSource);
-      const multiLine = jsText.slice(open, body.end).includes('\n');
-      const replacement = multiLine ? `\n${indentationAt(jsText, node.getStart(jsSource))}` : ' ';
-      edits.push(...dropCommentsBeforeClose(jsText, body.statements, open + 1, body.end - 1, replacement));
-      return undefined;
-    }
-    node.forEachChild(visit);
-    return undefined;
-  };
-  jsSource.forEachChild(visit);
-  return edits;
+// @TODO(NEXT): this deletes user comments only because TS6's printer lost them; TS7's emit keeps them. After 7.1's
+// first release: delete this function and its call.
+export function rewrittenBodyEdits(jsText: string, jsSource: any, member: any): Insertion[] {
+  const body = member.body;
+  const open = body.getStart(jsSource);
+  const multiLine = jsText.slice(open, body.end).includes('\n');
+  const replacement = multiLine ? `\n${indentationAt(jsText, member.getStart(jsSource))}` : ' ';
+  return dropCommentsBeforeClose(jsText, body.statements, open + 1, body.end - 1, replacement);
 }
 
 /**
