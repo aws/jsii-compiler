@@ -15,8 +15,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isMainThread, MessageChannel, receiveMessageOnPort, Worker, workerData } from 'node:worker_threads';
+import type * as spec from '@jsii/spec';
 import * as log4js from 'log4js';
 import { loadTypeScriptApi } from './compiler-host';
+import { AssemblyFile, assemblyFiles, fingerprint } from './fingerprint';
 import { jsClassIndices, withoutSourceMapComment } from './transforms/emitted-js';
 
 /** Below this many files, starting the worker's TypeScript process costs more time than the background check saves. */
@@ -139,6 +141,31 @@ function runWorker(data: BackgroundCheckOptions & WorkerData): void {
       /* the process is gone */
     }
   }
+  // After it parsed the emitted `.js` files, the worker takes the assembly when the build sends it, until the build
+  // stops it. On a big project, the parsing ends long before the assembly is ready.
+  data.port.on('message', (job) => makeAssemblyFiles(data, job));
+}
+
+/**
+ * If the build sent its assembly, make the files of it, as `writeAssembly` would write them, with the fingerprint, and
+ * send them back. The contents are transferred, not copied.
+ */
+function makeAssemblyFiles(
+  data: BackgroundCheckOptions & WorkerData,
+  job: { assembly: spec.Assembly; compress: boolean },
+): void {
+  try {
+    const files = assemblyFiles(fingerprint(job.assembly), job.compress);
+    data.port.postMessage(
+      { assemblyFiles: files },
+      files.map((f) => f.data.buffer as ArrayBuffer),
+    );
+  } catch {
+    // The build writes the assembly itself, and reports any error then.
+    data.port.postMessage({ assemblyFiles: undefined });
+  }
+  Atomics.store(data.done, 3, 1);
+  Atomics.notify(data.done, 3);
 }
 
 /**
@@ -195,8 +222,8 @@ export class BackgroundCheck {
   /** Start it. Returns `undefined` when no worker can be started: do the work in this process then. */
   public static start(options: BackgroundCheckOptions): BackgroundCheck | undefined {
     try {
-      // [finished, started, stop parsing]
-      const done = new Int32Array(new SharedArrayBuffer(12));
+      // [finished, started, stop parsing, assembly files sent]
+      const done = new Int32Array(new SharedArrayBuffer(16));
       const { port1, port2 } = new MessageChannel();
       const data: BackgroundCheckOptions & WorkerData = {
         ...options,
@@ -228,6 +255,8 @@ export class BackgroundCheck {
   private result?: BackgroundCheckResult | null;
   /** The emitted `.js` files the worker parsed, until the emit post-pass takes them. */
   private readonly parsed = new Map<string, ParsedJs & { text: string }>();
+  /** The answer of the worker to `startAssemblyFiles`, once it came. */
+  private assemblyFilesMessage?: { assemblyFiles?: AssemblyFile[] };
   private stopped = false;
 
   private constructor(
@@ -273,17 +302,51 @@ export class BackgroundCheck {
     return this.result ?? undefined;
   }
 
-  /** The encoded parse of an emitted `.js` file, if the worker sent it for this exact text. */
-  private parsedJs(jsFile: string, text: string): ParsedJs | undefined {
-    if (!this.stopped) {
-      for (
-        let next = receiveMessageOnPort(this.port as any);
-        next != null;
-        next = receiveMessageOnPort(this.port as any)
-      ) {
+  /**
+   * Sends the assembly to the worker, which makes its files (see `assemblyFiles`) while this thread goes on. Returns
+   * `false` when the worker cannot do it: it failed, or it stopped because there was no emit to follow.
+   */
+  public startAssemblyFiles(assembly: spec.Assembly, compress: boolean): boolean {
+    if (this.stopped || this.result == null) {
+      return false;
+    }
+    this.port.postMessage({ assembly, compress });
+    return true;
+  }
+
+  /**
+   * Waits for the files the worker made of the assembly that `startAssemblyFiles` sent. Returns `undefined` when the
+   * worker failed; the caller then writes the assembly itself.
+   */
+  public assemblyFiles(): AssemblyFile[] | undefined {
+    for (let waited = 0; !this.stopped && Atomics.load(this.done, 3) === 0 && waited < MAX_WAIT_MS; waited += 1000) {
+      Atomics.wait(this.done, 3, 0, 1000);
+    }
+    this.receive();
+    return this.assemblyFilesMessage?.assemblyFiles;
+  }
+
+  /** Takes the messages the worker sent so far. */
+  private receive(): void {
+    if (this.stopped) {
+      return;
+    }
+    for (
+      let next = receiveMessageOnPort(this.port as any);
+      next != null;
+      next = receiveMessageOnPort(this.port as any)
+    ) {
+      if ('assemblyFiles' in next.message) {
+        this.assemblyFilesMessage = next.message;
+      } else {
         this.parsed.set(next.message.jsFile, next.message);
       }
     }
+  }
+
+  /** The encoded parse of an emitted `.js` file, if the worker sent it for this exact text. */
+  private parsedJs(jsFile: string, text: string): ParsedJs | undefined {
+    this.receive();
     const entry = this.parsed.get(jsFile);
     this.parsed.delete(jsFile);
     return entry?.text === text ? entry : undefined;

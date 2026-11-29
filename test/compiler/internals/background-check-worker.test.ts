@@ -3,9 +3,11 @@ import * as nodeModule from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+import * as spec from '@jsii/spec';
 
 import { resolveTypeScript7PackageDir } from '../../../src/compiler-host';
 import { DiagnosticCategory } from '../../../src/diagnostic';
+import { fingerprint } from '../../../src/fingerprint';
 
 // Jest does not report the code that runs in a worker thread. These tests run the worker's code in this thread
 // instead: the module starts its work when it is loaded with the data of a worker, and posts its results on the port.
@@ -36,8 +38,10 @@ afterEach(() => {
 });
 
 /** Run the worker's code, and return what it posted (the result first, then the parsed `.js` files). */
-function runWorker(options: { noEmitOnError?: boolean; packageDir?: string; stopParsing?: boolean } = {}) {
-  const done = new Int32Array(new SharedArrayBuffer(12));
+function runWorker(
+  options: { noEmitOnError?: boolean; packageDir?: string; stopParsing?: boolean; keepPort?: boolean } = {},
+) {
+  const done = new Int32Array(new SharedArrayBuffer(16));
   if (options.stopParsing) {
     Atomics.store(done, 2, 1);
   }
@@ -76,8 +80,10 @@ function runWorker(options: { noEmitOnError?: boolean; packageDir?: string; stop
   for (let next = receiveMessageOnPort(port1); next != null; next = receiveMessageOnPort(port1)) {
     messages.push(next.message);
   }
-  port1.close();
-  return { messages, done };
+  if (!options.keepPort) {
+    port1.close();
+  }
+  return { messages, done, port: port1 };
 }
 
 // Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
@@ -142,3 +148,28 @@ test('posts the error when the TypeScript package cannot be loaded', () => {
   expect(messages).toEqual([{ error: expect.stringContaining('no-typescript-here') }]);
   expect(Atomics.load(done, 0)).toBe(1);
 });
+
+// Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
+test.each([false, true])(
+  'makes the files of an assembly as writeAssembly writes them (compress: %s)',
+  async (compress) => {
+    fs.writeFileSync(path.join(projectRoot, 'a.ts'), 'export class A {}\n');
+    const assembly = { name: 'testpkg', version: '1.0.0', types: { 'testpkg.A': { kind: 'class', fqn: 'testpkg.A' } } };
+    const { port, done } = runWorker({ keepPort: true });
+
+    port.postMessage({ assembly, compress });
+    const { assemblyFiles } = await new Promise<any>((resolve) => port.once('message', resolve));
+    port.close();
+
+    const expected = fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-worker-expected-'));
+    try {
+      spec.writeAssembly(expected, fingerprint(structuredClone(assembly) as any), { compress });
+      expect(assemblyFiles.map((f: any) => [f.name, Buffer.from(f.data).toString('base64')])).toEqual(
+        fs.readdirSync(expected).map((name) => [name, fs.readFileSync(path.join(expected, name)).toString('base64')]),
+      );
+    } finally {
+      fs.rmSync(expected, { recursive: true, force: true });
+    }
+    expect(Atomics.load(done, 3)).toBe(1);
+  },
+);
