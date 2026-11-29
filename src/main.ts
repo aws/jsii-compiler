@@ -10,7 +10,7 @@ import { version as tsVersion } from '#typescript/package.json';
 
 import { Compiler, readSourceFile, toDiagnostic } from './compiler';
 import { configureCategories, JsiiDiagnostic } from './jsii-diagnostic';
-import { loadProjectInfo } from './project-info';
+import { loadProjectInfo, validateTsconfigRuleSet } from './project-info';
 import { emitSupportPolicyInformation } from './support';
 import { TypeScriptConfigValidationRuleSet } from './tsconfig';
 import { TsconfigErrors } from './tsconfig/read';
@@ -231,9 +231,10 @@ enum OPTION_GROUP {
           const configPath = path.resolve(process.cwd(), tsconfigFile);
           const projectRoot = path.dirname(configPath);
           const configName = path.relative(projectRoot, configPath);
-          const ruleSet = (argv['rule-set'] ??
-            jsiiConfig?.validateTsconfig ??
-            TypeScriptConfigValidationRuleSet.STRICT) as TypeScriptConfigValidationRuleSet;
+          const ruleSet =
+            (argv['rule-set'] as TypeScriptConfigValidationRuleSet | undefined) ??
+            validateTsconfigRuleSet(jsiiConfig?.validateTsconfig) ??
+            TypeScriptConfigValidationRuleSet.STRICT;
 
           // Validation is disabled for the "off" rule set; mirror the compiler behavior.
           if (ruleSet === TypeScriptConfigValidationRuleSet.NONE) {
