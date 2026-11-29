@@ -81,46 +81,6 @@ describe('JSII9003 miscellaneous/unresolveable-module', () => {
   });
 });
 
-describe('JSII9997 miscellaneous/unknown-error', () => {
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2943
-  // @TODO(ts7): expects main's JSII9997 crash, which the TypeScript 7 assembler does not copy
-  // (https://github.com/aws/jsii-compiler/issues/2943)
-  test.skip('is reported (with no source location) when a class extends a constructor-typed interface value', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
-      export interface IFoo { readonly x: string }
-      declare const Base: { new (): IFoo };
-      export class Klass extends Base {}
-    `);
-
-    expect(diagnostics).toContainEqual(
-      expect.objectContaining({
-        jsiiCode: 9997,
-        messageText: expect.stringContaining('Unknown error: Oh no'),
-      }),
-    );
-  });
-
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2943
-  // @TODO(ts7): expects main's JSII9997 crash, which the TypeScript 7 assembler does not copy
-  // (https://github.com/aws/jsii-compiler/issues/2943)
-  test.skip('is reported (with no source location) when a class without a constructor extends a constructor-typed interface value, and other types come first', () => {
-    // The unrelated interface changes the order in which the compiler checks the types.
-    const diagnostics = compileJsiiForDiagnostics(`
-      export interface I { readonly x: string }
-      export interface IOther extends I { readonly y: string }
-      declare const C: { new(): I };
-      export class B extends C {}
-    `);
-
-    expect(diagnostics).toContainEqual(
-      expect.objectContaining({
-        jsiiCode: 9997,
-        messageText: expect.stringContaining('Unknown error: Oh no'),
-      }),
-    );
-  });
-});
-
 describe('JSII8006 code-style/underscored-members-must-be-internal', () => {
   // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2971
   // TypeScript does not attach a comment to a declaration when the comment starts on a line with code before it.

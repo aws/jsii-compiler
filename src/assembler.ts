@@ -2677,6 +2677,14 @@ export class Assembler {
         }
         if (base != null && !spec.isClassType(base)) {
           this._report(JsiiDiagnostic.JSII_3006_TYPE_USED_AS_CLASS, declOf(base), { fqn: base.fqn });
+          if (this.inheritsInitializer.has(jsiiType.fqn)) {
+            // Classic: without a constructor of its own, the class looks for the initializer of its base class.
+            this._report(
+              JsiiDiagnostic.JSII_3999_INCOHERENT_TYPE_MODEL,
+              this.relatedNodes.get(jsiiType),
+              `Base type of ${jsiiType.fqn} (${jsiiType.base}) is not a class`,
+            );
+          }
         }
       }
       for (const fqn of jsiiType.interfaces ?? []) {
@@ -2867,6 +2875,22 @@ export class Assembler {
                   raw.base ??= strippedFqn;
                 }
                 deferredBases.push({ decl: d0, raw: strippedFqn ? undefined : raw });
+              } else if (classDecl === decl) {
+                // A value of a constructor type (`declare const Base: { new (): IFoo }`): like the classic compiler,
+                // the base is the type it constructs, when that is a jsii type (JSII3006 when it is not a class).
+                // When it is a hidden interface, main fails with JSII9997 (https://github.com/aws/jsii-compiler/issues/3265);
+                // this compiler deliberately does not copy that crash and gives the class no base class.
+                const constructed = this.checker.getTypeAtLocation(decl)?.getBaseTypes?.()?.[0]?.symbol;
+                const constructedFqn =
+                  constructed != null
+                    ? this.typeFqnBySymbolId.get(constructed.id) ?? this._externalFqnOf(constructed)
+                    : undefined;
+                if (constructedFqn != null) {
+                  base.value ??= constructedFqn;
+                  if (raw) {
+                    raw.base ??= constructedFqn;
+                  }
+                }
               }
             }
           } else if (fqnRef) {
