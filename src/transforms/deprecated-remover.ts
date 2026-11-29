@@ -51,8 +51,8 @@ interface HeritageEntry {
 /** A name the TypeScript printer made unique in the file (`factory.createUniqueName`). */
 interface UniqueName {
   readonly base: string;
-  /** The module of the `import * as <name>` added for it, if one is added. */
-  readonly importFrom?: string;
+  /** The module of the `import * as <name>` added for it. */
+  readonly importFrom: string;
   name?: string;
 }
 
@@ -287,7 +287,7 @@ export class DeclarationsStripper {
         switch (transformation.kind) {
           case 'replaceBase': {
             const existing = clauses.find((c) => c.token === k.ExtendsKeyword);
-            const entry = this.reference(transformation.type, contextModule, false);
+            const entry = this.reference(transformation.type, contextModule);
             clauses = [...clauses.filter((c) => c !== existing), { token: k.ExtendsKeyword, types: [entry] }];
             if (entry.unique != null) {
               uniqueNames.push(entry.unique);
@@ -300,7 +300,7 @@ export class DeclarationsStripper {
           case 'addInterface': {
             const token = node.kind === k.ClassDeclaration ? k.ImplementsKeyword : k.ExtendsKeyword;
             const existing = clauses.find((c) => c.token === token);
-            const entry = this.reference(transformation.type, contextModule, true);
+            const entry = this.reference(transformation.type, contextModule);
             clauses = [...clauses.filter((c) => c !== existing), { token, types: [...(existing?.types ?? []), entry] }];
             if (entry.unique != null) {
               uniqueNames.push(entry.unique);
@@ -320,7 +320,7 @@ export class DeclarationsStripper {
       rewritten.push({ node, clauses });
     }
 
-    // The printer names the imports it adds first (they come first), then the other names in the order of the text.
+    // The printer names the imports it adds in the order they were added.
     const taken = identifiersOf(
       typeof tsSource.text === 'string' ? tsSource.text : fs.readFileSync(tsSource.fileName, 'utf8'),
     );
@@ -334,16 +334,15 @@ export class DeclarationsStripper {
       unique.name = `${base}${n}`;
       taken.add(unique.name);
     };
-    const withImport = uniqueNames.filter((u) => u.importFrom != null);
-    for (const unique of [...withImport, ...uniqueNames.filter((u) => u.importFrom == null)]) {
+    for (const unique of uniqueNames) {
       nameOf(unique);
     }
 
     const edits: Insertion[] = [];
-    if (withImport.length > 0) {
+    if (uniqueNames.length > 0) {
       edits.push({
         offset: statementsStart(text, dts),
-        text: withImport.map((u) => `import * as ${u.name} from ${JSON.stringify(u.importFrom)};\n`).join(''),
+        text: uniqueNames.map((u) => `import * as ${u.name} from ${JSON.stringify(u.importFrom)};\n`).join(''),
       });
     }
     for (const { node, clauses } of rewritten) {
@@ -368,17 +367,14 @@ export class DeclarationsStripper {
   }
 
   /**
-   * Classic `Transformation.typeReference`: how a type is named in a heritage clause of the context module.
-   *
-   * @TODO(NEXT): the classic compiler added the `import * as` only for an added interface, not for a replaced base
-   * class, so the name of the base class is not declared (aws/jsii-compiler#2957). After 7.1's first release: add it
-   * for both (`addsImport` always).
+   * Classic `Transformation.typeReference`: how a type is named in a heritage clause of the context module, and the
+   * `import * as` that declares that name.
    */
-  private reference(type: HeritageReference, contextModule: string, addsImport: boolean): HeritageEntry {
+  private reference(type: HeritageReference, contextModule: string): HeritageEntry {
     if ('fqn' in type) {
       const [root, ...tail] = type.fqn.split('.');
       return {
-        unique: { base: root, importFrom: addsImport ? root : undefined },
+        unique: { base: root, importFrom: root },
         tail: tail.map((t) => `.${t}`).join(''),
       };
     }
@@ -396,7 +392,7 @@ export class DeclarationsStripper {
     return {
       unique: {
         base: path.basename(typeModule),
-        importFrom: addsImport ? `./${path.relative(path.dirname(contextModule), typeModule)}` : undefined,
+        importFrom: `./${path.relative(path.dirname(contextModule), typeModule)}`,
       },
       tail: names.map((n) => `.${n}`).join(''),
     };
