@@ -478,12 +478,10 @@ export class DeclarationsStripper {
       if (clause?.kind !== k.NamedExports) {
         continue;
       }
-      // @TODO(NEXT): the classic compiler kept the elements by their exported name, so it also removed
-      // `X as Y` when `X` is not removed (aws/jsii-compiler#3126). After 7.1's first release: keep them by the name
-      // they export from the module (`propertyName ?? name`).
+      // Keep the elements by the name they export from the module (`X` of `X as Y`).
       const names = new Set(exports.map((sym) => sym.name));
       const elements: any[] = [...clause.elements];
-      const kept = elements.filter((e) => names.has(e.name.text));
+      const kept = elements.filter((e) => names.has((e.propertyName ?? e.name).text));
       if (kept.length !== elements.length) {
         edits.push({
           offset: start,
