@@ -379,6 +379,26 @@ class DeprecationError extends Error {
     );
   });
 
+  test('generates functions for an enum with a deprecated member whose name is a computed string literal', () => {
+    const result = compileJsiiForTest(
+      `
+        export enum E {
+          ON,
+          ${DEPRECATED}
+          ['OFF'] = 1,
+          [\`B\`] = 5,
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain('if (p === 1)');
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain(
+      'print("testpkg.E#OFF", "Use something else");',
+    );
+  });
+
   // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2961
   // A member that shares its value with another member (written differently, so JSII1004 does not apply) is
   // dropped from the assembly, so the validator never sees it. This is also why the "collision with

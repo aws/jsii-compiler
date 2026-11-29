@@ -28,11 +28,15 @@ export class TypeTracker {
 }
 
 /**
- * The name of an enum member, which is an identifier (`A`) or a string literal (`'A'`).
+ * The name of an enum member, which is an identifier (`A`), a string literal (`'A'`) or a
+ * computed name holding a string literal (`['A']`).
  */
 function memberName(x: ts.PropertyName): string {
   if (ts.isIdentifier(x) || ts.isStringLiteral(x)) {
     return x.text;
+  }
+  if (ts.isComputedPropertyName(x) && ts.isStringLiteralLike(x.expression)) {
+    return x.expression.text;
   }
   throw new Error(`Expected an identifier or a string literal, got ${ts.SyntaxKind[x.kind]}`);
 }
