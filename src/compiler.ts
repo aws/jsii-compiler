@@ -28,6 +28,8 @@ import { isSilenced } from './warnings';
 const LOG = log4js.getLogger('jsii/compiler');
 export const DIAGNOSTICS = 'diagnostics';
 export const JSII_DIAGNOSTICS_CODE = 9999;
+/** Unknown option (TS5023, TS5025 with a suggestion), value of the wrong type (TS5024), value not allowed (TS6046). */
+const INVALID_OPTION_ERRORS = new Set([5023, 5024, 5025, 6046]);
 
 export interface CompilerOptions {
   /** The information about the project to be built */
@@ -396,6 +398,22 @@ export class Compiler {
         // Like the classic compiler: TypeScript's error, then a short one.
         utils.logDiagnostic(toDiagnostic(e.diagnostic, readSourceFile), this.projectRoot);
         throw new utils.JsiiError(`Failed to load tsconfig at ${this.configPath}`);
+      }
+      // Like the classic compiler: options TypeScript rejects (and leaves out of the result) stop the build.
+      const invalidOptions = configErrors.filter((d: any) => INVALID_OPTION_ERRORS.has(d.code));
+      if (invalidOptions.length > 0) {
+        for (const diagnostic of invalidOptions) {
+          const d = toDiagnostic(diagnostic, readSourceFile);
+          // The classic compiler parsed the tsconfig itself as an object, so its errors had no location (those of a
+          // file it `extends` had one).
+          // @TODO(NEXT): main drops the location of the tsconfig's own errors; after 7.1's first release, keep it.
+          const own = d.file != null && path.resolve(this.projectRoot, d.file.fileName) === this.configPath;
+          utils.logDiagnostic(
+            own ? { ...d, file: undefined, start: undefined, length: undefined } : d,
+            this.projectRoot,
+          );
+        }
+        throw new utils.JsiiError(`Invalid compiler options in ${this.configPath}`);
       }
 
       // emit a warning if validation is disabled
