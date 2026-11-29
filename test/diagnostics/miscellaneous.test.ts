@@ -159,10 +159,9 @@ describe('JSII8001 code-style/enum-members-must-use-all-caps', () => {
     ]);
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3145
-  test('is reported on the enum when the name of the member is quoted', () => {
+  test('is reported on the member when its name is quoted', () => {
     expect(locationsOf8001("export enum Quoted {\n  'lower' = 'a',\n}")).toEqual([
-      { message: 'Enum members must be ALL_CAPS. Rename "testpkg.Quoted.lower" to "LOWER"', line: 1, column: 13 },
+      { message: 'Enum members must be ALL_CAPS. Rename "testpkg.Quoted.lower" to "LOWER"', line: 2, column: 3 },
     ]);
   });
 });
