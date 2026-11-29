@@ -241,12 +241,15 @@ function _defaultValidations(): ValidationFunction[] {
           collect(param.type, bindings.nodeOf(param)?.type);
         }
       }
+      // The `extends` clause of an interface, the `implements` clause of a class; each reference points at its type
+      // there, found by name (or the only one).
+      const heritage = clause(spec.isInterfaceType(type) ? SyntaxKind.ExtendsKeyword : SyntaxKind.ImplementsKeyword);
       for (const iface of type.interfaces ?? []) {
-        // As in main: the clause looked up is the other kind's (`implements` for an interface), so the node is lost.
-        // @TODO(NEXT): main's validator has this bug (https://github.com/aws/jsii-compiler/issues/3109); after 7.1's
-        // first release, use the matching type of the `extends` (interface) or `implements` (class) clause.
-        const token = spec.isInterfaceType(type) ? SyntaxKind.ImplementsKeyword : SyntaxKind.ExtendsKeyword;
-        refs.push({ fqn: iface, node: clause(token) });
+        const shortName = iface.split('.').pop();
+        const node =
+          heritage?.types.find((t: any) => heritageTypeName(t, SyntaxKind) === shortName) ??
+          (type.interfaces?.length === 1 ? heritage?.types[0] : undefined);
+        refs.push({ fqn: iface, node });
       }
     }
     for (const type of types) {
@@ -869,4 +872,16 @@ function isConstantCase(x: string) {
 /** The name of a declaration if it has one, else the declaration itself (classic `ts.getNameOfDeclaration`). */
 function declarationName(decl: any | undefined): any {
   return decl?.name ?? decl;
+}
+
+/** The name a type of a heritage clause is written with (`IFoo`, or `IFoo` of `ns.IFoo`). */
+function heritageTypeName(typeNode: any, SyntaxKind: any): string | undefined {
+  const expression = typeNode.expression;
+  if (expression?.kind === SyntaxKind.Identifier) {
+    return expression.text;
+  }
+  if (expression?.kind === SyntaxKind.PropertyAccessExpression) {
+    return expression.name.text;
+  }
+  return undefined;
 }
