@@ -41,6 +41,8 @@ afterEach(() => {
   });
 });
 
+// Compiles a project (public input); only the throw of the emit is injected: no project makes the emit pipeline fail
+// with a plain error, so the mock of `emitProject` is how this path is reached.
 test('reports an error when the emit pipeline throws', () => {
   failEmit = true;
   const lines = record();
