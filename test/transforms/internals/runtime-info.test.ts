@@ -1,25 +1,14 @@
 import { compileJsiiForTest } from '../../../lib';
-import { rttiForm } from '../../../src/transforms/runtime-info';
 
 // The runtime type information is spliced into the emitted JavaScript in the form TypeScript 6 made for the target of
-// the compilation (see src/transforms/runtime-info.ts). The default target only needs the simplest form; these tests
-// compile for the others and load the emitted code, to check that the marker is where the jsii runtime reads it.
+// the compilation (see src/transforms/runtime-info.ts). Each target has its own form; these tests
+// compile for each and load the emitted code, to check that the marker is where the jsii runtime reads it.
 
 const RTTI = Symbol.for('jsii.rtti');
 
-describe('rttiForm', () => {
-  test.each([
-    [{}, 'field'],
-    [{ target: 9 }, 'field'],
-    [{ target: 9, useDefineForClassFields: false }, 'staticBlocks'],
-    [{ target: 7 }, 'assignments'],
-    [{ target: 7, useDefineForClassFields: true }, 'defineProperty'],
-  ])('%j is %s', (options, form) => {
-    expect(rttiForm(options)).toBe(form);
-  });
-});
-
 const FORMS: Array<[string, Record<string, unknown>]> = [
+  ['field', { target: 'es2023' }],
+  ['field (set by the tsconfig)', { target: 'es2022', useDefineForClassFields: true }],
   ['assignments', { target: 'es2020' }],
   ['defineProperty', { target: 'es2020', useDefineForClassFields: true }],
   ['staticBlocks', { target: 'es2022', useDefineForClassFields: false }],
