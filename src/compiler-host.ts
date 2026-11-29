@@ -260,7 +260,61 @@ function withMemoizedTypeAtLocation(checker: any): any {
     }
     return types.get(id);
   };
+  const memoized: Record<string, (...args: any[]) => any> = {
+    getTypeAtLocation,
+    getPropertyOfType: memoize(checker, 'getPropertyOfType', (type, name) =>
+      typeof name === 'string' ? idsOf(type, name) : undefined,
+    ),
+    getTypeArguments: memoize(checker, 'getTypeArguments', (type) => idsOf(type)),
+    getFullyQualifiedName: memoize(checker, 'getFullyQualifiedName', (sym) => idsOf(sym)),
+    getAliasedSymbol: memoize(checker, 'getAliasedSymbol', (sym) => idsOf(sym)),
+    getSymbolAtLocation: memoize(checker, 'getSymbolAtLocation', (node) => idsOf(node)),
+    getTypeOfSymbolAtLocation: memoize(checker, 'getTypeOfSymbolAtLocation', (sym, node) => idsOf(sym, node)),
+    getDeclaredTypeOfSymbol: memoize(checker, 'getDeclaredTypeOfSymbol', (sym) => idsOf(sym)),
+  };
   return new Proxy(checker, {
-    get: (target, prop) => (prop === 'getTypeAtLocation' ? getTypeAtLocation : Reflect.get(target, prop, target)),
+    get: (target, prop) =>
+      typeof prop === 'string' && Object.hasOwn(memoized, prop) ? memoized[prop] : Reflect.get(target, prop, target),
   });
+}
+
+/**
+ * The cache key of a call: the ids of its symbol, type and node arguments, and its string arguments, or `undefined`
+ * when an argument has no id (such as an array of nodes).
+ */
+function idsOf(...args: any[]): string | undefined {
+  const parts: string[] = [];
+  for (const arg of args) {
+    const part = typeof arg === 'string' ? JSON.stringify(arg) : arg?.id;
+    if ((typeof part !== 'string' && typeof part !== 'number') || Array.isArray(arg)) {
+      return undefined;
+    }
+    parts.push(String(part));
+  }
+  return parts.join('|');
+}
+
+/**
+ * A checker method that is sent to the TypeScript 7 process once per argument list. The assembler asks the same
+ * questions many times (aws-cdk-lib: 37k repeated calls), and the answers do not change, because the program does
+ * not change while it is open. The API hands out one object per symbol and type id, so a cached object is the one a
+ * new call would return. An array answer is copied, so a caller that changes it does not change the cache. A call
+ * whose arguments have no id is sent as it is.
+ */
+function memoize(checker: any, method: string, key: (...args: any[]) => string | undefined): (...args: any[]) => any {
+  const answers = new Map<string, any>();
+  const call = (...args: any[]) => {
+    const k = key(...args);
+    if (k == null) {
+      return checker[method](...args);
+    }
+    if (!answers.has(k)) {
+      answers.set(k, checker[method](...args));
+    }
+    const answer = answers.get(k);
+    return Array.isArray(answer) ? [...answer] : answer;
+  };
+  // The form `api.batch` takes is sent as it is.
+  call.gen = (...args: any[]) => checker[method].gen(...args);
+  return call;
 }
