@@ -1,7 +1,7 @@
 import * as spec from '@jsii/spec';
 import { JsiiDiagnostic } from '../../../src/jsii-diagnostic';
 import { ProjectInfo } from '../../../src/project-info';
-import { Validator } from '../../../src/validator';
+import { Validator, ValidatorBindings } from '../../../src/validator';
 
 // These tests run the validator directly on hand-written assemblies. This
 // reaches checks that the assembler never gets to exercise, because it either
@@ -36,6 +36,59 @@ describe('type references', () => {
         jsiiCode: 9001,
         messageText: 'Type not found in the corresponding assembly: "other.Missing"',
       }),
+    ]);
+  });
+});
+
+describe('the location of an interface reference', () => {
+  // Stand-ins for the TypeScript 7 nodes the assembler binds: heritage clauses whose types are named by identifiers.
+  const kinds = { ExtendsKeyword: 1, ImplementsKeyword: 2, Identifier: 3, PropertyAccessExpression: 4 };
+  const typeNode = (name: string) => ({ expression: { kind: kinds.Identifier, text: name } });
+  const declaration = (token: number, ...names: string[]) => ({
+    heritageClauses: [{ token, types: names.map(typeNode) }],
+  });
+  const foreign = dependency('other', {
+    'other.IFoo': { assembly: 'other', fqn: 'other.IFoo', kind: spec.TypeKind.Interface, name: 'IFoo' },
+  });
+
+  /** The JSII9001 diagnostics, with the node each one was bound to. */
+  function validateBound(assembly: spec.Assembly, nodes: Map<object, any>) {
+    const bound: Array<{ code: number; node: any }> = [];
+    const bindings: ValidatorBindings = {
+      syntaxKind: kinds,
+      nodeOf: (element) => nodes.get(element),
+      create: (code, node, ...args) => {
+        bound.push({ code: code.code, node });
+        return code.create(undefined, ...args);
+      },
+      location: () => undefined,
+    };
+    const projectInfo = { dependencyClosure: [foreign] } as unknown as ProjectInfo;
+    new Validator(projectInfo, assembly, bindings).emit();
+    return bound.filter((b) => b.code === 9001);
+  }
+
+  test('JSII9001: points to the matching interface type in an interface extends clause', () => {
+    const ifaceType: spec.InterfaceType = {
+      assembly: 'testpkg',
+      fqn: 'testpkg.ILocal',
+      kind: spec.TypeKind.Interface,
+      name: 'ILocal',
+      interfaces: ['other.IFoo', 'other.IBar'],
+    };
+    const decl = declaration(kinds.ExtendsKeyword, 'IFoo', 'IBar');
+
+    expect(validateBound(assemblyWith({ 'testpkg.ILocal': ifaceType }), new Map([[ifaceType, decl]]))).toEqual([
+      { code: 9001, node: decl.heritageClauses[0].types[1] },
+    ]);
+  });
+
+  test('JSII9001: points to the matching interface type in a class implements clause', () => {
+    const classType = klass('Local', { interfaces: ['other.IFoo', 'other.IBar'] });
+    const decl = declaration(kinds.ImplementsKeyword, 'IFoo', 'IBar');
+
+    expect(validateBound(assemblyWith({ 'testpkg.Local': classType }), new Map([[classType, decl]]))).toEqual([
+      { code: 9001, node: decl.heritageClauses[0].types[1] },
     ]);
   });
 });
