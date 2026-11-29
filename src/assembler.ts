@@ -4682,13 +4682,10 @@ export class Assembler {
   }
 
   /**
-   * Classic `reabsorbExampleTags`: the tags after an `@example` that jsii does not know are put back in the example,
-   * as `@name` followed by the tag's text parts converted to a string (an array of objects, or `undefined` without a
-   * text), which is why such an example reads "@name[object Object]" (https://github.com/aws/jsii-compiler/issues/2950).
-   * @TODO(NEXT): this keeps that rendering of main. After 7.1's first release: keep the text of the tag, or leave the tag out
-   * of the example.
+   * Classic `reabsorbExampleTags`: the tags after an `@example` that jsii does not know (a decorator in the example
+   * code, such as `@decorator`) are put back in the example, on a line of their own, as written in the source.
    */
-  private _reabsorbExampleTags(tags: any[]): any[] {
+  private _reabsorbExampleTags(tags: any[], sym: any): any[] {
     const recognized = new Set([
       'param',
       'default',
@@ -4705,43 +4702,42 @@ export class Assembler {
       'struct',
       'jsii',
     ]);
-    const result = [...tags];
-    for (let i = 0; i < result.length; i++) {
-      if (result[i].name !== 'example') {
+    const result: any[] = [];
+    let sourceTags: string[] | undefined;
+    for (const [index, tag] of tags.entries()) {
+      const previous = result[result.length - 1];
+      if (previous?.name !== 'example' || recognized.has(tag.name)) {
+        result.push(tag);
         continue;
       }
-      let example = result[i];
-      while (i + 1 < result.length && !recognized.has(result[i + 1].name)) {
-        const next = result[i + 1];
-        example = {
-          ...example,
-          text: `${typeof example.text === 'string' ? example.text : ''}@${next.name}${this._classicPartsOf(
-            next.text,
-          )}`,
-        };
-        result.splice(i + 1, 1);
-      }
-      result[i] = example;
+      // The tag's text has lost the whitespace between the tag name and its body: take it from the source.
+      sourceTags ??= this._jsDocTagSources(sym);
+      const source = sourceTags.length === tags.length ? sourceTags[index] : undefined;
+      // The source text keeps its `{@link}` tags as written; the tag texts get them rendered (see `renderTagLinks`).
+      const body = renderTagLinks(typeof tag.text === 'string' ? tag.text : '');
+      const text =
+        source != null && new RegExp(`^@${tag.name}(?![\\w-])`).test(source)
+          ? source.replace(/\r?\n[ \t]*\* ?/g, '\n').trimEnd()
+          : `@${tag.name}${body && !body.startsWith('(') ? '\n' : ''}${body}`;
+      const example = previous.renderedText ?? renderTagLinks(typeof previous.text === 'string' ? previous.text : '');
+      result[result.length - 1] = { ...previous, renderedText: `${example}${example ? '\n' : ''}${text}` };
     }
     return result;
   }
 
   /**
-   * What the text of a tag, an array of display parts in the classic compiler, became when it was converted to a string:
-   * "[object Object]" for each part, separated by commas. The parts are the text around the links, 3 for each link
-   * (2 without a name) and the space that separates the tag name from a link the text starts with.
+   * The source text of each tag of the JSDoc block of `sym`'s first declaration, from its `@` to the next tag. Like
+   * TypeScript, a tag starts at an `@` at the start of a line or after whitespace.
    */
-  private _classicPartsOf(text: string | undefined): string {
-    if (text == null) {
-      return 'undefined';
+  private _jsDocTagSources(sym: any): string[] {
+    const decl = sym.declarations?.[0]?.resolve(this.project);
+    const block = decl ? this._leadingJsDocBlock(decl) : undefined;
+    if (block == null) {
+      return [];
     }
-    const chunks = text.split(/\{@(?:linkcode|linkplain|link)\b[^}]*\}/);
-    const links = [...text.matchAll(/\{@(?:linkcode|linkplain|link)\b([^}]*)\}/g)];
-    const parts =
-      chunks.filter((c) => c !== '').length +
-      links.reduce((n, l) => n + (l[1].trim() === '' ? 2 : 3), 0) +
-      (chunks[0] === '' && links.length > 0 ? 1 : 0);
-    return Array.from({ length: parts }, () => '[object Object]').join(',');
+    const inner = block.slice(3, -2);
+    const starts = [...inner.matchAll(/(?:^[ \t]*|\n[ \t]*(?:\*[ \t]*)?|[ \t]+)(?=@)/g)];
+    return starts.map((m, i) => inner.slice(m.index + m[0].length, starts[i + 1]?.index ?? inner.length));
   }
 
   /**
@@ -4765,13 +4761,13 @@ export class Assembler {
     // left over becomes `docs.custom`. `@param` is handled with the parameter
     // itself and `@jsii` is internal-only; neither surfaces in the API docs.
     const tagValues = new Map<string, string>();
-    for (const tag of this._reabsorbExampleTags(this._jsDocTags(sym))) {
+    for (const tag of this._reabsorbExampleTags(this._jsDocTags(sym), sym)) {
       if (tag.name === 'param' || tag.name === 'jsii') {
         continue;
       }
-      let tagText = renderTagLinks(
-        typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((p: any) => p.text).join(''),
-      );
+      let tagText =
+        tag.renderedText ??
+        renderTagLinks(typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((p: any) => p.text).join(''));
       if (tag.name === 'see' && /^[^\s$A-Za-z_{]/.test(tagText)) {
         // The classic parser read a name reference first when `@see` starts with an
         // identifier; otherwise the text came back as [text(''), space, text], i.e.

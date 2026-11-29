@@ -661,10 +661,7 @@ describe('documentation errors (JSII7999)', () => {
 
 // ----------------------------------------------------------------------
 describe('@example followed by an unrecognized tag', () => {
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2950
-  // The unrecognized tag is absorbed back into the example, but its text is rendered as "[object Object]"
-  // and the code that follows it is lost.
-  test('renders the tag text as "[object Object]"', () => {
+  test('preserves the decorator and the code that follows it', () => {
     const assembly = compile(`
       /**
        * Summary.
@@ -678,7 +675,23 @@ describe('@example followed by an unrecognized tag', () => {
       }
     `);
 
-    expect(assembly.types!['testpkg.Foo'].docs!.example).toBe('const x = 1;@decorator[object Object]');
+    expect(assembly.types!['testpkg.Foo'].docs!.example).toBe('const x = 1;\n@decorator\nclass Foo {}');
+  });
+
+  test('keeps decorator arguments on the same line at the start of an example', () => {
+    const assembly = compile(`
+      /**
+       * @example
+       * @framework.Component({ selector: 'foo' })
+       * class Foo {}
+       * @stable
+       */
+      export class Foo {}
+    `);
+
+    const docs = assembly.types!['testpkg.Foo'].docs!;
+    expect(docs.example).toBe("@framework.Component({ selector: 'foo' })\nclass Foo {}");
+    expect(docs.stability).toBe(Stability.Stable);
   });
 
   test('a recognized tag after the example ends the example', () => {
