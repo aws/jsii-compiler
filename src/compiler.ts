@@ -1,4 +1,3 @@
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as spec from '@jsii/spec';
@@ -12,6 +11,7 @@ import { findDependencyDirectory } from './common/find-utils';
 import { CompilerHost, TypeScriptProject } from './compiler-host';
 import { Diagnostic, DiagnosticCategory, flattenDiagnosticMessageText } from './diagnostic';
 import { emitProject } from './emitter';
+import { fingerprint } from './fingerprint';
 import { JsiiDiagnostic } from './jsii-diagnostic';
 import * as literate from './literate';
 import { ProjectInfo } from './project-info';
@@ -607,25 +607,6 @@ export class Compiler {
   }
 }
 
-/**
- * A copy of `value` with the keys of every object sorted, like `sort-json`. That one copies its options for every node
- * and sorts the indices of every array as text, filling the copy out of order (it took 4s of the 5s of the fingerprint
- * of aws-cdk-lib's assembly). The arrays here keep their order, which is all its result is for them.
- */
-function sortJson(value: any): any {
-  if (typeof value !== 'object' || value === null) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map(sortJson);
-  }
-  const copy: any = {};
-  for (const key of Object.keys(value).sort()) {
-    copy[key] = sortJson(value[key]);
-  }
-  return copy;
-}
-
 export interface BuildProjectOptions {
   readonly projectRoot: string;
   readonly projectInfo: ProjectInfo;
@@ -940,10 +921,28 @@ export function buildProject(options: BuildProjectOptions): BuildProjectResult {
     // @TODO(NEXT): `.jsii` is written even when TypeScript reported errors, while the log says "Compilation errors
     // prevented the JSII assembly from being created" (aws/jsii-compiler#2980). After 7.1's first release: also
     // require `!tsHasErrors`.
-    const assemblyToWrite = assembly != null && !jsiiFailed ? fingerprint(assembly) : undefined;
+    // The fingerprint and the file contents take about 2s for aws-cdk-lib, and the emit does not need them. So when
+    // the background check runs, its worker makes them while this thread emits, and sends the bytes back. Without it,
+    // or when it fails, this thread makes them itself.
+    const compress = options.compressAssembly ?? false;
+    const assemblyToWrite = assembly != null && !jsiiFailed ? assembly : undefined;
+    if (assemblyToWrite != null) {
+      // `fingerprint` removes the old fingerprint from the assembly the build returns; do it before the worker copies it.
+      delete (assemblyToWrite as any).fingerprint;
+    }
+    const filesFromWorker = assemblyToWrite != null && check?.startAssemblyFiles(assemblyToWrite, compress) === true;
     const writeAssemblyFile = () => {
-      if (assemblyToWrite != null) {
-        writeAssembly(projectRoot, assemblyToWrite, { compress: options.compressAssembly ?? false });
+      if (assemblyToWrite == null) {
+        return;
+      }
+      const files = filesFromWorker ? check?.assemblyFiles() : undefined;
+      if (files == null) {
+        writeAssembly(projectRoot, fingerprint(assemblyToWrite), { compress });
+        return;
+      }
+      // The same files, in the same order, as `writeAssembly` writes them.
+      for (const file of files) {
+        fs.writeFileSync(path.join(projectRoot, file.name), file.data);
       }
     };
 
@@ -1187,12 +1186,4 @@ function inferRootDir(rootFileNames: readonly string[], projectRoot: string): st
     }
     return result;
   }
-}
-
-/** Mirror of strada `_fingerprint`: sort keys, hash, stamp `fingerprint`. */
-function fingerprint(assembly: spec.Assembly): spec.Assembly {
-  delete (assembly as any).fingerprint;
-  const sorted = sortJson(assembly);
-  const hash = crypto.createHash('sha256').update(JSON.stringify(sorted)).digest('base64');
-  return { ...sorted, fingerprint: hash };
 }
