@@ -946,7 +946,9 @@ export class Assembler {
       const node = p.declarations?.[0]?.resolve(this.project);
       const owner = node?.kind === SyntaxKind.Parameter ? node.parent?.parent : node?.parent;
       const key = `${p.id}|${node?.id}`;
-      if (node != null && owner === typeDecl && !this._typeOfSymbolAtCache.has(key)) {
+      // `_visitMembers` skips a private property before it reads its type (aws-cdk-lib: 12.6k of 111k read ahead).
+      const isPrivate = (node?.modifiers ?? []).some((m: any) => m.kind === SyntaxKind.PrivateKeyword);
+      if (node != null && owner === typeDecl && !isPrivate && !this._typeOfSymbolAtCache.has(key)) {
         todo.push({ sym: p, node, key });
       }
     }
