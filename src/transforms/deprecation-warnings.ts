@@ -25,7 +25,7 @@ import { Assembly } from '@jsii/spec';
 
 import { TypeScriptApi, TypeScriptProject } from '../compiler-host';
 import { ProjectInfo } from '../project-info';
-import { EmittedFile, normalizeRel, statementInsertion } from './emitted-js';
+import { EmittedFile, normalizeRel, rewrittenBodyEdits, statementInsertion } from './emitted-js';
 import { hasConstructor } from './runtime-info';
 import { Insertion } from './source-map';
 
@@ -174,7 +174,10 @@ export class DeprecationWarningsInjector {
           member.kind === k.Constructor ? member.body.statements.length - constructorBodyStatements(tsClass, k) : 0;
         pending.push({
           statement: this.wrapWithRethrow(statements, caller),
-          place: (printed) => statementInsertion(jsText, jsSource, member, index, printed),
+          place: (printed) => [
+            ...statementInsertion(jsText, jsSource, member, index, printed),
+            ...rewrittenBodyEdits(jsText, jsSource, member),
+          ],
         });
       }
     }

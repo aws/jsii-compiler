@@ -334,10 +334,13 @@ class DeprecationError extends Error {
     expect(jsFunction(result, 'testpkg_Outer', '.warnings.jsii')).toContain('testpkg_Inner(p.field)');
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3001
-  test('drops the comments at the end of a method body in the emitted JavaScript', () => {
+  // https://github.com/aws/jsii-compiler/issues/3001
+  test('keeps the comments at the end of bodies that get no warnings', () => {
     const source = `
       export class A {
+        public constructor() {
+          // end of constructor
+        }
         public static method(): void {
           /* A static method */
         }
@@ -346,17 +349,55 @@ class DeprecationError extends Error {
           return 1;
           // after
         }
+        public get prop(): number {
+          return 1;
+          // end of getter
+        }
+        public set prop(_value: number) {
+          // end of setter
+        }
       }
+      export const obj = {
+        method() {
+          // end of object literal method
+        },
+      };
     `;
 
-    const without = compileJsiiForTest(source);
     const withWarnings = compileJsiiForTest(source, undefined /* callback */, { addDeprecationWarnings: true });
 
-    expect(without.files['index.js']).toContain('/* A static method */');
-    expect(without.files['index.js']).toContain('// after');
-    expect(withWarnings.files['index.js']).toContain('// leading');
-    expect(withWarnings.files['index.js']).not.toContain('/* A static method */');
-    expect(withWarnings.files['index.js']).not.toContain('// after');
+    for (const comment of [
+      '// end of constructor',
+      '/* A static method */',
+      '// leading',
+      '// after',
+      '// end of getter',
+      '// end of setter',
+      '// end of object literal method',
+    ]) {
+      expect(withWarnings.files['index.js']).toContain(comment);
+    }
+  });
+
+  test('still injects warnings into a body next to bodies that get none', () => {
+    const result = compileJsiiForTest(
+      `
+        export class A {
+          ${DEPRECATED}
+          public deprecated(): void {
+            // end of deprecated
+          }
+          public kept(): void {
+            // end of kept
+          }
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(result.files['index.js']).toContain('print("testpkg.A#deprecated", "Use something else")');
+    expect(result.files['index.js']).toContain('// end of kept');
   });
 
   // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2949
