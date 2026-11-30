@@ -1,6 +1,7 @@
 import { DiagnosticCategory } from 'typescript';
 
-import { Code, configureCategories } from '../src/jsii-diagnostic';
+import { Code, configureCategories, JsiiDiagnostic } from '../src/jsii-diagnostic';
+import { formatDiagnostic, stripAnsi } from '../src/utils';
 
 describe('jsii diagnostics', () => {
   describe('configureCategories', () => {
@@ -91,5 +92,14 @@ describe('jsii diagnostics', () => {
         Code.error({ code: 'size' as any, name: 'test-only/code-as-property', formatter: () => 'x' }),
       ).not.toThrow();
     });
+  });
+
+  test('formats a suggestion', () => {
+    const suggestion = JsiiDiagnostic.JSII_0001_PKG_MISSING_DESCRIPTION.createDetached();
+    expect(suggestion.category).toBe(DiagnosticCategory.Suggestion);
+
+    expect(stripAnsi(formatDiagnostic(suggestion, process.cwd()))).toContain(
+      'A "description" field should be specified in "package.json"',
+    );
   });
 });
