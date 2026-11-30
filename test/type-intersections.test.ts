@@ -279,6 +279,12 @@ test.each([
   ['readonly bar?: string', 'readonly bar: string', 'Member bar is different'],
   ['bar(): string', 'bar(): string', true as const],
   ['bar(): string', 'bar(): string | undefined', 'Member bar is different'],
+  // https://github.com/aws/jsii-compiler/issues/2955
+  [
+    'bar(): Promise<string>',
+    'bar(): string',
+    'Member bar is different between types in a type intersection: IFoo (async) and IBar (not async)',
+  ],
 ])('intersection of %p and %p => %p', (left, right, error: string | true) => {
   const errs = compileJsiiForErrors(
     `
