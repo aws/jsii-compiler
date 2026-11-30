@@ -460,9 +460,14 @@ describe(Compiler, () => {
         writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
         writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
         const configPath = join(sourceDir, tsconfigPath);
+        const config = {
+          extends: './base.json',
+          // Record the missing file synchronously so creating it immediately cannot race watcher initialization.
+          watchOptions: { watchFile: 'dynamicPriorityPolling' },
+        };
         writeFileSync(
           configPath,
-          JSON.stringify({ extends: './base.json', compilerOptions: { skipLibCheck: true, ...compilerOptions } }),
+          JSON.stringify({ ...config, compilerOptions: { skipLibCheck: true, ...compilerOptions } }),
         );
         const compiler = new Compiler({
           projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
@@ -512,7 +517,7 @@ describe(Compiler, () => {
             expect(recovered.diagnostics).toEqual([
               expect.objectContaining({ jsiiCode: 4000, messageText: expect.stringContaining(violation) }),
             ]);
-            recovered = await recompile(() => writeFileSync(configPath, JSON.stringify({ extends: './base.json' })));
+            recovered = await recompile(() => writeFileSync(configPath, JSON.stringify(config)));
           }
 
           expect(recovered.emitSkipped).toBe(false);
