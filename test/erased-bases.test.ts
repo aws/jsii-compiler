@@ -94,3 +94,22 @@ test('bases re-exported from the entry point are not erased', () => {
   expect(derived.interfaces).toEqual(['testpkg.IBase']);
   expect(derived.properties?.map((prop) => prop.name)).toEqual(['derived']);
 });
+
+// https://github.com/aws/jsii-compiler/issues/3265
+test('class base from a constructor-typed value of a non-exported interface is erased', () => {
+  const assembly = sourceToAssemblyHelper(`
+    interface IHidden extends IRoot {
+      readonly hidden: string;
+    }
+    interface IRoot {
+      readonly root: string;
+    }
+    declare const Base: { new (): IHidden };
+    export class Klass extends Base {}
+  `);
+
+  expect(Object.keys(assembly.types!)).toEqual(['testpkg.Klass']);
+  const klass = assembly.types!['testpkg.Klass'] as spec.ClassType;
+  expect(klass.base).toBeUndefined();
+  expect(klass.interfaces).toBeUndefined();
+});
