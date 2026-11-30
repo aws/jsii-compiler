@@ -56,3 +56,30 @@ test('renders {@linkcode} and {@linkplain}', () => {
 
   expect(docs).toEqual({ summary: 'Use {@linkcode Other.make} or {@linkplain Other}.' });
 });
+
+// A link that is never closed, in a tag. TypeScript 7 gives the tag's text with the next line as written; the expected
+// docs are the ones main produces, which keep how the TypeScript 6 parser read such a link.
+test.each([
+  [
+    'without a label, which takes the next line as its label',
+    ' * @see {@link Other\n * more',
+    { see: '{@link Other | * more}' },
+  ],
+  [
+    'with a label, followed by the next line',
+    ' * @deprecated use {@link Other | other\n * soon',
+    { deprecated: 'use {@link Other | other} * soon', stability: 'deprecated' },
+  ],
+  [
+    'without a label, at the end of the tag',
+    ' * @deprecated use {@link Other',
+    { deprecated: 'use {@link Other }', stability: 'deprecated' },
+  ],
+  [
+    'to a URL, followed by the next line',
+    ' * @see {@link https://example.com\n * more',
+    { see: '{@link https://example.com} * more' },
+  ],
+])('closes a link in a tag that is never closed, %s', (_, tag, expected) => {
+  expect(docsOf(`/**\n * Summary.\n${tag}\n */\nexport class Foo {}`)).toEqual({ summary: 'Summary.', ...expected });
+});
