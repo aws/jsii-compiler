@@ -334,10 +334,13 @@ class DeprecationError extends Error {
     expect(jsFunction(result, 'testpkg_Outer', '.warnings.jsii')).toContain('testpkg_Inner(p.field)');
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3001
-  test('drops the comments at the end of a method body in the emitted JavaScript', () => {
+  // https://github.com/aws/jsii-compiler/issues/3001
+  test('keeps the comments at the end of bodies that get no warnings', () => {
     const source = `
       export class A {
+        public constructor() {
+          // end of constructor
+        }
         public static method(): void {
           /* A static method */
         }
@@ -346,21 +349,58 @@ class DeprecationError extends Error {
           return 1;
           // after
         }
+        public get prop(): number {
+          return 1;
+          // end of getter
+        }
+        public set prop(_value: number) {
+          // end of setter
+        }
       }
+      export const obj = {
+        method() {
+          // end of object literal method
+        },
+      };
     `;
 
-    const without = compileJsiiForTest(source);
     const withWarnings = compileJsiiForTest(source, undefined /* callback */, { addDeprecationWarnings: true });
 
-    expect(without.files['index.js']).toContain('/* A static method */');
-    expect(without.files['index.js']).toContain('// after');
-    expect(withWarnings.files['index.js']).toContain('// leading');
-    expect(withWarnings.files['index.js']).not.toContain('/* A static method */');
-    expect(withWarnings.files['index.js']).not.toContain('// after');
+    for (const comment of [
+      '// end of constructor',
+      '/* A static method */',
+      '// leading',
+      '// after',
+      '// end of getter',
+      '// end of setter',
+      '// end of object literal method',
+    ]) {
+      expect(withWarnings.files['index.js']).toContain(comment);
+    }
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2949
-  test('fails with JSII9997 for an enum with a deprecated member and a member whose name is a string literal', () => {
+  test('still injects warnings into a body next to bodies that get none', () => {
+    const result = compileJsiiForTest(
+      `
+        export class A {
+          ${DEPRECATED}
+          public deprecated(): void {
+            // end of deprecated
+          }
+          public kept(): void {
+            // end of kept
+          }
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(result.files['index.js']).toContain('print("testpkg.A#deprecated", "Use something else")');
+    expect(result.files['index.js']).toContain('// end of kept');
+  });
+
+  test('generates functions for an enum with a deprecated member and a member whose name is a string literal', () => {
     const result = compileJsiiForTest(
       `
         export enum E {
@@ -370,20 +410,39 @@ class DeprecationError extends Error {
           'B' = 5,
         }
       `,
-      { captureDiagnostics: true },
+      undefined /* callback */,
       { addDeprecationWarnings: true },
     );
 
-    expect(result.type).toBe('failure');
-    expect(result.diagnostics.map((d) => `${d.messageText}`)).toEqual([
-      expect.stringContaining('Unknown error: Converting circular structure to JSON'),
-    ]);
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain('if (p === 1)');
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain(
+      'print("testpkg.E#OFF", "Use something else");',
+    );
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2961
-  // A member that shares its value with another member (written differently, so JSII1004 does not apply) is
-  // dropped from the assembly, so the validator never sees it. This is also why the "collision with
-  // non-deprecated enum member" branch of the transform cannot be reached.
+  test('generates functions for an enum with a deprecated member whose name is a computed string literal', () => {
+    const result = compileJsiiForTest(
+      `
+        export enum E {
+          ON,
+          ${DEPRECATED}
+          ['OFF'] = 1,
+          [\`B\`] = 5,
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain('if (p === 1)');
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain(
+      'print("testpkg.E#OFF", "Use something else");',
+    );
+  });
+
+  // A member that shares its value with another member (JSII1013) is not in the assembly, so the validator never
+  // sees it. This is also why the "collision with non-deprecated enum member" branch of the transform cannot be
+  // reached.
   test('does not warn for a deprecated enum member whose value is shared with a non-deprecated member', () => {
     const result = compileJsiiForTest(
       `
@@ -680,6 +739,42 @@ describe('cross-assembly validation', () => {
           process.env.JSII_DEPRECATED = previousMode;
         }
       }
+    });
+  });
+});
+
+describe('a dependency compiled with deprecation warnings whose assembly has no types', () => {
+  test('does not stop the validation of the types of the package', () => {
+    TestWorkspace.withWorkspace((ws) => {
+      ws.addDependency(
+        compileJsiiForTest(
+          'export class Foreign {}',
+          { packageJson: { name: 'foreign' } },
+          { addDeprecationWarnings: true },
+        ),
+      );
+      // The "types" of an assembly are optional in the schema.
+      const assemblyFile = path.join(ws.dependencyDir('foreign'), '.jsii');
+      const assembly = JSON.parse(fs.readFileSync(assemblyFile, 'utf-8'));
+      delete assembly.types;
+      fs.writeFileSync(assemblyFile, JSON.stringify(assembly));
+
+      const consumer = compileJsiiForTest(
+        `export interface Inner {
+          ${DEPRECATED}
+          readonly old?: string;
+        }
+        export interface Props {
+          readonly inner?: Inner;
+        }
+        export class Consumer {
+          public static consume(props: Props): Props { return props; }
+        }`,
+        { compilationDirectory: ws.rootDirectory, packageJson: { dependencies: { foreign: '0.0.1' } } },
+        { addDeprecationWarnings: true },
+      );
+
+      expect(jsFile(consumer, '.warnings.jsii')).toContain('module.exports.testpkg_Inner(p.inner);');
     });
   });
 });

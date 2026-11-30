@@ -138,10 +138,10 @@ export class Code<T extends DiagnosticMessageFormatter = DiagnosticMessageFormat
     this.#defaultCategory = defaultCategory;
     this.#formatter = formatter;
 
-    if (code in Code.byCode) {
+    if (Code.byCode.has(code)) {
       throw new Error(`Attempted to create two instances of ${this.constructor.name} with code ${code}`);
     }
-    if (name in Code.byName) {
+    if (Code.byName.has(name)) {
       throw new Error(`Attempted to create two instances of ${this.constructor.name} with name ${name}`);
     }
     Code.byCode.set(code, this);
@@ -367,6 +367,14 @@ export class JsiiDiagnostic implements ts.Diagnostic {
     code: 1012,
     formatter: () => 'Only constant enum members are allowed',
     name: 'typescript-restrictions/only-const-enum-members',
+  });
+
+  public static readonly JSII_1013_ENUM_VALUE_ALIAS = Code.warning({
+    code: 1013,
+    formatter: (enumValue: string, enumMemberNames: string[]) =>
+      `Value ${enumValue} is used for multiple enum values: ${enumMemberNames.join(', ')}. ` +
+      `Only ${enumMemberNames[0]} is included in the assembly`,
+    name: 'typescript-restrictions/enum-value-alias',
   });
 
   public static readonly JSII_1999_UNSUPPORTED = Code.error({

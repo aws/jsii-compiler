@@ -276,11 +276,14 @@ export class Assembler implements Emitter {
       usedFeatures: _assemblyFeatures(this.usedFeatures), // might be appended later
     };
 
-    if (this.deprecatedRemover) {
-      this._diagnostics.push(...this.deprecatedRemover.removeFrom(assembly));
-    }
+    const removalDiagnostics = this.deprecatedRemover?.removeFrom(assembly) ?? [];
+    this._diagnostics.push(...removalDiagnostics);
 
-    if (this.warningsInjector) {
+    // A public API that still uses a stripped type (JSII3999) refers to a type that is no longer in the
+    // assembly. The build fails on that error anyway, and the deprecation warnings cannot be made for it.
+    const strippedTypeInUse = removalDiagnostics.some((diag) => diag.category === ts.DiagnosticCategory.Error);
+
+    if (this.warningsInjector && !strippedTypeInUse) {
       const jsiiMetadata = {
         ...(assembly.metadata?.jsii ?? {}),
         ...{ compiledWithDeprecationWarnings: true },
@@ -869,7 +872,15 @@ export class Assembler implements Emitter {
       // Note: the "ts.NamespaceExport" refers to the "export * as ns" part of
       // the statement only. We must refer to `node.parent` in order to be able
       // to access the module specifier ("from 'module'") part.
-      const symbol = this._typeChecker.getSymbolAtLocation(node.parent.moduleSpecifier!)!;
+      const moduleSpecifier = node.parent.moduleSpecifier;
+      const symbol =
+        moduleSpecifier != null && ts.isStringLiteral(moduleSpecifier)
+          ? this._typeChecker.getSymbolAtLocation(moduleSpecifier)
+          : undefined;
+      if (symbol == null) {
+        // A grammar error or an unresolvable module, as in _registerNamespaces. We'll let tsc report this for us.
+        return [];
+      }
 
       if (LOG.isTraceEnabled()) {
         LOG.trace(`Entering submodule: ${chalk.cyan([...context.namespace, symbol.name].join('.'))}`);
@@ -1545,7 +1556,9 @@ export class Assembler implements Emitter {
     if (klass.base) {
       this._deferUntilTypesAvailable(klass.fqn, [klass.base], decl, (base) => {
         if (!spec.isClassType(base)) {
-          throw new Error('Oh no');
+          // The base is not a class (for example, a constructor-typed value that returns an interface).
+          // _visitClass has already reported JSII3006 for this, so there is nothing to walk up.
+          return;
         }
         cb(base, () => this._withBaseClass(base, decl, cb));
       });
@@ -1735,46 +1748,38 @@ export class Assembler implements Emitter {
   }
 
   private assertNoDuplicateEnumValues(decl: ts.EnumDeclaration): void {
-    type EnumValue = {
-      name: string;
-      value: string;
-      decl: ts.DeclarationName | undefined;
-    };
+    // TypeScript merges members with the same value (`1` and `0x1`, an implicit `0` and `= 0`, `ALIAS = OTHER`) into
+    // one, so only the first one of each value makes it into the assembly.
+    const membersByValue = new Map<string | number, ts.EnumMember[]>();
+    for (const member of decl.members) {
+      const value = this._typeChecker.getConstantValue(member);
+      if (value === undefined) {
+        // Reported as JSII1012
+        continue;
+      }
+      const members = membersByValue.get(value) ?? [];
+      members.push(member);
+      membersByValue.set(value, members);
+    }
 
-    const enumValues = decl.members
-      .filter((m) => m.initializer)
-      .map((member): EnumValue => {
-        return {
-          value: member.initializer!.getText(),
-          name: member.name.getText(),
-          decl: ts.getNameOfDeclaration(member),
-        };
-      });
-
-    const hasDuplicateEnumValues = enumValues.some(
-      (val, _, arr) => arr.filter((e) => val.value === e.value).length > 1,
-    );
-
-    if (hasDuplicateEnumValues) {
-      const enumValueMap = enumValues.reduce<Record<string, EnumValue[]>>((acc, val) => {
-        if (!acc[val.value]) {
-          acc[val.value] = [];
+    for (const [value, members] of membersByValue) {
+      if (members.length > 1) {
+        // The same initializer text twice has always been an error. Other ways to write the same value are only a
+        // warning, since libraries use them for aliases (aws-cdk-lib's `EbsDeviceVolumeType.MAGNETIC = STANDARD`).
+        const texts = members.filter((m) => m.initializer).map((m) => m.initializer!.getText());
+        const code =
+          new Set(texts).size < texts.length
+            ? JsiiDiagnostic.JSII_1004_DUPLICATE_ENUM_VALUE
+            : JsiiDiagnostic.JSII_1013_ENUM_VALUE_ALIAS;
+        const diag = code.create(
+          members[0].name,
+          typeof value === 'string' ? `'${value}'` : `${value}`,
+          members.map((m) => m.name.getText()),
+        );
+        for (const member of members.slice(1)) {
+          diag.addRelatedInformation(member.name, 'The conflicting declaration is here');
         }
-        acc[val.value].push(val);
-        return acc;
-      }, {});
-      for (const duplicateValue of Object.keys(enumValueMap)) {
-        if (enumValueMap[duplicateValue].length > 1) {
-          const err = JsiiDiagnostic.JSII_1004_DUPLICATE_ENUM_VALUE.create(
-            enumValueMap[duplicateValue][0].decl!,
-            duplicateValue,
-            enumValueMap[duplicateValue].map((v) => v.name),
-          );
-          for (let i = 1; i < enumValueMap[duplicateValue].length; i++) {
-            err.addRelatedInformation(enumValueMap[duplicateValue][i].decl!, 'The conflicting declaration is here');
-          }
-          this._diagnostics.push(err);
-        }
+        this._diagnostics.push(diag);
       }
     }
   }
@@ -2668,7 +2673,7 @@ export class Assembler implements Emitter {
 
     return (
       cmpDesc(a.abstract, b.abstract, (s) => (s ? 'abstract' : 'concrete')) ??
-      cmpDesc(a.async, b.async, (s) => (s ? 'async' : 'async')) ??
+      cmpDesc(a.async, b.async, (s) => (s ? 'async' : 'not async')) ??
       cmpDesc(a.protected, b.protected, (p) => (p ? 'protected' : 'public')) ??
       cmpDesc(a.variadic, b.variadic, (v) => (v ? 'variadic' : 'non-variadic')) ??
       cmpDesc(a.static, b.static, (s) => (s ? 'static' : 'instance member'))
@@ -2745,15 +2750,12 @@ export class Assembler implements Emitter {
       }
 
       for (const baseRef of int.interfaces ?? []) {
-        const base = this._dereference(baseRef, undefined, 'used-in-syntax');
-        if (!base) {
-          throw new Error('Impossible to have unresolvable base in allInterfacesRecursively()');
+        // A dependency assembly can list a base that is missing or is not an interface. That is not
+        // something the code being compiled can fix, so only follow the bases that resolve.
+        const base = this._dereference(baseRef, undefined, 'just-validating');
+        if (base && spec.isInterfaceType(base)) {
+          recurse.call(this, base);
         }
-        if (!spec.isInterfaceType(base)) {
-          throw new Error('Impossible to have non-interface base in allInterfacesRecursively()');
-        }
-
-        recurse.call(this, base);
       }
     }
   }

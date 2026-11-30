@@ -271,9 +271,14 @@ export class Compiler implements Emitter {
 
     const tsconf = this.tsconfig!;
 
+    const options = { ...tsconf.compilerOptions };
+    if (this.userProvidedTypeScriptConfig && options.incremental && options.tsBuildInfoFile == null) {
+      options.tsBuildInfoFile = ts.getTsBuildInfoEmitOutputFilePath({ ...options, configFilePath: this.configPath });
+    }
+
     const prog = ts.createIncrementalProgram({
       rootNames: this.rootFiles.concat(_pathOfLibraries(tsconf.compilerOptions, this.compilerHost)),
-      options: tsconf.compilerOptions,
+      options,
       configFileParsingDiagnostics: this.configFileParsingDiagnostics,
       // Make the references absolute for the compiler
       projectReferences: tsconf.references?.map((ref) => ({
@@ -417,6 +422,16 @@ export class Compiler implements Emitter {
       throw new utils.JsiiError(`Failed to load tsconfig at ${this.configPath}`);
     }
     const extended = ts.parseJsonConfigFileContent(config, ts.sys, projectRoot);
+    // TypeScript omits invalid options from the parsed result. Report those errors before validating the result.
+    const invalidOptions = extended.errors.filter(
+      ({ code }) => code === 5023 || code === 5024 || code === 5025 || code === 6046,
+    );
+    if (invalidOptions.length > 0) {
+      for (const diagnostic of invalidOptions) {
+        utils.logDiagnostic(diagnostic, projectRoot);
+      }
+      throw new utils.JsiiError(`Invalid compiler options in ${this.configPath}`);
+    }
     // the tsconfig parser adds this in, but it is not an expected compilerOption
     delete extended.options.configFilePath;
 

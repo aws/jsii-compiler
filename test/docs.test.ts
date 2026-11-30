@@ -506,7 +506,7 @@ test('renders {@link} labels in @deprecated and @see as {@link target | label}',
 });
 
 // ----------------------------------------------------------------------
-test('keeps the label of a {@link} that is never closed', () => {
+test('closes a {@link} that is never closed at the line break', () => {
   const assembly = compile(`
     /**
      * See {@link Foo | label
@@ -514,12 +514,47 @@ test('keeps the label of a {@link} that is never closed', () => {
      */
     export class Foo {
     }
+
+    /**
+     * See {@link Foo
+     * which continues.
+     *
+     * Then {@link Foo | intact} and {@link Foo
+     * again.
+     */
+    export class Bar {
+    }
+
+    /**
+     * Uses {@code x} and {@link Foo | lbl
+     * again.
+     *
+     * Also {@inheritDoc Foo}, \`{@foo}\` and {@link Foo
+     * here.
+     */
+    export class Baz {
+    }
+
+    /**
+     * See {@link Foo | lbl
+     * and {@code y}.
+     */
+    export class Qux {
+    }
   `);
 
-  // TypeScript closes the link at the line break, the remaining text is left as is
-  expect(assembly.types!['testpkg.Foo'].docs!.summary).toMatch(
-    /^See \{@link Foo \| label\}\s+\* which continues without closing\.$/,
-  );
+  expect(assembly.types!['testpkg.Foo'].docs!.summary).toBe('See {@link Foo | label} which continues without closing.');
+  expect(assembly.types!['testpkg.Bar'].docs).toMatchObject({
+    summary: 'See {@link Foo} which continues.',
+    remarks: 'Then {@link Foo | intact} and {@link Foo} again.',
+  });
+  // Inline tags that are not links are plain text and must not shift which link is closed
+  expect(assembly.types!['testpkg.Baz'].docs).toMatchObject({
+    summary: 'Uses {@code x} and {@link Foo | lbl} again.',
+    remarks: 'Also {@inheritDoc Foo}, `{@foo}` and {@link Foo} here.',
+  });
+  // ...and the `}` of a later inline tag does not close the link
+  expect(assembly.types!['testpkg.Qux'].docs!.summary).toBe('See {@link Foo | lbl} and {@code y}.');
 });
 
 // ----------------------------------------------------------------------
@@ -661,10 +696,7 @@ describe('documentation errors (JSII7999)', () => {
 
 // ----------------------------------------------------------------------
 describe('@example followed by an unrecognized tag', () => {
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2950
-  // The unrecognized tag is absorbed back into the example, but its text is rendered as "[object Object]"
-  // and the code that follows it is lost.
-  test('renders the tag text as "[object Object]"', () => {
+  test('preserves the decorator and the code that follows it', () => {
     const assembly = compile(`
       /**
        * Summary.
@@ -678,7 +710,23 @@ describe('@example followed by an unrecognized tag', () => {
       }
     `);
 
-    expect(assembly.types!['testpkg.Foo'].docs!.example).toBe('const x = 1;@decorator[object Object]');
+    expect(assembly.types!['testpkg.Foo'].docs!.example).toBe('const x = 1;\n@decorator\nclass Foo {}');
+  });
+
+  test('keeps decorator arguments on the same line at the start of an example', () => {
+    const assembly = compile(`
+      /**
+       * @example
+       * @framework.Component({ selector: 'foo' })
+       * class Foo {}
+       * @stable
+       */
+      export class Foo {}
+    `);
+
+    const docs = assembly.types!['testpkg.Foo'].docs!;
+    expect(docs.example).toBe("@framework.Component({ selector: 'foo' })\nclass Foo {}");
+    expect(docs.stability).toBe(Stability.Stable);
   });
 
   test('a recognized tag after the example ends the example', () => {

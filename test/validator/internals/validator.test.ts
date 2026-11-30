@@ -1,5 +1,7 @@
 import * as spec from '@jsii/spec';
+import * as ts from 'typescript';
 import { JsiiDiagnostic } from '../../../src/jsii-diagnostic';
+import * as bindings from '../../../src/node-bindings';
 import { ProjectInfo } from '../../../src/project-info';
 import { Validator } from '../../../src/validator';
 
@@ -48,6 +50,68 @@ describe('type references', () => {
     );
 
     expect(diagnostics).toEqual([]);
+  });
+
+  test('JSII9001: points to the matching interface type in an interface extends clause', () => {
+    const source = 'export interface ILocal extends IFoo, IBar {}';
+    const sourceFile = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+    const decl = sourceFile.statements[0] as ts.InterfaceDeclaration;
+    const ifaceType: spec.InterfaceType = {
+      assembly: 'testpkg',
+      fqn: 'testpkg.ILocal',
+      kind: spec.TypeKind.Interface,
+      name: 'ILocal',
+      interfaces: ['other.IFoo', 'other.IBar'],
+    };
+    bindings.setInterfaceRelatedNode(ifaceType, decl);
+
+    const diagnostics = validate(assemblyWith({ 'testpkg.ILocal': ifaceType }), [
+      dependency('other', {
+        'other.IFoo': {
+          assembly: 'other',
+          fqn: 'other.IFoo',
+          kind: spec.TypeKind.Interface,
+          name: 'IFoo',
+        },
+      }),
+    ]);
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        jsiiCode: 9001,
+        file: sourceFile,
+        start: source.indexOf('IBar'),
+        length: 'IBar'.length,
+      }),
+    ]);
+  });
+
+  test('JSII9001: points to the matching interface type in a class implements clause', () => {
+    const source = 'export class Local implements IFoo, IBar {}';
+    const sourceFile = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+    const decl = sourceFile.statements[0] as ts.ClassDeclaration;
+    const classType = klass('Local', { interfaces: ['other.IFoo', 'other.IBar'] });
+    bindings.setClassRelatedNode(classType, decl);
+
+    const diagnostics = validate(assemblyWith({ 'testpkg.Local': classType }), [
+      dependency('other', {
+        'other.IFoo': {
+          assembly: 'other',
+          fqn: 'other.IFoo',
+          kind: spec.TypeKind.Interface,
+          name: 'IFoo',
+        },
+      }),
+    ]);
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        jsiiCode: 9001,
+        file: sourceFile,
+        start: source.indexOf('IBar'),
+        length: 'IBar'.length,
+      }),
+    ]);
   });
 });
 
