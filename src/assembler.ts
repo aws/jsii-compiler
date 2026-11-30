@@ -732,16 +732,19 @@ export class Assembler {
     if (!/\{@link(code|plain)?\b/.test(rawComment)) {
       return comment;
     }
-    // A link that is never closed ends at the line break (TypeScript 6 closed it there).
-    // @TODO(NEXT): main leaves the `*` of the next comment line in the text after such a link, and uses that line as the
-    // label of a link without one (https://github.com/aws/jsii-compiler/issues/3158). After 7.1's first release: report it.
+    // A link that is never closed ends at the line break, and the next line continues the text after it.
     const linkRe = /\{@(linkcode|linkplain|link)\b([^}\n]*)(\}|$)/gm;
     let result = comment;
     let cursor = 0;
     let rawRendered = rawComment;
     let allFound = !rejoined;
     let rawCursor = 0;
+    // The end of a line that follows a link without a label as its text (its links are left as written).
+    let carriedUntil = -1;
     for (const m of rawComment.matchAll(linkRe)) {
+      if ((m.index ?? 0) < carriedUntil) {
+        continue;
+      }
       // Anchor the search on the (end of the) raw text preceding this link, so a
       // link text that also occurs earlier in the comment is not matched there.
       const preceding = rawComment.slice(rawCursor, m.index).trimEnd().slice(-24).trimStart();
@@ -778,17 +781,30 @@ export class Assembler {
       } else {
         modern = `${nm[0].replace(/#/g, '.')}${after.slice(nm[0].length)}`;
       }
-      // TypeScript 6 read the next line of a link without a label that is never closed as its label.
-      const continued =
-        m[3] !== '}' && !label ? /^\n([^\n{]+)\n?$/.exec(rawComment.slice((m.index ?? 0) + m[0].length)) : null;
-      if (continued != null && nm) {
-        rawRendered = rawRendered.replace(`${m[0]}${continued[0]}`, `{@${kind} ${target} | * ${continued[1].trim()}}`);
+      if (m[3] !== '}' && (m.index ?? 0) + m[0].length < rawComment.length) {
+        // Closed at the line break. Without a label, the next line (which TypeScript reads as the label) follows as
+        // text, links in it left as written; the text after that is joined with a space when that line is empty.
+        // @TODO(NEXT): as on main, an unclosed link in that line stays open
+        // (https://github.com/aws/jsii-compiler/issues/3282). After 7.1's first release: close it too.
+        const closed = label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target}}`;
+        const linkEnd = (m.index ?? 0) + m[0].length;
+        const lineEnd = rawComment.indexOf('\n', linkEnd + 1);
+        const nextLine = rawComment.slice(linkEnd + 1, lineEnd < 0 ? undefined : lineEnd);
+        let replaced: string;
+        let replacement: string;
+        if (!label && nextLine.trim() !== '') {
+          replaced = `${m[0]}\n${nextLine}`;
+          replacement = `${closed} ${nextLine.trim()}`;
+          carriedUntil = lineEnd < 0 ? rawComment.length : lineEnd;
+        } else {
+          replaced = `${m[0]}${/^\s*/.exec(rawComment.slice(linkEnd))![0]}`;
+          replacement = `${closed} `;
+        }
+        rawRendered = rawRendered.replace(replaced, replacement);
         allFound = false;
         continue;
       }
-      // TypeScript 6 kept the `*` that starts the line after a link that is never closed.
-      const unclosedBeforeLineEnd = m[3] !== '}' && (m.index ?? 0) + m[0].length < rawComment.length;
-      rawRendered = rawRendered.replace(m[0], unclosedBeforeLineEnd ? `${classic} *` : classic);
+      rawRendered = rawRendered.replace(m[0], classic);
       // Re-insert the braces where the TypeScript 7 rendering of this link is.
       const at = result.indexOf(modern, cursor);
       if (at < 0) {
