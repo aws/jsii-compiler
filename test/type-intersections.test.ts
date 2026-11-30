@@ -1,7 +1,11 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as spec from '@jsii/spec';
 
 import { sourceToAssemblyHelper } from '../lib';
 import { compileJsiiForErrors } from './compiler-helpers';
+import { compileJsiiForTest, TestWorkspace } from '../src/helpers';
+import { JsiiDiagnostic } from '../src/jsii-diagnostic';
 
 const IFOO_IBAR = `
   export interface IFoo { readonly foo: string; }
@@ -303,4 +307,52 @@ test.each([
   } else {
     expect(errs).toContainEqual(expect.stringContaining(error));
   }
+});
+
+describe('an intersection of dependency interfaces', () => {
+  // The assembly of a dependency is trusted input. These tests give it an inheritance list that does not match its types.
+  test.each([
+    { reason: 'is not in the assembly', base: 'dependency.Gone' },
+    { reason: 'is not an interface', base: 'dependency.Klass' },
+  ])('compiles when a base interface $reason', ({ base }) =>
+    TestWorkspace.withWorkspace((ws) => {
+      ws.addDependency(
+        compileJsiiForTest(
+          `
+          export interface IBase {}
+          export interface IFirst extends IBase {}
+          export interface ISecond {}
+          export class Klass {}
+          `,
+          { packageJson: { name: 'dependency' } },
+        ),
+      );
+      const assemblyFile = path.join(ws.dependencyDir('dependency'), spec.SPEC_FILE_NAME);
+      const assembly: spec.Assembly = JSON.parse(fs.readFileSync(assemblyFile, 'utf-8'));
+      (assembly.types!['dependency.IFirst'] as spec.InterfaceType).interfaces = [base];
+      fs.writeFileSync(assemblyFile, JSON.stringify(assembly), 'utf-8');
+
+      const { diagnostics } = compileJsiiForTest(
+        `
+        import { IFirst, ISecond } from 'dependency';
+        export class Klass {
+          public method(_arg: IFirst & ISecond): void {}
+        }
+        `,
+        {
+          captureDiagnostics: true,
+          compilationDirectory: ws.rootDirectory,
+          packageJson: { dependencies: { dependency: '*' }, peerDependencies: { dependency: '*' } },
+        },
+      );
+
+      // Codes 1 to 3 are the package.json and README warnings every test package gets.
+      expect(
+        diagnostics
+          .filter(JsiiDiagnostic.isJsiiDiagnostic)
+          .filter((d) => d.jsiiCode > 3)
+          .map((d) => `JSII${d.jsiiCode}: ${d.messageText}`),
+      ).toEqual([]);
+    }),
+  );
 });
