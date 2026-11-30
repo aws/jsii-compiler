@@ -191,21 +191,15 @@ describe('deprecated classes in the inheritance chain', () => {
       });
     });
 
-    test('get a synthetic import for the interface from the dependency', () => {
+    test.each([
+      ['base class', /extends (\w+)\.ForeignBase/],
+      ['interface', /implements (\w+)\.IForeign/],
+    ])('get a synthetic import for the %s from the dependency', (_, reference) => {
       compileWithDependency((consumer) => {
         const dts = declarations(consumer);
-        expect(dts).toContain('import * as foreign_1 from "foreign";');
-        expect(dts).toContain('implements foreign_1.IForeign');
-      });
-    });
-
-    // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2957
-    // The synthetic import for the replaced base class is never emitted, so "foreign_2" is undeclared.
-    test('do not get a synthetic import for the base class from the dependency', () => {
-      compileWithDependency((consumer) => {
-        const dts = declarations(consumer);
-        expect(dts).toContain('export declare class Leaf extends foreign_2.ForeignBase');
-        expect(dts).not.toContain('import * as foreign_2');
+        const namespace = reference.exec(dts)?.[1];
+        expect(namespace).toBeDefined();
+        expect(dts).toContain(`import * as ${namespace} from "foreign";`);
       });
     });
   });

@@ -469,7 +469,7 @@ class Transformation {
               heritage,
               declaration.members,
             ),
-        syntheticImports: newBase?.syntheticImport && [newBase.syntheticImport],
+        syntheticImport: newBase?.syntheticImport,
       };
     });
   }
@@ -751,7 +751,9 @@ class DeprecationRemovalTransformer {
       if (node.exportClause != null && moduleExports) {
         const namedExports = node.exportClause as ts.NamedExports;
         const exportedNames = new Set(moduleExports.map((sym) => sym.name));
-        const filteredElements = namedExports.elements?.filter((elt) => exportedNames.has(elt.name.text));
+        const filteredElements = namedExports.elements?.filter((elt) =>
+          exportedNames.has((elt.propertyName ?? elt.name).text),
+        );
         if (filteredElements?.length !== namedExports.elements?.length) {
           return this.context.factory.updateExportDeclaration(
             node,

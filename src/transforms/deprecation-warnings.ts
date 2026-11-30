@@ -535,10 +535,17 @@ class Transformer {
     return ts.visitEachChild(node, this.visitor.bind(this), this.context);
   }
 
+  /**
+   * Bodies without warnings to inject are returned as written: a rebuilt body
+   * loses the comments after its last statement.
+   */
   private visitor<T extends ts.Node>(node: T): ts.VisitResult<T> {
     if (ts.isMethodDeclaration(node) && node.body != null) {
       const statements = this.getStatementsForDeclaration(node);
-      this.warningCallsWereInjected = this.warningCallsWereInjected || statements.length > 0;
+      if (statements.length === 0) {
+        return node;
+      }
+      this.warningCallsWereInjected = true;
       return ts.factory.updateMethodDeclaration(
         node,
         node.modifiers,
@@ -558,7 +565,10 @@ class Transformer {
       ) as any;
     } else if (ts.isGetAccessorDeclaration(node) && node.body != null) {
       const statements = this.getStatementsForDeclaration(node);
-      this.warningCallsWereInjected = this.warningCallsWereInjected || statements.length > 0;
+      if (statements.length === 0) {
+        return node;
+      }
+      this.warningCallsWereInjected = true;
       return ts.factory.updateGetAccessorDeclaration(
         node,
         node.modifiers,
@@ -585,7 +595,10 @@ class Transformer {
       ) as any;
     } else if (ts.isSetAccessorDeclaration(node) && node.body != null) {
       const statements = this.getStatementsForDeclaration(node);
-      this.warningCallsWereInjected = this.warningCallsWereInjected || statements.length > 0;
+      if (statements.length === 0) {
+        return node;
+      }
+      this.warningCallsWereInjected = true;
       return ts.factory.updateSetAccessorDeclaration(
         node,
         node.modifiers,
@@ -611,7 +624,10 @@ class Transformer {
       ) as any;
     } else if (ts.isConstructorDeclaration(node) && node.body != null) {
       const statements = this.getStatementsForDeclaration(node);
-      this.warningCallsWereInjected = this.warningCallsWereInjected || statements.length > 0;
+      if (statements.length === 0) {
+        return node;
+      }
+      this.warningCallsWereInjected = true;
       return ts.factory.updateConstructorDeclaration(
         node,
         node.modifiers,

@@ -256,6 +256,22 @@ describe('jsii compile', () => {
       expect(fs.existsSync(path.join(dir, 'tsconfig.json'))).toBe(false);
     });
 
+    test.each([
+      ['strict', { notAnOption: true }, 'TS5023', 'notAnOption'],
+      ['strict', { noEmitOnErorr: true }, 'TS5025', 'noEmitOnErorr'],
+      ['off', { target: 'es1999' }, 'TS6046', '--target'],
+      ['minimal', { declaration: 'true' }, 'TS5024', 'declaration'],
+    ])('reports invalid compiler options with validation set to %s', async (rules, overrides, code, option) => {
+      const dir = project({ 'tsconfig.json': JSON.stringify(userTsconfig(overrides)) });
+      const result = await runCli(dir, '--tsconfig', 'tsconfig.json', '--validate-tsconfig', rules);
+      const output = result.stdout + result.stderr;
+
+      expect(result.exitCode).toBe(-1);
+      expect(output).toContain(code);
+      expect(output).toContain(option);
+      expect(output).not.toContain('got: undefined');
+    });
+
     test('jsii.tsconfig in package.json selects the configuration', async () => {
       const dir = project(
         { 'tsconfig.dev.json': JSON.stringify(userTsconfig()) },
@@ -338,16 +354,15 @@ describe('jsii compile', () => {
   describe('--verbose', () => {
     // Diagnostics are shown by their category: warnings by default, suggestions (such as the missing description)
     // only when the output is at its most verbose.
-    // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3002
-    // Showing a suggestion makes the compiler crash.
-    test('shows suggestions only at the highest levels of verbosity, where they make the CLI crash', async () => {
+    test('shows suggestions only at the highest levels of verbosity', async () => {
       const quiet = await runCli(project({}, { description: undefined }));
       const verbose = await runCli(project({}, { description: undefined }), '-vvv');
 
       expect(quiet.exitCode).toBeUndefined();
       expect(quiet.stdout).not.toContain('JSII0001');
-      expect(verbose.exitCode).toBe(1);
-      expect(verbose.stderr).toContain('Debug Failure. Should never get an Info diagnostic on the command line.');
+      expect(verbose.exitCode).toBeUndefined();
+      expect(verbose.stdout).toContain('JSII0001');
+      expect(verbose.stderr).not.toContain('Debug Failure');
     });
 
     test('shows messages (such as the use of unsupported syntax) from the second level of verbosity', async () => {
@@ -453,6 +468,24 @@ describe('jsii validate-tsconfig', () => {
 
     expect(result.exitCode).toBeUndefined();
     expect(result.stdout).toContain('"custom.json" is valid against rule set "strict"');
+  });
+
+  // https://github.com/aws/jsii-compiler/issues/3144
+  test('reports an unknown rule set in package.json the way compile does', async () => {
+    const dir = project(
+      { 'tsconfig.json': JSON.stringify(userTsconfig()) },
+      { jsii: { targets: {}, validateTsconfig: 'bogus' } },
+    );
+    const error = '[ERROR] Invalid validateTsconfig "bogus", it must be one of strict, generated, minimal, off';
+
+    const validated = await runCli(dir, 'validate-tsconfig');
+    const compiled = await runCli(dir);
+
+    expect(validated.exitCode).toBe(-1);
+    expect(validated.stderr).toContain(error);
+    expect(validated.stderr).not.toContain('TypeError');
+    expect(compiled.exitCode).toBe(-1);
+    expect(compiled.stderr).toContain(error);
   });
 
   test('fails when the configuration cannot be read', async () => {
@@ -599,24 +632,6 @@ describe('current behavior that is reported as an issue', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain('JSII0004: Could not find "main" file');
     expect(result.stdout).not.toContain('TS18003');
-  });
-
-  // https://github.com/aws/jsii-compiler/issues/3144
-  test('validate-tsconfig crashes on an unknown rule set in package.json, where compile reports an error', async () => {
-    const dir = project(
-      { 'tsconfig.json': JSON.stringify(userTsconfig()) },
-      { jsii: { targets: {}, validateTsconfig: 'bogus' } },
-    );
-
-    const validated = await run(dir, 'validate-tsconfig');
-    const compiled = await run(dir);
-
-    expect(validated.exitCode).toBe(-1);
-    expect(validated.stderr).toContain("Error: TypeError: Cannot read properties of undefined (reading 'rules')");
-    expect(compiled.exitCode).toBe(-1);
-    expect(compiled.stderr).toContain(
-      '[ERROR] Invalid validateTsconfig "bogus", it must be one of strict, generated, minimal, off',
-    );
   });
 
   describe('tsconfig validation with "paths"', () => {
