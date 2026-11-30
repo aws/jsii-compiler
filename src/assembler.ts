@@ -1276,7 +1276,9 @@ export class Assembler implements Emitter {
     // erased base types (because otherwise we lose them, see jsii#487)
     const implementsClauses = new Array<ts.HeritageClause>();
     for (const heritage of [type, ...erasedBases].map(
-      (t) => (t.symbol.valueDeclaration as ts.ClassDeclaration).heritageClauses ?? [],
+      // An erased base can be an interface (for example the instance type of a constructor-typed value), which has
+      // no value declaration and therefore no heritage clauses to collect.
+      (t) => (t.symbol.valueDeclaration as ts.ClassDeclaration | undefined)?.heritageClauses ?? [],
     )) {
       for (const clause of heritage) {
         if (clause.token === ts.SyntaxKind.ExtendsKeyword) {

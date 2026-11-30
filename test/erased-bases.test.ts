@@ -74,6 +74,20 @@ test('erasure stops at bases that are exported from the entry point', () => {
   expect(derived.properties?.map((prop) => prop.name)).toEqual(['derived', 'middle']);
 });
 
+test('constructor-typed value with a non-exported interface instance type is erased as a base', () => {
+  const assembly = sourceToAssemblyHelper({
+    'index.ts': `
+      interface IHidden { readonly x: string }
+      declare const Base: { new (): IHidden };
+      export class Klass extends Base {}
+    `,
+  });
+
+  expect(Object.keys(assembly.types!)).toEqual(['testpkg.Klass']);
+  const klass = assembly.types!['testpkg.Klass'] as spec.ClassType;
+  expect(klass.base).toBeUndefined();
+});
+
 test('bases re-exported from the entry point are not erased', () => {
   const assembly = sourceToAssemblyHelper({
     'index.ts': `
