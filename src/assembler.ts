@@ -2592,6 +2592,7 @@ export class Assembler {
         // Classic: a base that is neither hidden (internal, unexported, an anonymous type) nor a named type is not
         // erased: it is reported (JSII3005, e.g. `extends Array<string>`) and left out.
         if (s != null && !s.name.startsWith('__') && !this._isHiddenType(s) && !this._isLocalSourceDecl(s)) {
+          this.typeUse = 'base interface';
           const ref = this._typeReference(iface);
           if (!spec.isNamedTypeReference(ref)) {
             this._report(
@@ -4354,8 +4355,12 @@ export class Assembler {
       this._report(JsiiDiagnostic.JSII_9000_UNKNOWN_MODULE, declaration, pkg.name);
       return fallbackFqn;
     }
+    // As in main, the type is looked up in the dependency's assembly at its value declaration (an interface has none):
+    // JSII0005 when the dependency is not a peer dependency, then JSII9002 since the type is not there.
+    const valueDecl = this._valueDeclarationOf(sym);
+    this._checkPeerDependency(fallbackFqn, () => valueDecl);
+    this._report(JsiiDiagnostic.JSII_9002_UNRESOLVEABLE_TYPE, valueDecl, fallbackFqn);
     if (!hasError) {
-      this._report(JsiiDiagnostic.JSII_9002_UNRESOLVEABLE_TYPE, typeDecl, fallbackFqn);
       related(
         this._report(
           JsiiDiagnostic.JSII_3002_USE_OF_UNEXPORTED_FOREIGN_TYPE,
