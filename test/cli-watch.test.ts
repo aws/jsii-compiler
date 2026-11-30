@@ -58,7 +58,18 @@ describe('jsii --watch', () => {
     child.stderr?.on('data', (chunk) => (output += chunk));
   }
 
-  const assembly = () => JSON.parse(fs.readFileSync(path.join(dir, '.jsii'), 'utf-8'));
+  // The watcher may still be writing .jsii when the test reads it. A file that is not
+  // valid JSON yet counts as "not written", and the next poll reads it again.
+  const assembly = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(dir, '.jsii'), 'utf-8'));
+    } catch (e) {
+      if (e instanceof SyntaxError) {
+        return {};
+      }
+      throw e;
+    }
+  };
   const hasType = (name: string) => fs.existsSync(path.join(dir, '.jsii')) && name in (assembly().types ?? {});
 
   test.each(['--watch', '-w'])('%s compiles, keeps running, and recompiles when a file changes', async (flag) => {
