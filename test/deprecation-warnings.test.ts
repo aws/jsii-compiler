@@ -285,6 +285,193 @@ class DeprecationError extends Error {
     `);
   });
 
+<<<<<<< HEAD
+=======
+  test('generates functions for enums with string values', () => {
+    const result = compileJsiiForTest(
+      `
+        export enum State {
+          ON = 'on',
+
+          ${DEPRECATED}
+          OFF = 'off'
+        }
+        `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(jsFunction(result, 'testpkg_State', '.warnings.jsii')).toMatchInlineSnapshot(`
+      "function testpkg_State(p) {
+              if (p == null)
+                  return;
+              visitedObjects.add(p);
+              try {
+                  if (p === "off")
+                      print("testpkg.State#OFF", "Use something else");
+              }
+              finally {
+                  visitedObjects.delete(p);
+              }
+          } "
+    `);
+  });
+
+  test('checks the structs of a union', () => {
+    const result = compileJsiiForTest(
+      `
+        export interface Inner {
+          ${DEPRECATED}
+          readonly old?: string;
+        }
+        export interface Outer {
+          readonly field?: Inner | string;
+        }
+        `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(jsFunction(result, 'testpkg_Outer', '.warnings.jsii')).toContain('testpkg_Inner(p.field)');
+  });
+
+  // https://github.com/aws/jsii-compiler/issues/3001
+  test('keeps the comments at the end of bodies that get no warnings', () => {
+    const source = `
+      export class A {
+        public constructor() {
+          // end of constructor
+        }
+        public static method(): void {
+          /* A static method */
+        }
+        public withBody(): number {
+          // leading
+          return 1;
+          // after
+        }
+        public get prop(): number {
+          return 1;
+          // end of getter
+        }
+        public set prop(_value: number) {
+          // end of setter
+        }
+      }
+      export const obj = {
+        method() {
+          // end of object literal method
+        },
+      };
+    `;
+
+    const withWarnings = compileJsiiForTest(source, undefined /* callback */, { addDeprecationWarnings: true });
+
+    for (const comment of [
+      '// end of constructor',
+      '/* A static method */',
+      '// leading',
+      '// after',
+      '// end of getter',
+      '// end of setter',
+      '// end of object literal method',
+    ]) {
+      expect(withWarnings.files['index.js']).toContain(comment);
+    }
+  });
+
+  test('still injects warnings into a body next to bodies that get none', () => {
+    const result = compileJsiiForTest(
+      `
+        export class A {
+          ${DEPRECATED}
+          public deprecated(): void {
+            // end of deprecated
+          }
+          public kept(): void {
+            // end of kept
+          }
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(result.files['index.js']).toContain('print("testpkg.A#deprecated", "Use something else")');
+    expect(result.files['index.js']).toContain('// end of kept');
+  });
+
+  test('generates functions for an enum with a deprecated member and a member whose name is a string literal', () => {
+    const result = compileJsiiForTest(
+      `
+        export enum E {
+          ON,
+          ${DEPRECATED}
+          OFF = 1,
+          'B' = 5,
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain('if (p === 1)');
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain(
+      'print("testpkg.E#OFF", "Use something else");',
+    );
+  });
+
+  test('generates functions for an enum with a deprecated member whose name is a computed string literal', () => {
+    const result = compileJsiiForTest(
+      `
+        export enum E {
+          ON,
+          ${DEPRECATED}
+          ['OFF'] = 1,
+          [\`B\`] = 5,
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain('if (p === 1)');
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain(
+      'print("testpkg.E#OFF", "Use something else");',
+    );
+  });
+
+  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2961
+  // A member that shares its value with another member (written differently, so JSII1004 does not apply) is
+  // dropped from the assembly, so the validator never sees it. This is also why the "collision with
+  // non-deprecated enum member" branch of the transform cannot be reached.
+  test('does not warn for a deprecated enum member whose value is shared with a non-deprecated member', () => {
+    const result = compileJsiiForTest(
+      `
+        export enum State {
+          ON = 1,
+
+          ${DEPRECATED}
+          LEGACY_ON = 0x1,
+
+          ${DEPRECATED}
+          OFF = 2,
+        }
+        `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    const validator = jsFunction(result, 'testpkg_State', '.warnings.jsii');
+    expect(validator).toContain('print("testpkg.State#OFF", "Use something else")');
+    expect(validator).not.toContain('LEGACY_ON');
+    expect(result.assembly.types!['testpkg.State']).toHaveProperty('members', [
+      { name: 'ON' },
+      { name: 'OFF', docs: { deprecated: 'Use something else', stability: 'deprecated' } },
+    ]);
+  });
+
+>>>>>>> 3038a96 (fix: accept string-literal enum member names when adding deprecation warnings (#3205))
   test('generates calls for deprecated inherited properties', () => {
     const result = compileJsiiForTest(
       `
