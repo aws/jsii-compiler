@@ -1545,7 +1545,9 @@ export class Assembler implements Emitter {
     if (klass.base) {
       this._deferUntilTypesAvailable(klass.fqn, [klass.base], decl, (base) => {
         if (!spec.isClassType(base)) {
-          throw new Error('Oh no');
+          // The base is not a class (for example, a constructor-typed value that returns an interface).
+          // _visitClass has already reported JSII3006 for this, so there is nothing to walk up.
+          return;
         }
         cb(base, () => this._withBaseClass(base, decl, cb));
       });
