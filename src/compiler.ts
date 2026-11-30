@@ -10,7 +10,7 @@ import { Emitter } from './emitter';
 import { JsiiDiagnostic } from './jsii-diagnostic';
 import { ProjectInfo } from './project-info';
 import { WARNINGSCODE_FILE_NAME } from './transforms/deprecation-warnings';
-import { TypeScriptConfig, TypeScriptConfigValidationRuleSet } from './tsconfig';
+import { NO_INPUT_ERROR_CODES, TypeScriptConfig, TypeScriptConfigValidationRuleSet } from './tsconfig';
 import { BASE_COMPILER_OPTIONS, convertForJson } from './tsconfig/compiler-options';
 import { TypeScriptConfigValidator } from './tsconfig/tsconfig-validator';
 import { ValidationError } from './tsconfig/validator';
@@ -20,16 +20,6 @@ import { isSilenced } from './warnings';
 const LOG = log4js.getLogger('jsii/compiler');
 export const DIAGNOSTICS = 'diagnostics';
 export const JSII_DIAGNOSTICS_CODE = 9999;
-
-/**
- * `tsconfig` parse errors that mean the configuration matched no input files:
- * TS18002 is "The 'files' list in config file is empty", and TS18003 is
- * "No inputs were found in config file". jsii reports these, because it
- * otherwise cannot tell that the entry point was excluded by the
- * configuration, and reports "Could not find main file" (JSII0004) instead
- * (https://github.com/aws/jsii-compiler/issues/2982).
- */
-const NO_INPUT_ERROR_CODES = new Set([18002, 18003]);
 
 export interface CompilerOptions {
   /** The information about the project to be built */
@@ -141,17 +131,26 @@ export class Compiler implements Emitter {
   public async watch(opts?: NonBlockingWatchOptions): Promise<ts.Watch<ts.BuilderProgram> | never> {
     this.prepareForBuild();
 
-    const host = ts.createWatchCompilerHost(
+    const host = ts.createWatchCompilerHost<ts.EmitAndSemanticDiagnosticsBuilderProgram>(
       this.configPath,
       {
-        ...this.tsconfig.compilerOptions,
+        ...(this.userProvidedTypeScriptConfig ? {} : this.tsconfig.compilerOptions),
         noEmitOnError: false,
       },
       this.system,
-      ts.createEmitAndSemanticDiagnosticsBuilderProgram,
+      (rootNames, options, compilerHost, oldProgram, diagnostics, references) =>
+        // Refresh the underlying Program's diagnostics even when only config errors changed.
+        ts.createEmitAndSemanticDiagnosticsBuilderProgram(
+          rootNames ?? oldProgram?.getProgram().getRootFileNames(),
+          options ?? oldProgram?.getCompilerOptions(),
+          compilerHost,
+          oldProgram,
+          diagnostics,
+          references,
+        ),
       opts?.reportDiagnostics,
       opts?.reportWatchStatus,
-      this.tsconfig.watchOptions,
+      this.userProvidedTypeScriptConfig ? undefined : this.tsconfig.watchOptions,
     );
     if (!host.getDefaultLibLocation) {
       throw new Error('No default library location was found on the TypeScript compiler host!');
@@ -163,9 +162,15 @@ export class Compiler implements Emitter {
     // eslint-disable-next-line @typescript-eslint/no-misused-promises
     host.afterProgramCreate = (builderProgram) => {
       const startTime = Date.now();
-      const emitResult = this.consumeProgram(builderProgram.getProgram(), host.getDefaultLibLocation!());
+      const validationDiagnostics = this.validateWatchConfiguration();
+      const emitResult: ts.EmitResult =
+        validationDiagnostics.length > 0
+          ? { emitSkipped: true, diagnostics: validationDiagnostics }
+          : this.consumeProgram(builderProgram.getProgram(), host.getDefaultLibLocation!());
 
-      for (const diag of emitResult.diagnostics.filter((d) => d.code === JSII_DIAGNOSTICS_CODE)) {
+      for (const diag of emitResult.diagnostics.filter(
+        (d) => d.code === JSII_DIAGNOSTICS_CODE || validationDiagnostics.includes(d),
+      )) {
         utils.logDiagnostic(diag, this.projectRoot);
       }
 
@@ -208,29 +213,15 @@ export class Compiler implements Emitter {
         );
       }
 
-      // validate the user provided config
-      if (rules !== TypeScriptConfigValidationRuleSet.NONE) {
+      // Do not validate incomplete options when TypeScript could not read the configuration.
+      if (
+        rules !== TypeScriptConfigValidationRuleSet.NONE &&
+        this.configFileParsingDiagnostics.every((d) => NO_INPUT_ERROR_CODES.has(d.code))
+      ) {
         const configName = path.relative(this.projectRoot, this.configPath);
-        try {
-          const validator = new TypeScriptConfigValidator(rules);
-          validator.validate({
-            ...config,
-            // convert the internal format to the user format which is what the validator operates on
-            compilerOptions: convertForJson(config.compilerOptions),
-          });
-        } catch (error: unknown) {
-          if (error instanceof ValidationError) {
-            utils.logDiagnostic(
-              JsiiDiagnostic.JSII_4000_FAILED_TSCONFIG_VALIDATION.create(
-                undefined,
-                configName,
-                rules,
-                error.violations,
-              ),
-              this.projectRoot,
-            );
-          }
-
+        const diagnostic = this.validateTypeScriptConfig(config);
+        if (diagnostic) {
+          utils.logDiagnostic(diagnostic, this.projectRoot);
           throw new utils.JsiiError(
             `Failed validation of tsconfig "compilerOptions" in "${configName}" against rule set "${rules}"!`,
           );
@@ -242,6 +233,52 @@ export class Compiler implements Emitter {
 
     // generated config if none is provided by the user
     return this.buildTypeScriptConfig();
+  }
+
+  private validateTypeScriptConfig(config: TypeScriptConfig): JsiiDiagnostic | undefined {
+    const rules = this.options.validateTypeScriptConfig ?? TypeScriptConfigValidationRuleSet.NONE;
+    try {
+      new TypeScriptConfigValidator(rules).validate({
+        ...config,
+        compilerOptions: convertForJson(config.compilerOptions),
+      });
+      return undefined;
+    } catch (error: unknown) {
+      if (error instanceof ValidationError) {
+        return JsiiDiagnostic.JSII_4000_FAILED_TSCONFIG_VALIDATION.create(
+          undefined,
+          path.relative(this.projectRoot, this.configPath),
+          rules,
+          error.violations,
+        );
+      }
+      throw error;
+    }
+  }
+
+  private validateWatchConfiguration(): ts.Diagnostic[] {
+    const rules = this.options.validateTypeScriptConfig ?? TypeScriptConfigValidationRuleSet.NONE;
+    if (!this.userProvidedTypeScriptConfig || rules === TypeScriptConfigValidationRuleSet.NONE) {
+      return [];
+    }
+
+    // Read the configured options before the watch host's noEmitOnError override is applied.
+    const diagnostics: ts.Diagnostic[] = [];
+    const config = ts.getParsedCommandLineOfConfigFile(this.configPath, undefined, {
+      ...this.system,
+      onUnRecoverableConfigFileDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+    if (config) {
+      diagnostics.push(...ts.getConfigFileParsingDiagnostics(config));
+      if (diagnostics.every((d) => NO_INPUT_ERROR_CODES.has(d.code))) {
+        delete config.options.configFilePath;
+        const diagnostic = this.validateTypeScriptConfig({ compilerOptions: config.options });
+        if (diagnostic) {
+          diagnostics.push(diagnostic);
+        }
+      }
+    }
+    return diagnostics;
   }
 
   /**
@@ -421,7 +458,13 @@ export class Compiler implements Emitter {
       utils.logDiagnostic(error, projectRoot);
       throw new utils.JsiiError(`Failed to load tsconfig at ${this.configPath}`);
     }
-    const extended = ts.parseJsonConfigFileContent(config, ts.sys, projectRoot);
+    const extended = ts.parseJsonConfigFileContent(
+      config,
+      ts.sys,
+      path.dirname(this.configPath),
+      undefined,
+      this.configPath,
+    );
     // TypeScript omits invalid options from the parsed result. Report those errors before validating the result.
     const invalidOptions = extended.errors.filter(
       ({ code }) => code === 5023 || code === 5024 || code === 5025 || code === 6046,
@@ -435,11 +478,8 @@ export class Compiler implements Emitter {
     // the tsconfig parser adds this in, but it is not an expected compilerOption
     delete extended.options.configFilePath;
 
-    // Report the "no inputs" errors found by TypeScript, so a configuration
-    // that excludes every source file fails with TypeScript's error instead of
-    // "Could not find main file" (https://github.com/aws/jsii-compiler/issues/2982).
-    // Other parse errors are intentionally ignored, as they were before.
-    this.configFileParsingDiagnostics = extended.errors.filter((d) => NO_INPUT_ERROR_CODES.has(d.code));
+    // Let the program report these, so watch mode can replace them after the configuration is fixed.
+    this.configFileParsingDiagnostics = extended.errors;
 
     return {
       compilerOptions: extended.options,
