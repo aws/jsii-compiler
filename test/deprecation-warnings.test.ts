@@ -285,56 +285,6 @@ class DeprecationError extends Error {
     `);
   });
 
-<<<<<<< HEAD
-=======
-  test('generates functions for enums with string values', () => {
-    const result = compileJsiiForTest(
-      `
-        export enum State {
-          ON = 'on',
-
-          ${DEPRECATED}
-          OFF = 'off'
-        }
-        `,
-      undefined /* callback */,
-      { addDeprecationWarnings: true },
-    );
-
-    expect(jsFunction(result, 'testpkg_State', '.warnings.jsii')).toMatchInlineSnapshot(`
-      "function testpkg_State(p) {
-              if (p == null)
-                  return;
-              visitedObjects.add(p);
-              try {
-                  if (p === "off")
-                      print("testpkg.State#OFF", "Use something else");
-              }
-              finally {
-                  visitedObjects.delete(p);
-              }
-          } "
-    `);
-  });
-
-  test('checks the structs of a union', () => {
-    const result = compileJsiiForTest(
-      `
-        export interface Inner {
-          ${DEPRECATED}
-          readonly old?: string;
-        }
-        export interface Outer {
-          readonly field?: Inner | string;
-        }
-        `,
-      undefined /* callback */,
-      { addDeprecationWarnings: true },
-    );
-
-    expect(jsFunction(result, 'testpkg_Outer', '.warnings.jsii')).toContain('testpkg_Inner(p.field)');
-  });
-
   // https://github.com/aws/jsii-compiler/issues/3001
   test('keeps the comments at the end of bodies that get no warnings', () => {
     const source = `
@@ -401,58 +351,6 @@ class DeprecationError extends Error {
     expect(result.files['index.js']).toContain('// end of kept');
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2949
-  test('fails with JSII9997 for an enum with a deprecated member and a member whose name is a string literal', () => {
-    const result = compileJsiiForTest(
-      `
-        export enum E {
-          ON,
-          ${DEPRECATED}
-          OFF = 1,
-          'B' = 5,
-        }
-      `,
-      { captureDiagnostics: true },
-      { addDeprecationWarnings: true },
-    );
-
-    expect(result.type).toBe('failure');
-    expect(result.diagnostics.map((d) => `${d.messageText}`)).toEqual([
-      expect.stringContaining('Unknown error: Converting circular structure to JSON'),
-    ]);
-  });
-
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2961
-  // A member that shares its value with another member (written differently, so JSII1004 does not apply) is
-  // dropped from the assembly, so the validator never sees it. This is also why the "collision with
-  // non-deprecated enum member" branch of the transform cannot be reached.
-  test('does not warn for a deprecated enum member whose value is shared with a non-deprecated member', () => {
-    const result = compileJsiiForTest(
-      `
-        export enum State {
-          ON = 1,
-
-          ${DEPRECATED}
-          LEGACY_ON = 0x1,
-
-          ${DEPRECATED}
-          OFF = 2,
-        }
-        `,
-      undefined /* callback */,
-      { addDeprecationWarnings: true },
-    );
-
-    const validator = jsFunction(result, 'testpkg_State', '.warnings.jsii');
-    expect(validator).toContain('print("testpkg.State#OFF", "Use something else")');
-    expect(validator).not.toContain('LEGACY_ON');
-    expect(result.assembly.types!['testpkg.State']).toHaveProperty('members', [
-      { name: 'ON' },
-      { name: 'OFF', docs: { deprecated: 'Use something else', stability: 'deprecated' } },
-    ]);
-  });
-
->>>>>>> 258e69e (fix: keep end-of-body comments under --add-deprecation-warnings (#3208))
   test('generates calls for deprecated inherited properties', () => {
     const result = compileJsiiForTest(
       `
