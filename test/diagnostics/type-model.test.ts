@@ -69,6 +69,17 @@ describe('JSII3006 type-model/type-used-as-class', () => {
     expect(diagnostics).not.toContainEqual(expect.objectContaining({ jsiiCode: 9997 }));
   });
 
+  // https://github.com/aws/jsii-compiler/issues/3265
+  test('does not crash when a class extends a constructor-typed non-exported interface value', () => {
+    const diagnostics = compileJsiiForDiagnostics(`
+      interface IHidden { readonly x: string }
+      declare const Base: { new (): IHidden };
+      export class Klass extends Base {}
+    `);
+
+    expect(diagnostics).not.toContainEqual(expect.objectContaining({ jsiiCode: 9997 }));
+  });
+
   // https://github.com/aws/jsii-compiler/issues/2943
   test('is reported, instead of an unknown error, when other types are checked before the class', () => {
     // The unrelated interface changes the order in which the compiler checks the types.
