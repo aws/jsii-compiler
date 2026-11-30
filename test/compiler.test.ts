@@ -365,7 +365,6 @@ describe(Compiler, () => {
       expect(result.emitSkipped).toBe(false);
     });
 
-<<<<<<< HEAD
     // https://github.com/aws/jsii-compiler/issues/2983
     test.each([
       { silenced: false, emitSkipped: true },
@@ -414,7 +413,8 @@ describe(Compiler, () => {
             validateTypeScriptConfig: rules,
           }),
       ).toThrow('Invalid compiler options in');
-=======
+    });
+
     test('derives the build info path from an incremental user config', () => {
       const config = tsconfigForNode18Strict();
       writeFileSync(
@@ -462,7 +462,6 @@ describe(Compiler, () => {
       ]);
       expect(result.emitSkipped).toBe(false);
       expect(existsSync(join(sourceDir, 'lib', 'index.js'))).toBe(true);
->>>>>>> 423d8c1 (fix: keep the config path for incremental user builds (#3211))
     });
 
     test('use user-provided config uses include and exclude', () => {
