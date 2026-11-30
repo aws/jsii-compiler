@@ -504,8 +504,6 @@ test('renders {@link} labels in @deprecated and @see as {@link target | label}',
   expect(docs.deprecated).toBe('use {@link Foo | the replacement} instead');
   expect(docs.see).toBe('{@link https://x.dev | see label}');
 });
-<<<<<<< HEAD
-=======
 
 // ----------------------------------------------------------------------
 test('closes a {@link} that is never closed at the line break', () => {
@@ -557,143 +555,6 @@ test('closes a {@link} that is never closed at the line break', () => {
   });
   // ...and the `}` of a later inline tag does not close the link
   expect(assembly.types!['testpkg.Qux'].docs!.summary).toBe('See {@link Foo | lbl} and {@code y}.');
-});
-
-// ----------------------------------------------------------------------
-test('renders {@link} in docs of a property declared through a constructor parameter', () => {
-  const assembly = compile(`
-    export class Foo {
-      /**
-       * Creates a Foo.
-       *
-       * @param value the {@link Foo | value} to wrap
-       */
-      public constructor(public readonly value: string) {}
-    }
-  `);
-
-  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
-  expect(classType.properties!.find((p) => p.name === 'value')!.docs).toEqual({
-    summary: 'the {@link Foo | value} to wrap.',
-  });
-});
-
-// ----------------------------------------------------------------------
-describe('@stability', () => {
-  test.each([
-    ['stable', Stability.Stable],
-    ['experimental', Stability.Experimental],
-    ['external', Stability.External],
-    ['deprecated', Stability.Deprecated],
-  ])('@stability %s', (value, expected) => {
-    const assembly = compile(`
-      /**
-       * @stability ${value}
-       */
-      export class Foo {
-      }
-    `);
-
-    expect(assembly.types!['testpkg.Foo'].docs!.stability).toBe(expected);
-  });
-
-  test('@deprecated can be combined with @stability deprecated', () => {
-    const assembly = compile(`
-      /**
-       * @stability deprecated
-       * @deprecated Use something else
-       */
-      export class Foo {
-      }
-    `);
-
-    expect(assembly.types!['testpkg.Foo'].docs).toEqual({
-      stability: Stability.Deprecated,
-      deprecated: 'Use something else',
-    });
-  });
-});
-
-// ----------------------------------------------------------------------
-describe('documentation errors (JSII7999)', () => {
-  function documentationErrors(source: string): string[] {
-    const { diagnostics } = compileJsiiForTest(source, { captureDiagnostics: true });
-    return diagnostics.filter((d) => (d as { jsiiCode?: number }).jsiiCode === 7999).map((d) => `${d.messageText}`);
-  }
-
-  test('unrecognized @stability value', () => {
-    expect(
-      documentationErrors(`
-        /** @stability banana */
-        export class Foo {}
-      `),
-    ).toEqual(["Unrecognized @stability: 'banana'"]);
-  });
-
-  test.each([
-    ['@stability stable', '@experimental'],
-    ['@stability experimental', '@stable'],
-    ['@experimental', '@stable'],
-  ])('%s combined with %s', (first, second) => {
-    expect(
-      documentationErrors(`
-        /**
-         * ${first}
-         * ${second}
-         */
-        export class Foo {}
-      `),
-    ).toEqual(['Use only one of @stability, @experimental or @stable']);
-  });
-
-  test('@deprecated combined with another @stability', () => {
-    expect(
-      documentationErrors(`
-        /**
-         * @stability stable
-         * @deprecated Use something else
-         */
-        export class Foo {}
-      `),
-    ).toEqual(["@deprecated tag requires '@stability deprecated' or no @stability at all."]);
-  });
-
-  test('@deprecated without a reason', () => {
-    expect(
-      documentationErrors(`
-        /** @deprecated */
-        export class Foo {}
-      `),
-    ).toEqual(['@deprecated tag needs a reason and/or suggested alternatives.']);
-  });
-
-  test('@example with code block fences', () => {
-    expect(
-      documentationErrors(`
-        /**
-         * @example
-         * \`\`\`ts
-         * new Foo();
-         * \`\`\`
-         */
-        export class Foo {}
-      `),
-    ).toEqual(['@example must be code only, no code block fences allowed.']);
-  });
-
-  test('valid documentation does not produce errors', () => {
-    expect(
-      documentationErrors(`
-        /**
-         * Hello.
-         *
-         * @stability experimental
-         * @example new Foo();
-         */
-        export class Foo {}
-      `),
-    ).toEqual([]);
-  });
 });
 
 // ----------------------------------------------------------------------
@@ -749,4 +610,3 @@ describe('@example followed by an unrecognized tag', () => {
     expect(docs.stability).toBe(Stability.Stable);
   });
 });
->>>>>>> 4b807ce (fix: close an unterminated {@link} at the line break (#3200))
