@@ -66,7 +66,10 @@ function _defaultValidations(): ValidationFunction[] {
       const enumNode = bindings.getEnumRelatedNode(type);
       for (const member of type.members) {
         if (member.name && !isConstantCase(member.name)) {
-          const memberNode = enumNode?.members.find((m) => m.name.getText() === member.name);
+          const memberNode = enumNode?.members.find(({ name }) => {
+            const memberName = ts.isStringLiteral(name) ? name.text : name.getText();
+            return memberName === member.name;
+          });
           diagnostic(
             JsiiDiagnostic.JSII_8001_ALL_CAPS_ENUM_MEMBERS.create(
               memberNode?.name ?? declarationName(enumNode),
