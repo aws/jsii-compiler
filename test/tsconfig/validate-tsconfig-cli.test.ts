@@ -88,6 +88,19 @@ describe('validate-tsconfig CLI defaults', () => {
     expect(result.stdout).toContain('valid');
   });
 
+  // https://github.com/aws/jsii-compiler/issues/3144
+  test('reports an unknown rule set in package.json as an error', () => {
+    writeFileSync(join(workdir, 'package.json'), JSON.stringify({ jsii: { validateTsconfig: 'bogus' } }));
+    writeFileSync(join(workdir, 'tsconfig.json'), JSON.stringify({ compilerOptions: {} }));
+
+    const result = run();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      '[ERROR] Invalid validateTsconfig "bogus", it must be one of strict, generated, minimal, off',
+    );
+    expect(result.stderr).not.toContain('TypeError');
+  });
+
   // https://github.com/aws/jsii-compiler/issues/2992
   test('allows "paths" without failing on internal "pathsBasePath"', () => {
     writeFileSync(
