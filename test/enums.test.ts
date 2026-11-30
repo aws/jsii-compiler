@@ -2,6 +2,8 @@ import { EnumType } from '@jsii/spec';
 
 import { sourceToAssemblyHelper } from '../lib';
 import { compileJsiiForErrors } from './compiler-helpers';
+import { compileJsiiForTest } from '../src';
+import { JsiiDiagnostic } from '../src/jsii-diagnostic';
 
 // ----------------------------------------------------------------------
 test('test parsing enum with two members and no values', () => {
@@ -67,4 +69,27 @@ test('enums with the same assigned value should fail', () => {
     }
   `),
   ).toContainEqual(expect.stringMatching(/Value 'Bar' is used for multiple enum values: BAR, BAR_DUPE/));
+});
+
+describe('JSII8001 code-style/enum-members-must-use-all-caps', () => {
+  const locationsOf8001 = (source: string) =>
+    compileJsiiForTest(source, { captureDiagnostics: true })
+      .diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic)
+      .filter((d) => d.jsiiCode === 8001)
+      .map((d) => {
+        const { line, character } = d.file!.getLineAndCharacterOfPosition(d.start!);
+        return { message: d.messageText, line: line + 1, column: character + 1 };
+      });
+
+  test('is reported on the member', () => {
+    expect(locationsOf8001('export enum Plain {\n  lower = "a",\n}')).toEqual([
+      { message: 'Enum members must be ALL_CAPS. Rename "testpkg.Plain.lower" to "LOWER"', line: 2, column: 3 },
+    ]);
+  });
+
+  test('is reported on the member when its name is quoted', () => {
+    expect(locationsOf8001("export enum Quoted {\n  'lower' = 'a',\n}")).toEqual([
+      { message: 'Enum members must be ALL_CAPS. Rename "testpkg.Quoted.lower" to "LOWER"', line: 2, column: 3 },
+    ]);
+  });
 });
