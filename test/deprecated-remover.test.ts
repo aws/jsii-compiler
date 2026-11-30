@@ -6,6 +6,24 @@ import { compileJsiiForTest, HelperCompilationResult } from '../lib';
 
 const DEPRECATED = '/** @deprecated stripped */';
 
+test('keeps renamed re-exports of non-deprecated declarations', () => {
+  const result = compileJsiiForTest(
+    {
+      'index.ts': "export { Keep as Renamed, Remove as Removed, Other } from './types';",
+      'types.ts': `
+        export class Keep {}
+        ${DEPRECATED}
+        export class Remove {}
+        export class Other {}
+      `,
+    },
+    undefined,
+    { stripDeprecated: true },
+  );
+
+  expect(result.files['index.d.ts']).toContain("export { Keep as Renamed, Other } from './types';");
+});
+
 test('produces correct output', () => {
   const result = compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, { stripDeprecated: true });
   expect(result.assembly.types).toMatchInlineSnapshot(`
