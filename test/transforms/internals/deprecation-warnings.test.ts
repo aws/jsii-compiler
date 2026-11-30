@@ -52,11 +52,9 @@ describe('validators', () => {
 });
 
 describe('enums', () => {
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2961
-  //
-  // The assembler can currently not produce an enum where two members have the same value (it silently drops one of
-  // them), so the assembly is built by hand here. The member declarations come from a TypeScript 7 project, the way
-  // the assembler hands them over (`Assembler.enumMemberDeclarations`).
+  // The assembler keeps only the first member of each value (JSII1004, JSII1013), so the assembly is built by hand
+  // here. The member declarations come from a TypeScript 7 project, the way the assembler hands them over
+  // (`Assembler.enumMemberDeclarations`).
   test('deprecated members sharing their value with a non-deprecated member produce no warning', () => {
     fs.writeFileSync(path.join(projectRoot, 'index.ts'), 'export enum State { ON = 1, LEGACY_ON = 1, OFF = 2 }');
     fs.writeFileSync(path.join(projectRoot, 'tsconfig.json'), JSON.stringify({ files: ['index.ts'] }));

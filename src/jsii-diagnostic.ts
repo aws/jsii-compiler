@@ -384,6 +384,14 @@ export class JsiiDiagnostic implements Diagnostic {
     name: 'typescript-restrictions/only-const-enum-members',
   });
 
+  public static readonly JSII_1013_ENUM_VALUE_ALIAS = Code.warning({
+    code: 1013,
+    formatter: (enumValue: string, enumMemberNames: string[]) =>
+      `Value ${enumValue} is used for multiple enum values: ${enumMemberNames.join(', ')}. ` +
+      `Only ${enumMemberNames[0]} is included in the assembly`,
+    name: 'typescript-restrictions/enum-value-alias',
+  });
+
   public static readonly JSII_1999_UNSUPPORTED = Code.error({
     code: 1999,
     formatter: ({
