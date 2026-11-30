@@ -351,6 +351,47 @@ class DeprecationError extends Error {
     expect(result.files['index.js']).toContain('// end of kept');
   });
 
+  // https://github.com/aws/jsii-compiler/issues/2949
+  test('generates functions for an enum with a deprecated member and a member whose name is a string literal', () => {
+    const result = compileJsiiForTest(
+      `
+        export enum E {
+          ON,
+          ${DEPRECATED}
+          OFF = 1,
+          'B' = 5,
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain('if (p === 1)');
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain(
+      'print("testpkg.E#OFF", "Use something else");',
+    );
+  });
+
+  test('generates functions for an enum with a deprecated member whose name is a computed string literal', () => {
+    const result = compileJsiiForTest(
+      `
+        export enum E {
+          ON,
+          ${DEPRECATED}
+          ['OFF'] = 1,
+          [\`B\`] = 5,
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain('if (p === 1)');
+    expect(jsFunction(result, 'testpkg_E', '.warnings.jsii')).toContain(
+      'print("testpkg.E#OFF", "Use something else");',
+    );
+  });
+
   test('generates calls for deprecated inherited properties', () => {
     const result = compileJsiiForTest(
       `
