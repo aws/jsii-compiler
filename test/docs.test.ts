@@ -504,3 +504,57 @@ test('renders {@link} labels in @deprecated and @see as {@link target | label}',
   expect(docs.deprecated).toBe('use {@link Foo | the replacement} instead');
   expect(docs.see).toBe('{@link https://x.dev | see label}');
 });
+
+// ----------------------------------------------------------------------
+describe('@example followed by an unrecognized tag', () => {
+  test('preserves the decorator and the code that follows it', () => {
+    const assembly = compile(`
+      /**
+       * Summary.
+       *
+       * @example
+       * const x = 1;
+       * @decorator
+       * class Foo {}
+       */
+      export class Foo {
+      }
+    `);
+
+    expect(assembly.types!['testpkg.Foo'].docs!.example).toBe('const x = 1;\n@decorator\nclass Foo {}');
+  });
+
+  test('keeps decorator arguments on the same line at the start of an example', () => {
+    const assembly = compile(`
+      /**
+       * @example
+       * @framework.Component({ selector: 'foo' })
+       * class Foo {}
+       * @stable
+       */
+      export class Foo {}
+    `);
+
+    const docs = assembly.types!['testpkg.Foo'].docs!;
+    expect(docs.example).toBe("@framework.Component({ selector: 'foo' })\nclass Foo {}");
+    expect(docs.stability).toBe(Stability.Stable);
+  });
+
+  test('a recognized tag after the example ends the example', () => {
+    const assembly = compile(`
+      /**
+       * Summary.
+       *
+       * @example
+       * const x = 1;
+       * @stable
+       */
+      export class Foo {
+      }
+    `);
+
+    const docs = assembly.types!['testpkg.Foo'].docs!;
+    expect(docs.example).toBe('const x = 1;');
+    expect(docs.stability).toBe(Stability.Stable);
+  });
+});
