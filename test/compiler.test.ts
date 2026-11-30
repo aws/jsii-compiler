@@ -365,6 +365,7 @@ describe(Compiler, () => {
       expect(result.emitSkipped).toBe(false);
     });
 
+<<<<<<< HEAD
     // https://github.com/aws/jsii-compiler/issues/2983
     test.each([
       { silenced: false, emitSkipped: true },
@@ -413,6 +414,55 @@ describe(Compiler, () => {
             validateTypeScriptConfig: rules,
           }),
       ).toThrow('Invalid compiler options in');
+=======
+    test('derives the build info path from an incremental user config', () => {
+      const config = tsconfigForNode18Strict();
+      writeFileSync(
+        join(sourceDir, tsconfigPath),
+        JSON.stringify({ ...config, compilerOptions: { ...config.compilerOptions, incremental: true } }),
+      );
+      writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+      writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+      const compiler = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+        typeScriptConfig: tsconfigPath,
+      });
+
+      const result = compiler.emit();
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({ jsiiCode: 4009, category: ts.DiagnosticCategory.Warning }),
+      ]);
+      expect(result.emitSkipped).toBe(false);
+      expect(existsSync(join(sourceDir, 'tsconfig.dev.tsbuildinfo'))).toBe(true);
+    });
+
+    test('builds a user config with an outDir and no rootDir', () => {
+      const config = tsconfigForNode18Strict();
+      writeFileSync(
+        join(sourceDir, tsconfigPath),
+        JSON.stringify({
+          ...config,
+          compilerOptions: { ...config.compilerOptions, outDir: 'lib' },
+          include: ['src/**/*.ts'],
+        }),
+      );
+      mkdirSync(join(sourceDir, 'src'));
+      writeFileSync(join(sourceDir, 'src', 'index.ts'), 'export class MarkerA {}');
+      writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+      const compiler = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'lib/index.d.ts'),
+        typeScriptConfig: tsconfigPath,
+      });
+
+      const result = compiler.emit();
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({ jsiiCode: 4009, category: ts.DiagnosticCategory.Warning }),
+      ]);
+      expect(result.emitSkipped).toBe(false);
+      expect(existsSync(join(sourceDir, 'lib', 'index.js'))).toBe(true);
+>>>>>>> 423d8c1 (fix: keep the config path for incremental user builds (#3211))
     });
 
     test('use user-provided config uses include and exclude', () => {
