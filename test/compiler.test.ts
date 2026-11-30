@@ -392,6 +392,29 @@ describe(Compiler, () => {
       },
     );
 
+    test.each([
+      [TypeScriptConfigValidationRuleSet.STRICT, { notAnOption: true }],
+      [TypeScriptConfigValidationRuleSet.STRICT, { noEmitOnErorr: true }],
+      [TypeScriptConfigValidationRuleSet.NONE, { target: 'es1999' }],
+      [TypeScriptConfigValidationRuleSet.MINIMAL, { declaration: 'true' }],
+    ])('reports invalid compiler options with validation set to %s (%j)', (rules, overrides) => {
+      const tsconfig = tsconfigForNode18Strict();
+      writeFileSync(
+        join(sourceDir, tsconfigPath),
+        JSON.stringify({ ...tsconfig, compilerOptions: { ...tsconfig.compilerOptions, ...overrides } }, null, 2),
+      );
+      writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+
+      expect(
+        () =>
+          new Compiler({
+            projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+            typeScriptConfig: tsconfigPath,
+            validateTypeScriptConfig: rules,
+          }),
+      ).toThrow('Invalid compiler options in');
+    });
+
     test('use user-provided config uses include and exclude', () => {
       mkdirSync(join(sourceDir, 'sub'));
       writeFileSync(
