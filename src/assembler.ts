@@ -1553,7 +1553,9 @@ export class Assembler implements Emitter {
     if (klass.base) {
       this._deferUntilTypesAvailable(klass.fqn, [klass.base], decl, (base) => {
         if (!spec.isClassType(base)) {
-          throw new Error('Oh no');
+          // The base is not a class (for example, a constructor-typed value that returns an interface).
+          // _visitClass has already reported JSII3006 for this, so there is nothing to walk up.
+          return;
         }
         cb(base, () => this._withBaseClass(base, decl, cb));
       });
@@ -2663,7 +2665,7 @@ export class Assembler implements Emitter {
 
     return (
       cmpDesc(a.abstract, b.abstract, (s) => (s ? 'abstract' : 'concrete')) ??
-      cmpDesc(a.async, b.async, (s) => (s ? 'async' : 'async')) ??
+      cmpDesc(a.async, b.async, (s) => (s ? 'async' : 'not async')) ??
       cmpDesc(a.protected, b.protected, (p) => (p ? 'protected' : 'public')) ??
       cmpDesc(a.variadic, b.variadic, (v) => (v ? 'variadic' : 'non-variadic')) ??
       cmpDesc(a.static, b.static, (s) => (s ? 'static' : 'instance member'))
