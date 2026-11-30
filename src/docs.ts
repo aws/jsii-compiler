@@ -65,7 +65,7 @@ export function parseSymbolDocumentation(sym: ts.Symbol, typeChecker: ts.TypeChe
     documentationDisplayPartsToString(sym.getDocumentationComment(typeChecker)).trim(),
     sym,
   );
-  const tags = reabsorbExampleTags(sym.getJsDocTags());
+  const tags = reabsorbExampleTags(sym);
 
   // Right here we'll just guess that the first declaration site is the most important one.
   return parseDocParts(comment, tags);
@@ -461,24 +461,35 @@ function normalizeInlineLink(link: string): string {
  *
  * We do this until we encounter a supported @ keyword.
  */
-function reabsorbExampleTags(tags: ts.JSDocTagInfo[]): ts.JSDocTagInfo[] {
-  const ret = [...tags];
+function reabsorbExampleTags(symbol: ts.Symbol): ts.JSDocTagInfo[] {
+  const tags = symbol.getJsDocTags();
+  const result: ts.JSDocTagInfo[] = [];
+  let sourceTags: ts.JSDocTag[] | undefined;
 
-  let i = 0;
-  while (i < ret.length) {
-    if (ret[i].name === 'example') {
-      while (i + 1 < ret.length && !RECOGNIZED_TAGS.has(ret[i + 1].name)) {
-        // Incorrectly classified as @tag, absorb back into example
-        ret[i].text ??= [];
-        ret[i].text!.push({
-          text: `@${ret[i + 1].name}${ret[i + 1].text}`,
-          kind: '',
-        });
-        ret.splice(i + 1, 1);
-      }
+  for (const [index, tag] of tags.entries()) {
+    const previous = result.at(-1);
+    if (previous?.name !== DocTag.EXAMPLE || RECOGNIZED_TAGS.has(tag.name)) {
+      result.push(tag);
+      continue;
     }
-    i++;
+
+    // The display parts have lost the whitespace between the tag name and its body.
+    sourceTags ??= symbol.getDeclarations()?.flatMap((declaration) => ts.getJSDocTags(declaration)) ?? [];
+    const source = sourceTags.length === tags.length ? sourceTags[index] : undefined;
+    const body = ts.displayPartsToString(tag.text);
+    const text =
+      source?.tagName.text === tag.name
+        ? source
+            .getText()
+            .replace(/\r?\n[ \t]*\* ?/g, '\n')
+            .trimEnd()
+        : `@${tag.name}${body && !body.startsWith('(') ? '\n' : ''}${body}`;
+    const example = previous.text ?? [];
+    result[result.length - 1] = {
+      ...previous,
+      text: [...example, { text: `${example.length ? '\n' : ''}${text}`, kind: '' }],
+    };
   }
 
-  return ret;
+  return result;
 }
