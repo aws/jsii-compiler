@@ -344,16 +344,39 @@ describe('leftover usage of deprecated types, together with deprecation warnings
     );
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3013
-  test('is reported as an internal error when --add-deprecation-warnings is used as well', () => {
+  test('is reported the same way when --add-deprecation-warnings is used as well', () => {
+    const stripOnly = compileJsiiForTest(source, { captureDiagnostics: true }, { stripDeprecated: true });
     const result = compileJsiiForTest(
       source,
       { captureDiagnostics: true },
       { stripDeprecated: true, addDeprecationWarnings: true },
     );
 
-    expect(result.diagnostics.map((d) => `${d.messageText}`)).toEqual([
-      expect.stringContaining('Unknown error: Could not find type in same assembly: testpkg.IOld'),
-    ]);
+    expect(result.type).toBe('failure');
+    expect(result.diagnostics.map((d) => `${d.messageText}`)).toEqual(
+      stripOnly.diagnostics.map((d) => `${d.messageText}`),
+    );
+    expect(result.diagnostics.map((d) => `${d.messageText}`)).not.toContainEqual(
+      expect.stringContaining('Unknown error'),
+    );
+  });
+
+  test('still adds deprecation warnings when no public API uses a stripped type', () => {
+    const result = compileJsiiForTest(
+      `
+        ${DEPRECATED}
+        export interface IOld { readonly a: string }
+        export interface Props {
+          ${DEPRECATED}
+          readonly old?: string;
+          readonly current: string;
+        }
+      `,
+      undefined /* callback */,
+      { stripDeprecated: true, addDeprecationWarnings: true },
+    );
+
+    expect(result.assembly.metadata?.jsii).toMatchObject({ compiledWithDeprecationWarnings: true });
+    expect(result.files['.warnings.jsii.js']).toBeDefined();
   });
 });

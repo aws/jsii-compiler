@@ -901,9 +901,10 @@ export function buildProject(options: BuildProjectOptions): BuildProjectResult {
         declarationsStripping = assembler.declarationsStripping;
         const jsiiDiagnostics = assembler.diagnostics;
 
-        // Classic: the deprecation warnings are made when the type model has no errors, even when a use of a
-        // stripped type (JSII3999) or a validator reports one.
-        if (!assembler.typeModelFailed && options.addDeprecationWarnings) {
+        // The deprecation warnings are made when the type model has no errors and no public API uses a type that
+        // --strip-deprecated removes (JSII3999: the warnings cannot be made for that type), even when a validator
+        // reports an error.
+        if (!assembler.typeModelFailed && !assembler.strippedTypeInUse && options.addDeprecationWarnings) {
           assembly.metadata = {
             ...assembly.metadata,
             jsii: { ...(assembly.metadata?.jsii ?? {}), compiledWithDeprecationWarnings: true },
@@ -917,8 +918,6 @@ export function buildProject(options: BuildProjectOptions): BuildProjectResult {
       } catch (e: any) {
         // Same contract as the classic compiler: a failure while assembling is
         // reported as a JSII9997 error diagnostic rather than crashing the build.
-        // @TODO(NEXT): a failure of the deprecation warnings (a property of a stripped type) loses the other
-        // diagnostics, as in the classic compiler (aws/jsii-compiler#3013). After 7.1's first release: report them.
         diagnostics.push(
           ...(assembled ? [] : assembler.diagnostics),
           JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.createDetached(e),
