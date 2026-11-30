@@ -360,6 +360,57 @@ describe(Compiler, () => {
       expect(result.emitSkipped).toBe(false);
     });
 
+    // TypeScript 7 writes no build info file (TYPESCRIPT-7.md: "`tsconfig.tsbuildinfo` is not written").
+    test.skip('derives the build info path from an incremental user config', () => {
+      const config = tsconfigForNode18Strict();
+      writeFileSync(
+        join(sourceDir, tsconfigPath),
+        JSON.stringify({ ...config, compilerOptions: { ...config.compilerOptions, incremental: true } }),
+      );
+      writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+      writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+      const compiler = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+        typeScriptConfig: tsconfigPath,
+      });
+
+      const result = compiler.emit();
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({ jsiiCode: 4009, category: ts.DiagnosticCategory.Warning }),
+      ]);
+      expect(result.emitSkipped).toBe(false);
+      expect(existsSync(join(sourceDir, 'tsconfig.dev.tsbuildinfo'))).toBe(true);
+    });
+
+    // TypeScript 7 does not infer rootDir for a user tsconfig (TYPESCRIPT-7.md: "A user tsconfig with `outDir` needs `rootDir`").
+    test.skip('builds a user config with an outDir and no rootDir', () => {
+      const config = tsconfigForNode18Strict();
+      writeFileSync(
+        join(sourceDir, tsconfigPath),
+        JSON.stringify({
+          ...config,
+          compilerOptions: { ...config.compilerOptions, outDir: 'lib' },
+          include: ['src/**/*.ts'],
+        }),
+      );
+      mkdirSync(join(sourceDir, 'src'));
+      writeFileSync(join(sourceDir, 'src', 'index.ts'), 'export class MarkerA {}');
+      writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+      const compiler = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'lib/index.d.ts'),
+        typeScriptConfig: tsconfigPath,
+      });
+
+      const result = compiler.emit();
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({ jsiiCode: 4009, category: ts.DiagnosticCategory.Warning }),
+      ]);
+      expect(result.emitSkipped).toBe(false);
+      expect(existsSync(join(sourceDir, 'lib', 'index.js'))).toBe(true);
+    });
+
     test('use user-provided config uses include and exclude', () => {
       mkdirSync(join(sourceDir, 'sub'));
       writeFileSync(

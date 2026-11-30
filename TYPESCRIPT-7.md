@@ -16,7 +16,8 @@ why it cannot match, and who is affected.
 
 **What differs:** with `incremental` builds, `jsii` on TypeScript 6.0 writes TypeScript's build info file. For a
 generated `tsconfig.json` that is `<outDir>/tsconfig.tsbuildinfo`; for a user tsconfig it is the file set in
-`tsBuildInfoFile`. The TypeScript 7 compiler writes no build info file. The emitted `.js`, `.d.ts` and `.jsii` files do
+`tsBuildInfoFile`, or TypeScript's default next to the tsconfig (`tsconfig.dev.tsbuildinfo` for `tsconfig.dev.json`).
+The TypeScript 7 compiler writes no build info file. The emitted `.js`, `.d.ts` and `.jsii` files do
 not change because of it.
 
 **Why it cannot match:** `program.emit` in the TypeScript 7 API never writes build info, whatever the compiler options
@@ -26,18 +27,17 @@ ourselves.
 **Who is affected:** projects that rely on incremental rebuilds. Every build is a full build, so a rebuild is not faster.
 Nothing else changes, and clean scripts or `.gitignore` entries for the file do no harm.
 
-## `incremental` without `tsBuildInfoFile` builds
+## A user tsconfig with `outDir` needs `rootDir`
 
-**What differs:** a user tsconfig with `"incremental": true` and no `tsBuildInfoFile` builds, as it does with `tsc -p`.
-On `main`, `jsii` fails with `error TS5074: Option '--incremental' can only be specified using tsconfig, emitting to
-single file or when option '--tsBuildInfoFile' is specified.` and emits nothing.
+**What differs:** a user tsconfig that sets `outDir` but not `rootDir` fails with `error TS5011: The common source
+directory of 'tsconfig.json' is './src'. The 'rootDir' setting must be explicitly set to this or another path to adjust
+your output's file layout.` On `main`, TypeScript 6.0 uses the common directory of the sources as `rootDir` and builds.
 
-**Why it differs:** this is a `main` bug ([aws/jsii-compiler#3025](https://github.com/aws/jsii-compiler/issues/3025)):
-`jsii` on TypeScript 6.0 hands the options to TypeScript without the tsconfig they came from, so TypeScript rejects
-them. The TypeScript 7 compiler builds from the tsconfig itself. Copying the error would mean making it up. As above,
-no build info file is written.
+**Why it cannot match:** TypeScript 7 no longer infers `rootDir` (TS5011). For a tsconfig it generates, `jsii` writes the
+inferred `rootDir` into it. It does not edit a user's tsconfig.
 
-**Who is affected:** projects with such a tsconfig, which fail on `main` and build on TypeScript 7.
+**Who is affected:** projects with such a user tsconfig. They add `"rootDir"` (for example `"rootDir": "src"`).
+Generated tsconfigs are not affected.
 
 ## Emitted source maps differ
 
