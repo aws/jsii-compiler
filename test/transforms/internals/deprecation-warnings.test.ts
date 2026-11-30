@@ -50,7 +50,7 @@ describe('validators', () => {
 });
 
 describe('enums', () => {
-  // The assembler rejects an enum where two members have the same value (JSII1004), so the assembly is built by hand
+  // The assembler keeps only the first member of each value (JSII1004, JSII1013), so the assembly is built by hand
   // here.
   test('deprecated members sharing their value with a non-deprecated member produce no warning', () => {
     const file = path.join(projectRoot, 'index.ts');
