@@ -2193,13 +2193,15 @@ export class Assembler {
       LOG.trace(this._processingText('enum', fqn, members.length === 1 ? members[0].name?.text ?? sym.name : sym.name));
     }
 
-    this._assertNoDuplicateEnumValues(decl);
+    const memberNodes: any[] = decl.members ?? [];
+    const values = this._constantValues(memberNodes);
+    this._assertNoDuplicateEnumValues(decl, values);
     const constModifier = (decl.modifiers ?? []).find((mod: any) => mod.kind === SyntaxKind.ConstKeyword);
     if (constModifier) {
       this._report(JsiiDiagnostic.JSII_1000_NO_CONST_ENUM, constModifier);
     }
-    for (const memberDecl of decl.members ?? []) {
-      if (this.checker.getConstantValue(memberDecl) === undefined) {
+    for (const [i, memberDecl] of memberNodes.entries()) {
+      if (values[i] === undefined) {
         this._report(JsiiDiagnostic.JSII_1012_ONLY_CONST_ENUM_MEMBERS, memberDecl);
       }
     }
@@ -2257,27 +2259,47 @@ export class Assembler {
   }
 
   /** Classic: JSII_1004 for each initializer text that more than one member of the enum uses. */
-  private _assertNoDuplicateEnumValues(decl: any): void {
+  /** The constant value of each enum member, in one request (each on its own when the batch fails). */
+  private _constantValues(members: readonly any[]): Array<string | number | undefined> {
+    if (members.length > 1) {
+      try {
+        return this.project.api.batch(...members.map((m) => this.checker.getConstantValue.gen(m)));
+      } catch {
+        // shortcut: a failed batch reads nothing ahead; each member is then read on its own.
+      }
+    }
+    return members.map((m) => this.checker.getConstantValue(m));
+  }
+
+  /**
+   * The enum members that share a value (`values`, their constant values): TypeScript merges them into one, so only
+   * the first makes it into the assembly. The same initializer text twice is an error (JSII1004); other ways to write
+   * the same value (`1` and `0x1`, an implicit `0` and `= 0`, `ALIAS = OTHER`) are a warning (JSII1013), since
+   * libraries use them for aliases.
+   */
+  private _assertNoDuplicateEnumValues(decl: any, values: ReadonlyArray<string | number | undefined>): void {
     const sf = decl.getSourceFile();
     const text = this._sourceTextOf(sf);
     const textOf = (node: any) => text.slice(node.getStart(sf), node.end);
-    // A plain object, like the classic assembler: integer-like values come first, in numeric order.
-    const membersByValue: Record<string, any[]> = {};
-    for (const member of decl.members ?? []) {
-      if (member.initializer == null) {
-        continue;
+    const membersByValue = new Map<string | number, any[]>();
+    for (const [i, member] of (decl.members ?? []).entries()) {
+      const value = values[i];
+      // A member without a constant value is reported as JSII1012.
+      if (value !== undefined) {
+        membersByValue.set(value, [...(membersByValue.get(value) ?? []), member]);
       }
-      const value = textOf(member.initializer);
-      (membersByValue[value] ??= []).push(member);
     }
-    for (const [value, members] of Object.entries(membersByValue)) {
+    for (const [value, members] of membersByValue) {
       if (members.length < 2) {
         continue;
       }
+      const texts = members.filter((m) => m.initializer != null).map((m) => textOf(m.initializer));
       const err = this._report(
-        JsiiDiagnostic.JSII_1004_DUPLICATE_ENUM_VALUE,
+        new Set(texts).size < texts.length
+          ? JsiiDiagnostic.JSII_1004_DUPLICATE_ENUM_VALUE
+          : JsiiDiagnostic.JSII_1013_ENUM_VALUE_ALIAS,
         members[0].name,
-        value,
+        typeof value === 'string' ? `'${value}'` : `${value}`,
         members.map((m) => textOf(m.name)),
       );
       for (const member of members.slice(1)) {

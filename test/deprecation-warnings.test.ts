@@ -422,10 +422,9 @@ class DeprecationError extends Error {
     ]);
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2961
-  // A member that shares its value with another member (written differently, so JSII1004 does not apply) is
-  // dropped from the assembly, so the validator never sees it. This is also why the "collision with
-  // non-deprecated enum member" branch of the transform cannot be reached.
+  // A member that shares its value with another member (JSII1013) is not in the assembly, so the validator never
+  // sees it. This is also why the "collision with non-deprecated enum member" branch of the transform cannot be
+  // reached.
   test('does not warn for a deprecated enum member whose value is shared with a non-deprecated member', () => {
     const result = compileJsiiForTest(
       `
