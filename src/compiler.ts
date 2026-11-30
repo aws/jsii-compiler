@@ -79,6 +79,8 @@ export class Compiler implements Emitter {
   private rootFiles: string[] = [];
   /** Diagnostics about the TypeScript configuration, reported with those of every build. */
   private readonly configDiagnostics: ts.Diagnostic[] = [];
+  /** Errors from parsing the user's tsconfig, passed to TypeScript for every build. */
+  private configFileParsingDiagnostics: ts.Diagnostic[] = [];
   private readonly configPath: string;
   private readonly projectRoot: string;
 
@@ -272,6 +274,7 @@ export class Compiler implements Emitter {
     const prog = ts.createIncrementalProgram({
       rootNames: this.rootFiles.concat(_pathOfLibraries(tsconf.compilerOptions, this.compilerHost)),
       options: tsconf.compilerOptions,
+      configFileParsingDiagnostics: this.configFileParsingDiagnostics,
       // Make the references absolute for the compiler
       projectReferences: tsconf.references?.map((ref) => ({
         path: path.resolve(path.dirname(this.configPath), ref.path),
@@ -421,11 +424,7 @@ export class Compiler implements Emitter {
     // that excludes every source file fails with TypeScript's error instead of
     // "Could not find main file" (https://github.com/aws/jsii-compiler/issues/2982).
     // Other parse errors are intentionally ignored, as they were before.
-    for (const diagnostic of extended.errors) {
-      if (NO_INPUT_ERROR_CODES.has(diagnostic.code)) {
-        this.configDiagnostics.push(diagnostic);
-      }
-    }
+    this.configFileParsingDiagnostics = extended.errors.filter((d) => NO_INPUT_ERROR_CODES.has(d.code));
 
     return {
       compilerOptions: extended.options,
