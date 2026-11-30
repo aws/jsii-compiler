@@ -259,9 +259,14 @@ export class Compiler implements Emitter {
 
     const tsconf = this.tsconfig!;
 
+    const options = { ...tsconf.compilerOptions };
+    if (this.userProvidedTypeScriptConfig && options.incremental && options.tsBuildInfoFile == null) {
+      options.tsBuildInfoFile = ts.getTsBuildInfoEmitOutputFilePath({ ...options, configFilePath: this.configPath });
+    }
+
     const prog = ts.createIncrementalProgram({
       rootNames: this.rootFiles.concat(_pathOfLibraries(tsconf.compilerOptions, this.compilerHost)),
-      options: tsconf.compilerOptions,
+      options,
       // Make the references absolute for the compiler
       projectReferences: tsconf.references?.map((ref) => ({
         path: path.resolve(path.dirname(this.configPath), ref.path),
