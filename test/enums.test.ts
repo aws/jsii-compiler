@@ -1,8 +1,10 @@
 import { EnumType } from '@jsii/spec';
 import * as ts from 'typescript';
 
-import { compileJsiiForTest, sourceToAssemblyHelper } from '../lib';
+import { sourceToAssemblyHelper } from '../lib';
 import { compileJsiiForErrors } from './compiler-helpers';
+import { compileJsiiForTest } from '../src';
+import { JsiiDiagnostic } from '../src/jsii-diagnostic';
 
 // ----------------------------------------------------------------------
 test('test parsing enum with two members and no values', () => {
@@ -78,7 +80,7 @@ test.each([
   ['an alias', 'ON = 1, LEGACY_ON = ON, OFF = 2', '1', ['ON', 'LEGACY_ON']],
   ['string with other quotes', 'ON = "on", LEGACY_ON = \'on\'', "'on'", ['ON', 'LEGACY_ON']],
 ])('warn about enum values that are the same as another (%s)', (_, members, value, names) => {
-  const result = compileJsiiForTest(`export enum State { ${members} }`);
+  const result = compileJsiiForTest(`export enum State { ${members} }`, { captureDiagnostics: true });
   const message = `Value ${value} is used for multiple enum values: ${names.join(', ')}. Only ${
     names[0]
   } is included in the assembly`;
@@ -100,4 +102,27 @@ test('accept a number and a string with the same text as enum values', () => {
   `);
 
   expect((assembly.types!['testpkg.State'] as EnumType).members).toEqual([{ name: 'ONE' }, { name: 'ONE_STRING' }]);
+});
+
+describe('JSII8001 code-style/enum-members-must-use-all-caps', () => {
+  const locationsOf8001 = (source: string) =>
+    compileJsiiForTest(source, { captureDiagnostics: true })
+      .diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic)
+      .filter((d) => d.jsiiCode === 8001)
+      .map((d) => {
+        const { line, character } = d.file!.getLineAndCharacterOfPosition(d.start!);
+        return { message: d.messageText, line: line + 1, column: character + 1 };
+      });
+
+  test('is reported on the member', () => {
+    expect(locationsOf8001('export enum Plain {\n  lower = "a",\n}')).toEqual([
+      { message: 'Enum members must be ALL_CAPS. Rename "testpkg.Plain.lower" to "LOWER"', line: 2, column: 3 },
+    ]);
+  });
+
+  test('is reported on the member when its name is quoted', () => {
+    expect(locationsOf8001("export enum Quoted {\n  'lower' = 'a',\n}")).toEqual([
+      { message: 'Enum members must be ALL_CAPS. Rename "testpkg.Quoted.lower" to "LOWER"', line: 2, column: 3 },
+    ]);
+  });
 });
