@@ -17,15 +17,16 @@ import * as path from 'node:path';
 
 import { Insertion, insertIntoEmittedJs } from './source-map';
 import { TypeScriptApi, TypeScriptProject } from '../compiler-host';
-import { JsiiError } from '../utils';
 
 /** A type a heritage clause refers to: one of this assembly (its declaration), or one of another assembly. */
 export type HeritageReference = { readonly declaration: any } | { readonly fqn: string };
 
 /** A change to the heritage clauses of a class or interface (`target`, its declaration). */
-export type HeritageTransformation = { readonly target: any } & (
-  | { readonly kind: 'replaceBase'; readonly type: HeritageReference }
-  | { readonly kind: 'removeBase' }
+export type HeritageTransformation = { readonly target: any } & /**
+ * `types` are the (source) types of the `extends` clauses, of the target and the declarations merged with it, that
+ * are the stripped base class; each is replaced by `type`, or removed without one.
+ */ (
+  | { readonly kind: 'replaceBase'; readonly types: readonly any[]; readonly type?: HeritageReference }
   | { readonly kind: 'addInterface'; readonly type: HeritageReference }
   /** `types` are the (source) heritage types to remove. */
   | { readonly kind: 'removeInterface'; readonly types: readonly any[] }
@@ -54,14 +55,6 @@ interface UniqueName {
   /** The module of the `import * as <name>` added for it. */
   readonly importFrom: string;
   name?: string;
-}
-
-/** The error of the classic compiler for an interface merged with a class whose base class is stripped. */
-export class MergedDeclarationError extends JsiiError {
-  public constructor(message: string) {
-    super(message);
-    Object.setPrototypeOf(this, MergedDeclarationError.prototype);
-  }
 }
 
 /** Applies a `DeclarationsStripping` to the emitted `.d.ts` files. */
@@ -243,15 +236,21 @@ export class DeclarationsStripper {
         continue;
       }
       // Classic: a transformation applies to every class and interface of the same name (declaration merging).
-      const scope: any[] = located.parent.statements ?? [];
-      for (const node of scope.filter(
-        (n) => [k.ClassDeclaration, k.InterfaceDeclaration].includes(n.kind) && n.name?.text === located.name.text,
-      )) {
+      const merged = (scope: any[] | undefined, name: string) =>
+        (scope ?? []).filter(
+          (n) => [k.ClassDeclaration, k.InterfaceDeclaration].includes(n.kind) && n.name?.text === name,
+        );
+      const emitted = merged(located.parent.statements, located.name.text);
+      // The source declaration of each, in the same order (the emit keeps it).
+      const sources = merged(transformation.target.parent?.statements, transformation.target.name?.text);
+      for (const [i, node] of emitted.entries()) {
         if (removedHere.has(node) || [...ancestors(node)].some((a) => removedHere.has(a))) {
           continue;
         }
         if (!targets.has(node)) {
-          targets.set(node, { source: node === located ? transformation.target : undefined, transformations: [] });
+          const source =
+            node === located ? transformation.target : sources.length === emitted.length ? sources[i] : undefined;
+          targets.set(node, { source, transformations: [] });
         }
         targets.get(node)!.transformations.push(transformation);
       }
@@ -261,8 +260,8 @@ export class DeclarationsStripper {
     const uniqueNames: UniqueName[] = [];
     const rewritten: Array<{ node: any; clauses: Array<{ token: number; types: HeritageEntry[] }> }> = [];
     for (const [node, { source, transformations: own }] of ordered) {
-      // shortcut: the heritage types removed from a merged declaration are found in the targeted one only; find
-      // them in the merged declaration too if that ever matters.
+      // shortcut: the stripped interfaces are found in the targeted declaration only (their `types` are of that one);
+      // find them in the merged declarations too if that ever matters.
       const sourceIndex = new Map<any, string>();
       for (const [ci, clause] of (source?.heritageClauses ?? []).entries()) {
         for (const [ti, t] of clause.types.entries()) {
@@ -279,24 +278,23 @@ export class DeclarationsStripper {
         }),
       );
       for (const transformation of own) {
-        if (node.kind !== k.ClassDeclaration && ['replaceBase', 'removeBase'].includes(transformation.kind)) {
-          // @TODO(NEXT): the classic compiler failed on the interface merged with a class whose base class it
-          // replaced (aws/jsii-compiler#3012). After 7.1's first release: leave the interface alone.
-          throw new MergedDeclarationError('Expected a ClassDeclaration, found a InterfaceDeclaration');
-        }
         switch (transformation.kind) {
           case 'replaceBase': {
-            const existing = clauses.find((c) => c.token === k.ExtendsKeyword);
-            const entry = this.reference(transformation.type, contextModule);
-            clauses = [...clauses.filter((c) => c !== existing), { token: k.ExtendsKeyword, types: [entry] }];
-            if (entry.unique != null) {
+            // Only the stripped base changes, in place; the other types of the clause stay.
+            const stripped = new Set(transformation.types.map((t) => sourceIndex.get(t)));
+            const clause = clauses.find((c) => c.token === k.ExtendsKeyword);
+            const old = clause?.types.find((t) => t.original != null && stripped.has(t.original));
+            if (clause == null || old == null) {
+              break;
+            }
+            const entry = transformation.type != null ? this.reference(transformation.type, contextModule) : undefined;
+            if (entry?.unique != null) {
               uniqueNames.push(entry.unique);
             }
+            const types = clause.types.flatMap((t) => (t !== old ? [t] : entry != null ? [entry] : []));
+            clauses = clauses.flatMap((c) => (c !== clause ? [c] : types.length > 0 ? [{ ...c, types }] : []));
             break;
           }
-          case 'removeBase':
-            clauses = clauses.filter((c) => c.token !== k.ExtendsKeyword);
-            break;
           case 'addInterface': {
             const token = node.kind === k.ClassDeclaration ? k.ImplementsKeyword : k.ExtendsKeyword;
             const existing = clauses.find((c) => c.token === token);

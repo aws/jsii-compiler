@@ -456,6 +456,7 @@ export class Assembler {
     if (this.strippedTypeDecls.size === 0) {
       return result;
     }
+    const { SyntaxKind } = this.ts;
     const stripped = (fqn: string | undefined): fqn is string => fqn != null && this.strippedTypeDecls.has(fqn);
     const reference = (fqn: string): HeritageReference => {
       const type = assembly.types?.[fqn];
@@ -478,9 +479,16 @@ export class Assembler {
           }
           base = this.unstrippedHeritage.get(base)?.base;
         }
-        result.push(
-          base != null ? { kind: 'replaceBase', target, type: reference(base) } : { kind: 'removeBase', target },
+        // The `extends` types that name the stripped base, in the class and the interfaces merged with it.
+        const merged = (target.parent?.statements ?? []).filter(
+          (n: any) =>
+            [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration].includes(n.kind) &&
+            n.name?.text === target.name?.text,
         );
+        const types = merged.flatMap((decl: any) =>
+          this._heritageTypesOf(decl, unstripped.base!, SyntaxKind.ExtendsKeyword),
+        );
+        result.push({ kind: 'replaceBase', target, types, type: base != null ? reference(base) : undefined });
       }
       // Stripped interfaces are erased, and replaced by their own interfaces.
       if (!unstripped.interfaces.some(stripped) && additionalInterfaces.size === 0) {
@@ -505,9 +513,10 @@ export class Assembler {
     return result;
   }
 
-  /** The types in the heritage clauses of `decl` that are the stripped type `fqn`. */
-  private _heritageTypesOf(decl: any, fqn: string): any[] {
+  /** The types in the heritage clauses (those of `token` only, when given) of `decl` that are the stripped type `fqn`. */
+  private _heritageTypesOf(decl: any, fqn: string, token?: number): any[] {
     return (decl.heritageClauses ?? [])
+      .filter((clause: any) => token == null || clause.token === token)
       .flatMap((clause: any) => clause.types)
       .filter((t: any) => {
         const s = this._heritageBaseSymbol(t);
