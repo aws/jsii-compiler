@@ -285,6 +285,72 @@ class DeprecationError extends Error {
     `);
   });
 
+  // https://github.com/aws/jsii-compiler/issues/3001
+  test('keeps the comments at the end of bodies that get no warnings', () => {
+    const source = `
+      export class A {
+        public constructor() {
+          // end of constructor
+        }
+        public static method(): void {
+          /* A static method */
+        }
+        public withBody(): number {
+          // leading
+          return 1;
+          // after
+        }
+        public get prop(): number {
+          return 1;
+          // end of getter
+        }
+        public set prop(_value: number) {
+          // end of setter
+        }
+      }
+      export const obj = {
+        method() {
+          // end of object literal method
+        },
+      };
+    `;
+
+    const withWarnings = compileJsiiForTest(source, undefined /* callback */, { addDeprecationWarnings: true });
+
+    for (const comment of [
+      '// end of constructor',
+      '/* A static method */',
+      '// leading',
+      '// after',
+      '// end of getter',
+      '// end of setter',
+      '// end of object literal method',
+    ]) {
+      expect(withWarnings.files['index.js']).toContain(comment);
+    }
+  });
+
+  test('still injects warnings into a body next to bodies that get none', () => {
+    const result = compileJsiiForTest(
+      `
+        export class A {
+          ${DEPRECATED}
+          public deprecated(): void {
+            // end of deprecated
+          }
+          public kept(): void {
+            // end of kept
+          }
+        }
+      `,
+      undefined /* callback */,
+      { addDeprecationWarnings: true },
+    );
+
+    expect(result.files['index.js']).toContain('print("testpkg.A#deprecated", "Use something else")');
+    expect(result.files['index.js']).toContain('// end of kept');
+  });
+
   // https://github.com/aws/jsii-compiler/issues/2949
   test('generates functions for an enum with a deprecated member and a member whose name is a string literal', () => {
     const result = compileJsiiForTest(
