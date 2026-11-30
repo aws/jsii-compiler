@@ -506,7 +506,7 @@ test('renders {@link} labels in @deprecated and @see as {@link target | label}',
 });
 
 // ----------------------------------------------------------------------
-test('keeps the label of a {@link} that is never closed', () => {
+test('closes a {@link} that is never closed at the line break', () => {
   const assembly = compile(`
     /**
      * See {@link Foo | label
@@ -514,12 +514,47 @@ test('keeps the label of a {@link} that is never closed', () => {
      */
     export class Foo {
     }
+
+    /**
+     * See {@link Foo
+     * which continues.
+     *
+     * Then {@link Foo | intact} and {@link Foo
+     * again.
+     */
+    export class Bar {
+    }
+
+    /**
+     * Uses {@code x} and {@link Foo | lbl
+     * again.
+     *
+     * Also {@inheritDoc Foo}, \`{@foo}\` and {@link Foo
+     * here.
+     */
+    export class Baz {
+    }
+
+    /**
+     * See {@link Foo | lbl
+     * and {@code y}.
+     */
+    export class Qux {
+    }
   `);
 
-  // TypeScript closes the link at the line break, the remaining text is left as is
-  expect(assembly.types!['testpkg.Foo'].docs!.summary).toMatch(
-    /^See \{@link Foo \| label\}\s+\* which continues without closing\.$/,
-  );
+  expect(assembly.types!['testpkg.Foo'].docs!.summary).toBe('See {@link Foo | label} which continues without closing.');
+  expect(assembly.types!['testpkg.Bar'].docs).toMatchObject({
+    summary: 'See {@link Foo} which continues.',
+    remarks: 'Then {@link Foo | intact} and {@link Foo} again.',
+  });
+  // Inline tags that are not links are plain text and must not shift which link is closed
+  expect(assembly.types!['testpkg.Baz'].docs).toMatchObject({
+    summary: 'Uses {@code x} and {@link Foo | lbl} again.',
+    remarks: 'Also {@inheritDoc Foo}, `{@foo}` and {@link Foo} here.',
+  });
+  // ...and the `}` of a later inline tag does not close the link
+  expect(assembly.types!['testpkg.Qux'].docs!.summary).toBe('See {@link Foo | lbl} and {@code y}.');
 });
 
 // ----------------------------------------------------------------------
