@@ -1,4 +1,4 @@
-import { Code, compileJsiiForTest } from '../../src';
+import { compileJsiiForTest } from '../../src';
 import { compileJsiiForDiagnostics } from '../compiler-helpers';
 
 describe('JSII2100 jsii-directive/struct-on-non-interface', () => {
@@ -25,8 +25,15 @@ describe('JSII2100 jsii-directive/struct-on-non-interface', () => {
 describe('@jsii struct', () => {
   test('on an interface works like the @struct hint', () => {
     // Without the hint, an interface whose name starts with "I" is not a struct.
-    const compile = (tag: string) =>
-      compileJsiiForTest(`/** ${tag} */ export interface IConfig { readonly a: string }`, { captureDiagnostics: true });
+    const compile = (tag: string) => {
+      const result = compileJsiiForTest(`/** ${tag} */ export interface IConfig { readonly a: string }`, {
+        captureDiagnostics: true,
+      });
+      if (result.type !== 'success') {
+        throw new Error(`Compilation with ${tag} failed`);
+      }
+      return result;
+    };
     const hint = compile('@struct');
     const directive = compile('@jsii struct');
 
