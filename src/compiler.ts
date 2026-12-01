@@ -10,7 +10,7 @@ import { BackgroundCheck, BackgroundCheckResult, MIN_FILES_FOR_BACKGROUND_CHECK 
 import { findDependencyDirectory } from './common/find-utils';
 import { CompilerHost, TypeScriptProject } from './compiler-host';
 import { Diagnostic, DiagnosticCategory, flattenDiagnosticMessageText } from './diagnostic';
-import { emitProject } from './emitter';
+import { emitProject, EmitProjectResult } from './emitter';
 import { fingerprint } from './fingerprint';
 import { JsiiDiagnostic } from './jsii-diagnostic';
 import * as literate from './literate';
@@ -700,11 +700,9 @@ function watchInputs(project: TypeScriptProject): WatchInputs {
 /**
  * Derive the entrypoint .ts from the project's declared `types` entry.
  *
- * Mirrors the classic Assembler's `mainFile` computation: start from the
- * declared `types`, turn the `.d.ts`/`.js` into `.ts`, then — if an
- * out-of-source build is configured (tsc `outDir`) — re-root the path from the
- * `outDir` into the `rootDir`. This correctly handles both conventional
- * `src`->`lib` layouts and in-place (`rootDir === outDir`) layouts.
+ * This works like the assembler of jsii on TypeScript 6. It starts from the declared `types` and turns the `.d.ts`
+ * into `.ts`. When tsc has an `outDir`, it moves the path from the `outDir` into the `rootDir`. This handles both
+ * `src` -> `lib` layouts and in-place layouts, where `rootDir` is the same as `outDir`.
  */
 function deriveEntry(projectRoot: string, projectInfo: ProjectInfo, rootDir?: string, outDir?: string): string {
   const dts: string = projectInfo.types ?? 'index.d.ts';
@@ -718,7 +716,10 @@ function deriveEntry(projectRoot: string, projectInfo: ProjectInfo, rootDir?: st
   return path.resolve(projectRoot, mainFile);
 }
 
-/** The program reports config paths as absolute paths; record them relative to the project, like the classic compiler. */
+/**
+ * The program reports config paths as absolute paths. Record them relative to the project, as jsii on TypeScript 6
+ * does.
+ */
 function relativeConfigPath(projectRoot: string, configPath: string | undefined): string | undefined {
   return configPath != null && path.isAbsolute(configPath) ? path.relative(projectRoot, configPath) : configPath;
 }
@@ -747,288 +748,395 @@ function isOutsideOfDirectory(relativePath: string): boolean {
  * Run the ts backend for a package: produce and write the `.jsii` assembly.
  */
 export function buildProject(options: BuildProjectOptions): BuildProjectResult {
-  const { projectRoot, projectInfo } = options;
-
-  let host = CompilerHost.open(options.projectRoot, options.tsconfigFileName);
-  let project = host.getProject();
-  // Only the diagnostics of the options and of the tsconfig, for now. The full type check is slow, and it runs later,
-  // in `settleTsDiagnostics`, or in the background check.
-  let tsDiagnostics = collectTsDiagnostics(project.program, CONFIG_DIAGNOSTICS);
-
-  // TypeScript 7 no longer infers `rootDir` from the common directory of the
-  // sources when `outDir` is set (TS5011). The classic compiler relied on that
-  // inference for the output layout and recorded the inferred directory as
-  // `metadata.tscRootDir`; do the same for generated configs: infer it from the
-  // program's root files, write it into the tsconfig and open the project again.
-  if (options.generatedTsconfig && projectInfo.tsc?.rootDir == null && tsDiagnostics.some((d) => d.code === 5011)) {
-    const inferred = inferRootDir(project.rootFileNames, projectRoot);
-    if (inferred != null) {
-      const tsconfigPath = path.join(projectRoot, options.tsconfigFileName ?? 'tsconfig.json');
-      const tsconfig = JSON.parse(fs.readFileSync(tsconfigPath, 'utf8'));
-      tsconfig.compilerOptions = { ...tsconfig.compilerOptions, rootDir: inferred };
-      fs.writeFileSync(tsconfigPath, JSON.stringify(tsconfig, null, 2), 'utf8');
-      host.close();
-      host = CompilerHost.open(options.projectRoot, options.tsconfigFileName);
-      project = host.getProject();
-      tsDiagnostics = collectTsDiagnostics(project.program, CONFIG_DIAGNOSTICS);
-    }
+  const { host, project } = openProject(options);
+  const layout = outputLayout(options, project);
+  const check = startBackgroundCheck(host, project, options.projectRoot);
+  try {
+    return new ProjectBuild(options, host, project, layout, check).run();
+  } finally {
+    logTimingInfo(host);
+    check?.wait();
+    host.close();
   }
+}
 
-  // Like the classic compiler, take `outDir` and `rootDir` from the tsconfig the
-  // program uses: as written in `package.json` for a generated tsconfig, from the
-  // program's options for a user-provided one. `rootDir` only counts with an
-  // `outDir`; when it is not set, use the common directory of the sources, as tsc did.
+/**
+ * Open the TypeScript 7 project of the tsconfig.
+ *
+ * TypeScript 7 no longer infers `rootDir` from the common directory of the sources when `outDir` is set (TS5011).
+ * jsii on TypeScript 6 relied on that inference for the output layout, and recorded the inferred directory as
+ * `metadata.tscRootDir`. For a generated tsconfig, this infers it from the root files, writes it into the tsconfig and
+ * opens the project again.
+ */
+function openProject(options: BuildProjectOptions): { host: CompilerHost; project: TypeScriptProject } {
+  const { projectRoot, projectInfo, tsconfigFileName } = options;
+  const host = CompilerHost.open(projectRoot, tsconfigFileName);
+  const project = host.getProject();
+  if (!options.generatedTsconfig || projectInfo.tsc?.rootDir != null) {
+    return { host, project };
+  }
+  // Only the diagnostics of the options and of the tsconfig. The full type check is slow, and the build runs it later.
+  const configDiagnostics = collectTsDiagnostics(project.program, CONFIG_DIAGNOSTICS);
+  const inferred = configDiagnostics.some((d) => d.code === 5011)
+    ? inferRootDir(project.rootFileNames, projectRoot)
+    : undefined;
+  if (inferred == null) {
+    return { host, project };
+  }
+  const tsconfigPath = path.join(projectRoot, tsconfigFileName ?? 'tsconfig.json');
+  const tsconfig = JSON.parse(fs.readFileSync(tsconfigPath, 'utf8'));
+  tsconfig.compilerOptions = { ...tsconfig.compilerOptions, rootDir: inferred };
+  fs.writeFileSync(tsconfigPath, JSON.stringify(tsconfig, null, 2), 'utf8');
+  host.close();
+  const reopened = CompilerHost.open(projectRoot, tsconfigFileName);
+  return { host: reopened, project: reopened.getProject() };
+}
+
+/** Where the build reads the package from and writes its output, as the assembly records it. */
+interface OutputLayout {
+  readonly tscOutDir?: string;
+  /** Only set with an `outDir`. */
+  readonly tscRootDir?: string;
+  /** The `.ts` file of the package's `types` entry. */
+  readonly entry: string;
+}
+
+/**
+ * Take `outDir` and `rootDir` from the tsconfig the program uses, as jsii on TypeScript 6 does: as written in
+ * `package.json` for a generated tsconfig, and from the program's options for a user tsconfig. `rootDir` only counts
+ * with an `outDir`. When it is not set, the common directory of the sources is used, as tsc did.
+ */
+function outputLayout(options: BuildProjectOptions, project: TypeScriptProject): OutputLayout {
+  const { projectRoot, projectInfo } = options;
+  const programOptions = project.program.getCompilerOptions();
   // @TODO(NEXT): generated-config dirs stay as written in package.json (`./build`, `.`) because main records them so
   // in `metadata.tscOutDir`/`tscRootDir`; a user tsconfig gives normalized ones (`build`, ``). After 7.1's first
   // release: normalize both (changes the assembly fingerprint).
-  const compilerOptions = options.generatedTsconfig
+  const { outDir, rootDir } = options.generatedTsconfig
     ? { outDir: projectInfo.tsc?.outDir, rootDir: projectInfo.tsc?.rootDir }
     : {
-        outDir: relativeConfigPath(projectRoot, project.program.getCompilerOptions().outDir),
-        rootDir: relativeConfigPath(projectRoot, project.program.getCompilerOptions().rootDir),
+        outDir: relativeConfigPath(projectRoot, programOptions.outDir),
+        rootDir: relativeConfigPath(projectRoot, programOptions.rootDir),
       };
-  const tscOutDir = compilerOptions.outDir;
-  const tscRootDir =
-    tscOutDir != null ? compilerOptions.rootDir ?? inferRootDir(project.rootFileNames, projectRoot) : undefined;
+  const tscRootDir = outDir != null ? rootDir ?? inferRootDir(project.rootFileNames, projectRoot) : undefined;
+  return { tscOutDir: outDir, tscRootDir, entry: deriveEntry(projectRoot, projectInfo, tscRootDir, outDir) };
+}
 
-  const entry = deriveEntry(projectRoot, projectInfo, tscRootDir, tscOutDir);
+/**
+ * Start the type check and the emit of the whole program in a big project. Both are slow, and the assembler does not
+ * need their results. So the background check runs them in a worker, with its own TypeScript 7 process, while this
+ * process assembles. The build collects the results when it needs them.
+ */
+function startBackgroundCheck(
+  host: CompilerHost,
+  project: TypeScriptProject,
+  projectRoot: string,
+): BackgroundCheck | undefined {
+  if (project.rootFileNames.length < MIN_FILES_FOR_BACKGROUND_CHECK) {
+    return undefined;
+  }
+  return BackgroundCheck.start({
+    packageDir: host.ts.packageDir,
+    projectRoot,
+    tsconfigPath: host.tsconfigPath,
+    errorCategory: DiagnosticCategory.Error,
+    categories: Object.values(DiagnosticCategory).filter((c): c is number => typeof c === 'number'),
+    noEmitOnError: !!project.program.getCompilerOptions().noEmitOnError,
+  });
+}
 
-  const programOptions = project.program.getCompilerOptions();
+/** With `JSII_TS7_TIMING`, log how many requests the build sent to the TypeScript 7 process, and their cost. */
+function logTimingInfo(host: CompilerHost) {
+  if (!process.env.JSII_TS7_TIMING) {
+    return;
+  }
+  const t = host.getTimingInfo?.();
+  if (t?.totals) {
+    LOG.info(
+      `ts timing: requests=${t.totals.requestCount} roundTripMs=${Math.round(t.totals.roundTripMs)} ` +
+        `serverTimeMs=${Math.round(t.totals.serverTimeMs ?? 0)} transportOverheadMs=${Math.round(
+          t.totals.transportOverheadMs ?? 0,
+        )} ` +
+        `sent=${t.totals.bytesSent} recv=${t.totals.bytesReceived}`,
+    );
+  }
+}
 
-  // The type check and the emit of the whole program are slow, and the assembler does not need their results. In a
-  // big project, the background check does both in a worker with its own TypeScript 7 process, while this process
-  // assembles. The build collects the results when it needs them.
-  const check =
-    project.rootFileNames.length >= MIN_FILES_FOR_BACKGROUND_CHECK
-      ? BackgroundCheck.start({
-          packageDir: host.ts.packageDir,
-          projectRoot,
-          tsconfigPath: host.tsconfigPath,
-          errorCategory: DiagnosticCategory.Error,
-          categories: Object.values(DiagnosticCategory).filter((c): c is number => typeof c === 'number'),
-          noEmitOnError: !!programOptions.noEmitOnError,
-        })
-      : undefined;
+/** What the assembler made, for the emit and the `.jsii` file. */
+interface AssembleResult {
+  /** The assembly. It is also set when making the deprecation warnings failed. */
+  readonly assembly?: spec.Assembly;
+  /** Whether the assembler reported an error or failed. The `.jsii` file is then not written. */
+  readonly jsiiFailed: boolean;
+  readonly deprecationWarnings?: DeprecationWarningsInjector;
+  readonly strippedClasses?: readonly spec.ClassType[];
+  readonly declarationsStripping?: DeclarationsStripping;
+}
 
-  // Like the classic compiler, log one error line for the first stage that fails:
-  // TypeScript ("Compilation errors"), then the assembler ("Type model errors"),
-  // then the emit ("Compilation errors"). Warnings count with `failOnWarnings`.
-  let failureLogged = false;
-  // @TODO(NEXT): with --fail-on-warnings, assembler warnings log "Type model errors" though there are none
-  // (aws/jsii-compiler#2981). After 7.1's first release: log a warnings-specific line when no error is present.
-  const logFailure = (stage: 'Compilation' | 'Type model', diagnostics: readonly Diagnostic[] | undefined) => {
+/**
+ * One build of a project: type check, assemble, emit, and write the `.jsii` file.
+ *
+ * Like jsii on TypeScript 6, every step runs even when an earlier one failed, so all diagnostics are reported together.
+ * The build logs one error line for the first step that fails: TypeScript ("Compilation errors"), then the assembler
+ * ("Type model errors"), then the emit ("Compilation errors"). Warnings count with `failOnWarnings`.
+ */
+class ProjectBuild {
+  private readonly diagnostics: Diagnostic[] = [];
+  private failureLogged = false;
+  private tsSettled = false;
+  private tsHasErrors = false;
+  private checkedEmit: BackgroundCheckResult['emit'];
+
+  public constructor(
+    private readonly options: BuildProjectOptions,
+    private readonly host: CompilerHost,
+    private readonly project: TypeScriptProject,
+    private readonly layout: OutputLayout,
+    private readonly check: BackgroundCheck | undefined,
+  ) {}
+
+  public run(): BuildProjectResult {
+    if (this.check == null) {
+      this.settleTsDiagnostics();
+    }
+    const assembled = this.assemble();
+
+    // @TODO(NEXT): `.jsii` is written even when TypeScript reported errors, while the log says "Compilation errors
+    // prevented the JSII assembly from being created" (aws/jsii-compiler#2980). After 7.1's first release: also
+    // require `!tsHasErrors`.
+    const assemblyToWrite = assembled.assembly != null && !assembled.jsiiFailed ? assembled.assembly : undefined;
+    const filesFromWorker = this.startAssemblyFiles(assemblyToWrite);
+    const emit = this.emit(assembled);
+    this.writeAssemblyFile(assemblyToWrite, filesFromWorker);
+
+    // The diagnostics of the emit itself, such as TS5033 when an output file cannot be written, fail the build too.
+    const emitDiagnostics = emit.diagnostics.map((d) => toDiagnostic(d, readSourceFile));
+    this.logFailure('Compilation', emitDiagnostics);
+    this.diagnostics.push(...emitDiagnostics);
+
+    const failed = emit.failed || this.diagnostics.some(isError);
+    return {
+      assembly: assembled.jsiiFailed ? undefined : assembled.assembly,
+      typeCount: failed ? 0 : Object.keys(assembled.assembly?.types ?? {}).length,
+      emittedFiles: failed ? [] : emit.emittedFiles,
+      emitSkipped: failed,
+      diagnostics: this.diagnostics,
+      watchInputs: this.options.listWatchInputs ? watchInputs(this.project) : undefined,
+    };
+  }
+
+  /** Log the error line for the first step that fails, `undefined` diagnostics meaning a failure with no diagnostic. */
+  private logFailure(stage: 'Compilation' | 'Type model', diagnostics: readonly Diagnostic[] | undefined) {
+    // @TODO(NEXT): with --fail-on-warnings, assembler warnings log "Type model errors" though there are none
+    // (aws/jsii-compiler#2981). After 7.1's first release: log a warnings-specific line when no error is present.
     const abortable =
       diagnostics == null ||
       diagnostics.some(
         (d) =>
-          d.category === DiagnosticCategory.Error ||
-          (options.failOnWarnings && d.category === DiagnosticCategory.Warning && !isSilenced(d)),
+          isError(d) || (this.options.failOnWarnings && d.category === DiagnosticCategory.Warning && !isSilenced(d)),
       );
-    if (!failureLogged && abortable) {
-      failureLogged = true;
+    if (!this.failureLogged && abortable) {
+      this.failureLogged = true;
       LOG.error(`${stage} errors prevented the JSII assembly from being created`);
     }
-  };
+  }
 
-  let tsHasErrors = false;
-  let checkedEmit: BackgroundCheckResult['emit'];
-  let settled = false;
-  const diagnostics: Diagnostic[] = [];
   /** Take the results of the type check, from the background check when one runs, and report them first. */
-  const settleTsDiagnostics = () => {
-    if (settled) {
+  private settleTsDiagnostics() {
+    if (this.tsSettled) {
       return;
     }
-    settled = true;
-    const checked = check?.wait();
-    tsDiagnostics = checked != null ? toDiagnostics(checked.diagnostics) : collectTsDiagnostics(project.program);
-    checkedEmit = checked?.emit;
-    logFailure('Compilation', tsDiagnostics);
-    tsHasErrors = tsDiagnostics.some((d) => d.category === DiagnosticCategory.Error);
-    diagnostics.push(...tsDiagnostics);
-  };
-
-  try {
-    if (check == null) {
-      settleTsDiagnostics();
-    }
-
-    // Like the classic compiler, assemble and emit even when an earlier stage
-    // failed, so all diagnostics are reported together. The `.jsii` file is
-    // written when the assembler reports no errors, whatever TypeScript reported.
-    let assembly: spec.Assembly | undefined;
-    let jsiiFailed = true;
-    let deprecationWarnings: DeprecationWarningsInjector | undefined;
-    let strippedClasses: readonly spec.ClassType[] | undefined;
-    let declarationsStripping: DeclarationsStripping | undefined;
-    if (!project.program.getSourceFile(entry)) {
-      settleTsDiagnostics();
-      log4js.getLogger('jsii/assembler').debug('Skipping emit due to errors.');
-      logFailure('Type model', undefined);
-      diagnostics.push(missingEntryDiagnostic(entry, projectInfo, tscRootDir, tscOutDir));
-    } else {
-      const assembler = new Assembler(host.ts, project, {
-        packageJson: projectInfo.packageJson,
-        projectInfo,
-        projectRoot,
-        entry,
-        assemblyName: projectInfo.name,
-        defaultStability: projectInfo.stability,
-        stripDeprecated: options.stripDeprecated ?? !!(projectInfo.packageJson as any)['cdk-build']?.stripDeprecated,
-        stripDeprecatedAllowListFile: options.stripDeprecatedAllowListFile,
-        tscRootDir,
-        tscOutDir,
-        readme: loadReadme(projectRoot),
-        compressAssembly: options.compressAssembly,
-      });
-
-      let assembled: spec.Assembly | undefined;
-      let assembleError: unknown;
-      try {
-        assembled = assembler.assemble();
-      } catch (e: any) {
-        assembleError = e;
-      }
-      // TypeScript's diagnostics come before the assembler's.
-      settleTsDiagnostics();
-
-      try {
-        if (assembled == null) {
-          throw assembleError;
-        }
-        assembly = assembled;
-        strippedClasses = assembler.strippedClasses;
-        declarationsStripping = assembler.declarationsStripping;
-        const jsiiDiagnostics = assembler.diagnostics;
-
-        // The deprecation warnings are made when the type model has no errors and no public API uses a type that
-        // --strip-deprecated removes (JSII3999: the warnings cannot be made for that type), even when a validator
-        // reports an error.
-        if (!assembler.typeModelFailed && !assembler.strippedTypeInUse && options.addDeprecationWarnings) {
-          assembly.metadata = {
-            ...assembly.metadata,
-            jsii: { ...(assembly.metadata?.jsii ?? {}), compiledWithDeprecationWarnings: true },
-          };
-          deprecationWarnings = new DeprecationWarningsInjector(host.ts, project, assembler.enumMemberDeclarations);
-          deprecationWarnings.process(assembly, projectInfo);
-        }
-        diagnostics.push(...jsiiDiagnostics);
-        logFailure('Type model', jsiiDiagnostics);
-        jsiiFailed = jsiiDiagnostics.some((d) => d.category === DiagnosticCategory.Error);
-      } catch (e: any) {
-        // Same contract as the classic compiler: a failure while assembling is
-        // reported as a JSII9997 error diagnostic rather than crashing the build.
-        diagnostics.push(
-          ...(assembled ? [] : assembler.diagnostics),
-          JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.createDetached(e),
-        );
-        // shortcut: the classic compiler emitted what the warnings had made before the failure; this emits none.
-        deprecationWarnings = undefined;
-      }
-
-      if (process.env.JSII_TS7_TIMING) {
-        LOG.info(`ts doc-cache hits (RPCs avoided): ${assembler.docCacheHits}`);
-      }
-    }
-
-    // Write the assembly with @jsii/spec's writer, so that the file is the same as the classic compiler writes,
-    // also in its compressed form. It is written after the emit, while the classic compiler wrote it first.
-    // Once `.jsii` is on disk, the build writes no more files, so a tool that waits for `.jsii` (such as the
-    // `--watch` test) also sees the emitted `.js` and `.d.ts` files.
-    // @TODO(NEXT): `.jsii` is written even when TypeScript reported errors, while the log says "Compilation errors
-    // prevented the JSII assembly from being created" (aws/jsii-compiler#2980). After 7.1's first release: also
-    // require `!tsHasErrors`.
-    // The fingerprint and the file contents take about 2s for aws-cdk-lib, and the emit does not need them. So when
-    // the background check runs, its worker makes them while this thread emits, and sends the bytes back. Without it,
-    // or when it fails, this thread makes them itself.
-    const compress = options.compressAssembly ?? false;
-    const assemblyToWrite = assembly != null && !jsiiFailed ? assembly : undefined;
-    if (assemblyToWrite != null) {
-      // `fingerprint` removes the old fingerprint from the assembly the build returns; do it before the worker copies it.
-      delete (assemblyToWrite as any).fingerprint;
-    }
-    const filesFromWorker = assemblyToWrite != null && check?.startAssemblyFiles(assemblyToWrite, compress) === true;
-    const writeAssemblyFile = () => {
-      if (assemblyToWrite == null) {
-        return;
-      }
-      const files = filesFromWorker ? check?.assemblyFiles() : undefined;
-      if (files == null) {
-        writeAssembly(projectRoot, fingerprint(assemblyToWrite), { compress });
-        return;
-      }
-      // The same files, in the same order, as `writeAssembly` writes them.
-      for (const file of files) {
-        fs.writeFileSync(path.join(projectRoot, file.name), file.data);
-      }
-    };
-
-    // Then emit the .js and .d.ts files, and add jsii's runtime type information to
-    // the .js files. Like the classic compiler, the emit runs even after jsii errors.
-    // A failed emit fails the build with a diagnostic. The assembly file stays on
-    // disk to help debugging, but the exit code reports the error.
-    let emittedFiles: string[] = [];
-    let emitDiagnostics: readonly any[] = [];
-    let emitFailed = false;
-    try {
-      if (tsHasErrors && programOptions.noEmitOnError) {
-        // With TypeScript errors and `noEmitOnError`, TypeScript writes no files, so jsii does not call the emit. After
-        // a background check, that call makes TypeScript type-check the program again in this process.
-        throw new Error('TypeScript emit was skipped');
-      }
-      ({ emittedFiles, diagnostics: emitDiagnostics } = emitProject(host.ts, project, {
-        projectRoot,
-        assembly: assembly ?? ({ version: projectInfo.version, types: {} } as unknown as spec.Assembly),
-        outDir: tscOutDir,
-        rootDir: tscRootDir,
-        deprecationWarnings,
-        strippedClasses,
-        emitResult: checkedEmit,
-        declarationsStripping,
-      }));
-    } catch (err) {
-      emitFailed = true;
-      // With TypeScript errors, `noEmitOnError` skips the emit; those errors are already reported.
-      // shortcut: any emit failure is silent then, even without `noEmitOnError`; tell them apart if one shows up.
-      if (!tsHasErrors) {
-        LOG.error(`ts backend: emit pipeline failed: ${(err as Error).stack ?? (err as Error).message}`);
-        logFailure('Compilation', undefined);
-        diagnostics.push(syntheticErrorDiagnostic(`ts backend: emit pipeline failed: ${(err as Error).message}`));
-      }
-    }
-    writeAssemblyFile();
-
-    // Like the classic compiler, report the diagnostics of the emit itself, such as TS5033 when an output file
-    // cannot be written. An error among them fails the build.
-    const emitted = emitDiagnostics.map((d) => toDiagnostic(d, readSourceFile));
-    logFailure('Compilation', emitted);
-    diagnostics.push(...emitted);
-
-    const failed = emitFailed || diagnostics.some((d) => d.category === DiagnosticCategory.Error);
-    return {
-      assembly: jsiiFailed ? undefined : assembly,
-      typeCount: failed ? 0 : Object.keys(assembly?.types ?? {}).length,
-      emittedFiles: failed ? [] : emittedFiles,
-      emitSkipped: failed,
-      diagnostics,
-      watchInputs: options.listWatchInputs ? watchInputs(project) : undefined,
-    };
-  } finally {
-    if (process.env.JSII_TS7_TIMING) {
-      const t = host.getTimingInfo?.();
-      if (t?.totals) {
-        LOG.info(
-          `ts timing: requests=${t.totals.requestCount} roundTripMs=${Math.round(t.totals.roundTripMs)} ` +
-            `serverTimeMs=${Math.round(t.totals.serverTimeMs ?? 0)} transportOverheadMs=${Math.round(
-              t.totals.transportOverheadMs ?? 0,
-            )} ` +
-            `sent=${t.totals.bytesSent} recv=${t.totals.bytesReceived}`,
-        );
-      }
-    }
-    check?.wait();
-    host.close();
+    this.tsSettled = true;
+    const checked = this.check?.wait();
+    const tsDiagnostics =
+      checked != null ? toDiagnostics(checked.diagnostics) : collectTsDiagnostics(this.project.program);
+    this.checkedEmit = checked?.emit;
+    this.logFailure('Compilation', tsDiagnostics);
+    this.tsHasErrors = tsDiagnostics.some(isError);
+    this.diagnostics.push(...tsDiagnostics);
   }
+
+  /**
+   * Run the assembler. Like jsii on TypeScript 6, a failure while assembling is reported as a JSII9997 error
+   * diagnostic rather than crashing the build. TypeScript's diagnostics are reported before the assembler's.
+   */
+  private assemble(): AssembleResult {
+    const { entry, tscRootDir, tscOutDir } = this.layout;
+    if (!this.project.program.getSourceFile(entry)) {
+      this.settleTsDiagnostics();
+      log4js.getLogger('jsii/assembler').debug('Skipping emit due to errors.');
+      this.logFailure('Type model', undefined);
+      this.diagnostics.push(missingEntryDiagnostic(entry, this.options.projectInfo, tscRootDir, tscOutDir));
+      return { jsiiFailed: true };
+    }
+
+    const assembler = this.newAssembler();
+    let assembled: spec.Assembly | undefined;
+    let assembleError: any;
+    try {
+      assembled = assembler.assemble();
+    } catch (e: any) {
+      assembleError = e;
+    }
+    this.settleTsDiagnostics();
+
+    let result: AssembleResult;
+    if (assembled != null) {
+      result = this.takeAssembly(assembler, assembled);
+    } else {
+      this.diagnostics.push(
+        ...assembler.diagnostics,
+        JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.createDetached(assembleError),
+      );
+      result = { jsiiFailed: true };
+    }
+    if (process.env.JSII_TS7_TIMING) {
+      LOG.info(`ts doc-cache hits (RPCs avoided): ${assembler.docCacheHits}`);
+    }
+    return result;
+  }
+
+  private newAssembler(): Assembler {
+    const { projectRoot, projectInfo } = this.options;
+    return new Assembler(this.host.ts, this.project, {
+      packageJson: projectInfo.packageJson,
+      projectInfo,
+      projectRoot,
+      entry: this.layout.entry,
+      assemblyName: projectInfo.name,
+      defaultStability: projectInfo.stability,
+      stripDeprecated: this.options.stripDeprecated ?? !!(projectInfo.packageJson as any)['cdk-build']?.stripDeprecated,
+      stripDeprecatedAllowListFile: this.options.stripDeprecatedAllowListFile,
+      tscRootDir: this.layout.tscRootDir,
+      tscOutDir: this.layout.tscOutDir,
+      readme: loadReadme(projectRoot),
+      compressAssembly: this.options.compressAssembly,
+    });
+  }
+
+  /**
+   * Report the assembler's diagnostics, and make the deprecation warnings. When making the warnings fails, the build
+   * reports JSII9997 instead of the assembler's diagnostics, and emits no warnings.
+   */
+  private takeAssembly(assembler: Assembler, assembly: spec.Assembly): AssembleResult {
+    const result = {
+      assembly,
+      strippedClasses: assembler.strippedClasses,
+      declarationsStripping: assembler.declarationsStripping,
+    };
+    try {
+      const jsiiDiagnostics = assembler.diagnostics;
+      const deprecationWarnings = this.makeDeprecationWarnings(assembler, assembly);
+      this.diagnostics.push(...jsiiDiagnostics);
+      this.logFailure('Type model', jsiiDiagnostics);
+      return { ...result, deprecationWarnings, jsiiFailed: jsiiDiagnostics.some(isError) };
+    } catch (e: any) {
+      this.diagnostics.push(JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.createDetached(e));
+      // shortcut: jsii on TypeScript 6 emitted the warnings made before the failure; this emits none.
+      return { ...result, jsiiFailed: true };
+    }
+  }
+
+  /**
+   * Make the deprecation warnings with `--add-deprecation-warnings`. They are made when the type model has no errors
+   * and no public API uses a type that `--strip-deprecated` removes (JSII3999: the warnings cannot be made for that
+   * type), even when a validator reports an error.
+   */
+  private makeDeprecationWarnings(
+    assembler: Assembler,
+    assembly: spec.Assembly,
+  ): DeprecationWarningsInjector | undefined {
+    if (assembler.typeModelFailed || assembler.strippedTypeInUse || !this.options.addDeprecationWarnings) {
+      return undefined;
+    }
+    assembly.metadata = {
+      ...assembly.metadata,
+      jsii: { ...(assembly.metadata?.jsii ?? {}), compiledWithDeprecationWarnings: true },
+    };
+    const deprecationWarnings = new DeprecationWarningsInjector(
+      this.host.ts,
+      this.project,
+      assembler.enumMemberDeclarations,
+    );
+    deprecationWarnings.process(assembly, this.options.projectInfo);
+    return deprecationWarnings;
+  }
+
+  /**
+   * Start making the `.jsii` file in the background check's worker, and say whether it started. The fingerprint and
+   * the file contents take about 2s for aws-cdk-lib, and the emit does not need them. So the worker makes them while
+   * this thread emits, and sends the bytes back.
+   */
+  private startAssemblyFiles(assembly: spec.Assembly | undefined): boolean {
+    if (assembly == null) {
+      return false;
+    }
+    // `fingerprint` removes the old fingerprint from the assembly the build returns; do it before the worker copies it.
+    delete (assembly as any).fingerprint;
+    return this.check?.startAssemblyFiles(assembly, this.options.compressAssembly ?? false) === true;
+  }
+
+  /**
+   * Write the `.jsii` file with @jsii/spec's writer, so that it is the same as jsii on TypeScript 6 writes, compressed
+   * or not. It is written after the emit, so a tool that waits for `.jsii`, such as the `--watch` test, also sees the
+   * emitted `.js` and `.d.ts` files. The file comes from the worker when it made it, else from this thread.
+   */
+  private writeAssemblyFile(assembly: spec.Assembly | undefined, fromWorker: boolean) {
+    if (assembly == null) {
+      return;
+    }
+    const projectRoot = this.options.projectRoot;
+    const files = fromWorker ? this.check?.assemblyFiles() : undefined;
+    if (files == null) {
+      writeAssembly(projectRoot, fingerprint(assembly), { compress: this.options.compressAssembly ?? false });
+      return;
+    }
+    // The same files, in the same order, as `writeAssembly` writes them.
+    for (const file of files) {
+      fs.writeFileSync(path.join(projectRoot, file.name), file.data);
+    }
+  }
+
+  /**
+   * Emit the .js and .d.ts files, and add jsii's runtime type information to the .js files. The emit runs even after
+   * jsii errors. A failed emit fails the build with a diagnostic, while the `.jsii` file is still written to help
+   * debugging.
+   */
+  private emit(assembled: AssembleResult): EmitProjectResult & { readonly failed: boolean } {
+    const skipped = { emittedFiles: [], diagnostics: [], failed: true };
+    // With TypeScript errors and `noEmitOnError`, TypeScript writes no files, so jsii does not call the emit. After a
+    // background check, that call makes TypeScript type-check the program again in this process.
+    if (this.tsHasErrors && this.project.program.getCompilerOptions().noEmitOnError) {
+      return skipped;
+    }
+    try {
+      const result = emitProject(this.host.ts, this.project, {
+        projectRoot: this.options.projectRoot,
+        assembly:
+          assembled.assembly ?? ({ version: this.options.projectInfo.version, types: {} } as unknown as spec.Assembly),
+        outDir: this.layout.tscOutDir,
+        rootDir: this.layout.tscRootDir,
+        deprecationWarnings: assembled.deprecationWarnings,
+        strippedClasses: assembled.strippedClasses,
+        emitResult: this.checkedEmit,
+        declarationsStripping: assembled.declarationsStripping,
+      });
+      return { ...result, failed: false };
+    } catch (err) {
+      // With TypeScript errors, those errors already explain the failure.
+      // shortcut: any emit failure is silent then, even without `noEmitOnError`; tell them apart if one shows up.
+      if (!this.tsHasErrors) {
+        LOG.error(`ts backend: emit pipeline failed: ${(err as Error).stack ?? (err as Error).message}`);
+        this.logFailure('Compilation', undefined);
+        this.diagnostics.push(syntheticErrorDiagnostic(`ts backend: emit pipeline failed: ${(err as Error).message}`));
+      }
+      return skipped;
+    }
+  }
+}
+
+function isError(diagnostic: Diagnostic): boolean {
+  return diagnostic.category === DiagnosticCategory.Error;
 }
 
 /** The text of a file a diagnostic points into, if it can be read. */
