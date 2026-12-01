@@ -354,17 +354,15 @@ describe('jsii compile', () => {
   describe('--verbose', () => {
     // Diagnostics are shown by their category: warnings by default, suggestions (such as the missing description)
     // only when the output is at its most verbose.
-    // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3002
-    // Showing a suggestion makes the compiler crash.
-    // @TODO(ts7): main crashes here (https://github.com/aws/jsii-compiler/issues/3002); the TypeScript 7 compiler prints the suggestion
-    test.skip('shows suggestions only at the highest levels of verbosity, where they make the CLI crash', async () => {
+    test('shows suggestions only at the highest levels of verbosity', async () => {
       const quiet = await runCli(project({}, { description: undefined }));
       const verbose = await runCli(project({}, { description: undefined }), '-vvv');
 
       expect(quiet.exitCode).toBeUndefined();
       expect(quiet.stdout).not.toContain('JSII0001');
-      expect(verbose.exitCode).toBe(1);
-      expect(verbose.stderr).toContain('Debug Failure. Should never get an Info diagnostic on the command line.');
+      expect(verbose.exitCode).toBeUndefined();
+      expect(verbose.stdout).toContain('JSII0001');
+      expect(verbose.stderr).not.toContain('Debug Failure');
     });
 
     test('shows messages (such as the use of unsupported syntax) from the second level of verbosity', async () => {
@@ -635,9 +633,7 @@ describe('current behavior that is reported as an issue', () => {
   });
 
   // https://github.com/aws/jsii-compiler/issues/2982
-  // @TODO(ts7): the TypeScript 7 compiler reports the tsconfig parse error (TS18003) that main drops, by design
-  // (https://github.com/aws/jsii-compiler/issues/2982, https://github.com/aws/jsii-compiler/pull/3116)
-  test.skip('errors from parsing the tsconfig are dropped, and the entry point is reported as missing', async () => {
+  test('reports the TS18003 error of a tsconfig that matches no input files', async () => {
     const { include, exclude, ...config } = userTsconfig({ outDir: 'lib', rootDir: 'lib' });
     const dir = project(
       { 'tsconfig.json': JSON.stringify(config), 'lib/index.ts': 'export class Klass {}', 'index.ts': null },
@@ -647,8 +643,9 @@ describe('current behavior that is reported as an issue', () => {
     const result = await run(dir, '--tsconfig', 'tsconfig.json');
 
     expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('TS18003');
+    expect(result.stdout).toContain('No inputs were found');
     expect(result.stdout).toContain('JSII0004: Could not find "main" file');
-    expect(result.stdout).not.toContain('TS18003');
   });
 
   describe('tsconfig validation with "paths"', () => {
