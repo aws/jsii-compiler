@@ -1,4 +1,5 @@
 import { sourceToAssemblyHelper } from '../lib';
+import { compileJsiiForDiagnostics } from './compiler-helpers';
 
 test('export { Foo } from "./foo"', () => {
   const assembly = sourceToAssemblyHelper({
@@ -63,5 +64,14 @@ describe('a type exported with "export { X }", without an export modifier', () =
   test('is still left out when it is exported only under another name', () => {
     // "export { X as Z }" names the type after its declaration, see https://github.com/aws/jsii-compiler/issues/3033
     expect(sourceToAssemblyHelper('class X {} export { X as Z };').types ?? {}).toEqual({});
+  });
+
+  test('does not make a static method of a class merged with a namespace a declaration of its own', () => {
+    const source = [
+      'export class P { public static m(): boolean { return false; } private constructor() {} }',
+      'export namespace P { export interface S { readonly f: number } }',
+    ].join('\n');
+
+    expect(compileJsiiForDiagnostics(source).map((d) => d.jsiiCode)).not.toContain(9998);
   });
 });

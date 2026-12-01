@@ -36,6 +36,10 @@ const sortJson = require('sort-json');
 
 const LOG = log4js.getLogger('jsii/assembler');
 
+/** Symbols that can be exported as jsii types (or contain them). */
+const EXPORTABLE_TYPE_FLAGS =
+  ts.SymbolFlags.Class | ts.SymbolFlags.Interface | ts.SymbolFlags.Enum | ts.SymbolFlags.Module;
+
 /**
  * The JSII Assembler consumes a ``ts.Program`` instance and emits a JSII assembly.
  */
@@ -1624,7 +1628,8 @@ export class Assembler implements Emitter {
       for (const exported of this._typeChecker.getExportsOfModule(moduleSymbol)) {
         const target =
           (exported.flags & ts.SymbolFlags.Alias) !== 0 ? this._typeChecker.getAliasedSymbol(exported) : exported;
-        if (exported.name === target.name) {
+        // Only types: a class merged with a namespace also lists its static members here.
+        if (exported.name === target.name && (target.flags & EXPORTABLE_TYPE_FLAGS) !== 0) {
           this._exportedUnderOwnName.add(target);
         }
         if (result.has(target)) {
