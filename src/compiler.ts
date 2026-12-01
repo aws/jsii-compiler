@@ -21,16 +21,6 @@ const LOG = log4js.getLogger('jsii/compiler');
 export const DIAGNOSTICS = 'diagnostics';
 export const JSII_DIAGNOSTICS_CODE = 9999;
 
-/**
- * `tsconfig` parse errors that mean the configuration matched no input files:
- * TS18002 is "The 'files' list in config file is empty", and TS18003 is
- * "No inputs were found in config file". jsii reports these, because it
- * otherwise cannot tell that the entry point was excluded by the
- * configuration, and reports "Could not find main file" (JSII0004) instead
- * (https://github.com/aws/jsii-compiler/issues/2982).
- */
-const NO_INPUT_ERROR_CODES = new Set([18002, 18003]);
-
 export interface CompilerOptions {
   /** The information about the project to be built */
   projectInfo: ProjectInfo;
@@ -79,8 +69,6 @@ export class Compiler implements Emitter {
   private rootFiles: string[] = [];
   /** Diagnostics about the TypeScript configuration, reported with those of every build. */
   private readonly configDiagnostics: ts.Diagnostic[] = [];
-  /** Errors from parsing the user's tsconfig, passed to TypeScript for every build. */
-  private configFileParsingDiagnostics: ts.Diagnostic[] = [];
   private readonly configPath: string;
   private readonly projectRoot: string;
 
@@ -279,7 +267,6 @@ export class Compiler implements Emitter {
     const prog = ts.createIncrementalProgram({
       rootNames: this.rootFiles.concat(_pathOfLibraries(tsconf.compilerOptions, this.compilerHost)),
       options,
-      configFileParsingDiagnostics: this.configFileParsingDiagnostics,
       // Make the references absolute for the compiler
       projectReferences: tsconf.references?.map((ref) => ({
         path: path.resolve(path.dirname(this.configPath), ref.path),
@@ -434,12 +421,6 @@ export class Compiler implements Emitter {
     }
     // the tsconfig parser adds this in, but it is not an expected compilerOption
     delete extended.options.configFilePath;
-
-    // Report the "no inputs" errors found by TypeScript, so a configuration
-    // that excludes every source file fails with TypeScript's error instead of
-    // "Could not find main file" (https://github.com/aws/jsii-compiler/issues/2982).
-    // Other parse errors are intentionally ignored, as they were before.
-    this.configFileParsingDiagnostics = extended.errors.filter((d) => NO_INPUT_ERROR_CODES.has(d.code));
 
     return {
       compilerOptions: extended.options,
