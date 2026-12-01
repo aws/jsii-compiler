@@ -379,7 +379,7 @@ function closeUnterminatedLinksFromParts(comment: string, parts: readonly ts.JSD
     }
 
     const link = normalizeInlineLink(`${source.slice(0, lineBreak).trim()}}`);
-        // The carried text can itself hold a `{@link}` that TypeScript read as
+// The carried text can itself hold a `{@link}` that TypeScript read as
     // this link's label (#3282). Close any such link on its own line, or it
     // stays open and swallows the text that follows it.
     const carried = source
