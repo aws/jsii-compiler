@@ -197,6 +197,32 @@ function compareMembers(l: any, r: any): number {
   return key(l).localeCompare(key(r));
 }
 
+/** The state of one walk over the members of a type, shared by the steps of `_visitMembers`. */
+interface MemberWalk {
+  readonly sym: any;
+  readonly decl: any;
+  readonly jsiiType: any;
+  readonly isInterface: boolean;
+  /** The symbol ids of the erased bases whose members are listed on the type. */
+  readonly erasedBaseSymIds: Set<unknown>;
+  /** The symbol id of the type whose constructor's parameter properties are listed. */
+  readonly effectiveCtorOwnerId: unknown;
+  readonly traceOrderOf: (memberDecl: any) => number;
+  readonly props: any[];
+  readonly methods: any[];
+  /**
+   * Whether `--strip-deprecated` removed a property or a method. The type then keeps an empty list of that kind, as
+   * with jsii on TypeScript 6.
+   */
+  strippedProps: boolean;
+  strippedMethods: boolean;
+}
+
+/** The symbol of a type. */
+function typeSymbol(type: any): any {
+  return type?.getSymbol?.() ?? type?.symbol;
+}
+
 /** Member trace lines of the constructor (parameters, then parameter properties) come after those of the other members. */
 const CONSTRUCTOR_TRACE_ORDER = 1e15;
 const PARAMETER_PROPERTY_TRACE_ORDER = 2e15;
@@ -646,7 +672,11 @@ export class Assembler {
     if (sym.name.startsWith('#')) {
       return true;
     }
-    const decl = sym.declarations?.[0]?.resolve(this.project);
+    return this._hasPrivateModifier(sym.declarations?.[0]?.resolve(this.project));
+  }
+
+  /** Whether a declaration has the `private` modifier. */
+  private _hasPrivateModifier(decl: any): boolean {
     return (decl?.modifiers ?? []).some((m: any) => m.kind === this.ts.SyntaxKind.PrivateKeyword);
   }
 
@@ -3169,243 +3199,274 @@ export class Assembler {
   }
 
   // -------------------------------------------------------------------------
-  // members (strada: _visitProperty / _visitMethod live under this)
+  // members
   // -------------------------------------------------------------------------
 
+  /**
+   * List the properties and methods of a class or interface on its jsii type. The members of its erased bases (private,
+   * internal or unexported base types) are listed too, because jsii folds those bases into the type.
+   */
   private _visitMembers(sym: any, decl: any, jsiiType: any, isInterface: boolean, erasedBases: any[] = []): void {
-    const { SyntaxKind, SymbolFlags } = this.ts;
     const type = this.checker.getTypeAtLocation(decl);
-    const props: any[] = [];
-    const methods: any[] = [];
-    // The classic deprecated-remover left an empty list behind when it stripped
-    // every member of a kind (`typeInfo.properties ? properties : undefined`).
-    let strippedProps = false;
-    let strippedMethods = false;
-
-    // Symbol ids of the erased (private/internal/unexported) bases whose members
-    // jsii folds into this type: members from those bases must be re-listed here.
-    const erasedBaseSymIds = new Set<unknown>();
-    for (const eb of erasedBases) {
-      const s = eb.getSymbol?.() ?? eb.symbol;
-      if (s?.id != null && !this.strippedTypeSymIds.has(s.id)) {
-        erasedBaseSymIds.add(s.id);
-      }
-    }
-
+    const erasedBaseSymIds = this._erasedBaseSymbolIds(erasedBases);
     const instanceProps = this.checker.getPropertiesOfType(type);
-    const staticTypeForPrefetch = !isInterface ? this.checker.getTypeOfSymbol(sym) : undefined;
-    const staticPropsForPrefetch = staticTypeForPrefetch ? this.checker.getPropertiesOfType(staticTypeForPrefetch) : [];
+    const staticType = !isInterface ? this.checker.getTypeOfSymbol(sym) : undefined;
+    const staticProps = staticType ? this.checker.getPropertiesOfType(staticType) : [];
 
-    // One RPC for all member docs of this type (instance + static).
-    this._prefetchDocs([...instanceProps, ...staticPropsForPrefetch]);
-    this._prefetchPropertyTypes([...instanceProps, ...staticPropsForPrefetch], decl);
-    this._prefetchMethods([...instanceProps, ...staticPropsForPrefetch], decl);
-    this._validateInternalMembers(sym, decl, erasedBases, isInterface, instanceProps, staticPropsForPrefetch);
+    // Read the docs, types and signatures of all members in a few requests, before they are visited one by one.
+    const allProps = [...instanceProps, ...staticProps];
+    this._prefetchDocs(allProps);
+    this._prefetchPropertyTypes(allProps, decl);
+    this._prefetchMethods(allProps, decl);
+    this._validateInternalMembers(sym, decl, erasedBases, isInterface, instanceProps, staticProps);
 
-    // Constructor parameter properties are only listed for the EFFECTIVE
-    // constructor — the first constructor found on the type itself or along its
-    // erased-base chain (strada visits param-props exclusively from that
-    // signature). Param-props of a non-effective erased-base constructor (e.g.
-    // when the subclass declares its own constructor) are NOT re-listed.
-    let effectiveCtorOwnerId: unknown;
-    if (!isInterface) {
-      if ((decl.members ?? []).some((m: any) => m.kind === SyntaxKind.Constructor)) {
-        effectiveCtorOwnerId = sym?.id;
-      } else {
-        for (const eb of erasedBases) {
-          const s = eb.getSymbol?.() ?? eb.symbol;
-          const ebDecl = s?.declarations?.[0]?.resolve(this.project);
-          if (ebDecl && (ebDecl.members ?? []).some((m: any) => m.kind === SyntaxKind.Constructor)) {
-            effectiveCtorOwnerId = s.id;
-            break;
-          }
-        }
-      }
-    }
-
-    // The classic order of the member trace lines: the declarations of the type, then of its erased bases.
-    const ownerIds = LOG.isTraceEnabled()
-      ? [sym, ...erasedBases.map((b) => b.getSymbol?.() ?? b.symbol)].flatMap((s) =>
-          (s?.declarations ?? []).map((h: any) => h.resolve(this.project)?.id),
-        )
-      : [];
-    const traceOrderOf = (memberDecl: any): number =>
-      memberDecl.kind === SyntaxKind.Parameter
-        ? PARAMETER_PROPERTY_TRACE_ORDER + memberDecl.pos
-        : ownerIds.indexOf(memberDecl.parent?.id) * 1e12 + memberDecl.pos;
-
-    // The classic check for private members comes before the one for internal members.
-    const traceSkipped = (member: any): void => {
-      const memberDecl = this.memberTrace != null ? member.declarations?.[0]?.resolve(this.project) : undefined;
-      if (memberDecl != null) {
-        this.memberTraceOrder = traceOrderOf(memberDecl);
-        this._traceIfPrivate(member);
-      }
+    const walk: MemberWalk = {
+      sym,
+      decl,
+      jsiiType,
+      isInterface,
+      erasedBaseSymIds,
+      effectiveCtorOwnerId: isInterface ? undefined : this._effectiveConstructorOwnerId(sym, decl, erasedBases),
+      traceOrderOf: this._memberTraceOrder(sym, erasedBases),
+      props: [],
+      methods: [],
+      strippedProps: false,
+      strippedMethods: false,
     };
     if (this.memberTrace != null && !isInterface) {
-      for (const owner of [sym, ...erasedBases.map((b) => b.getSymbol?.() ?? b.symbol)]) {
-        for (const handle of owner?.declarations ?? []) {
-          for (const member of handle.kind === SyntaxKind.InterfaceDeclaration
-            ? []
-            : handle.resolve(this.project)?.members ?? []) {
-            // Members the type checker does not list: private constructors and `#private` members.
-            const privateName =
-              member.kind === SyntaxKind.Constructor &&
-              (member.modifiers ?? []).some((x: any) => x.kind === SyntaxKind.PrivateKeyword)
-                ? '__constructor'
-                : member.name?.kind === SyntaxKind.PrivateIdentifier
-                ? member.name.text
-                : undefined;
-            if (privateName != null) {
-              this.memberTraceOrder = traceOrderOf(member);
-              this._traceMember(`${chalk.cyan(privateName)} is marked "private", or is an unexported type declaration`);
-            }
-          }
-        }
-      }
+      this._traceUnlistedPrivateMembers(sym, erasedBases, walk.traceOrderOf);
     }
-
     for (const p of instanceProps) {
-      if (this._isInternal(p)) {
-        traceSkipped(p);
-        continue;
-      }
-      const pDecl = p.declarations?.[0]?.resolve(this.project);
-      if (!pDecl) {
-        continue;
-      }
-      if (this.memberTrace != null) {
-        this.memberTraceOrder = traceOrderOf(pDecl);
-      }
-      if ((pDecl.modifiers ?? []).some((x: any) => x.kind === SyntaxKind.PrivateKeyword)) {
-        this._traceIfPrivate(p);
-        continue;
-      }
-      const isParamProp = pDecl.kind === SyntaxKind.Parameter;
-      const owner = isParamProp ? pDecl.parent?.parent : pDecl.parent;
-      if (isParamProp) {
-        const ownerId = owner === decl ? sym?.id : this.checker.getTypeAtLocation(owner)?.getSymbol?.()?.id;
-        if (ownerId == null || ownerId !== effectiveCtorOwnerId) {
-          continue;
-        }
-      } else if (owner !== decl) {
-        // Resolve the *declaring* type of this member via the owner declaration
-        // node's type symbol. NOTE: do NOT use `p.getParent()` here — for a member
-        // obtained from getPropertiesOfType(type) that returns the *queried* type
-        // (membership), not the declaring type, which mis-classifies inherited
-        // members as own. getTypeAtLocation(owner) gives the declaring type.
-        const ownerTypeSym = owner ? this.checker.getTypeAtLocation(owner)?.getSymbol?.() : undefined;
-        const ownerId = ownerTypeSym?.id;
-        const isOwn = ownerId != null && ownerId === sym?.id;
-        const isErasedBase = ownerId != null && erasedBaseSymIds.has(ownerId);
-        if (!isOwn && !isErasedBase) {
-          // strada re-lists a member only when its declaring declaration belongs
-          // to this type or one of its *erased* bases. A member declared on an
-          // unexported ancestor reachable only through a NAMED base (e.g.
-          // FileOptions behind FingerprintOptions) is NOT re-listed — the named
-          // base already re-lists it.
-          continue;
-        }
-      }
-      // Stripping applies to the members the classic assembler listed on this type
-      // (own and erased-base members), hence after the ownership check above.
-      if (this._shouldStrip(p, `${jsiiType.fqn}#${p.name}`, jsiiType.docs?.stability)) {
-        this.strippedDeclarations.push(p.declarations?.[0]);
-        if ((p.flags & SymbolFlags.Method) !== 0) {
-          strippedMethods = true;
-        } else {
-          strippedProps = true;
-        }
-        continue;
-      }
-      // Classic: the declaring type of a class member is the declaration holding it
-      // (the class owning the constructor for a parameter property); for an interface, the interface.
-      const declaringTypeDecl = isInterface ? decl : owner;
-      if ((p.flags & SymbolFlags.Method) !== 0) {
-        const m = this._visitMethod(p, pDecl, false, jsiiType, declaringTypeDecl);
-        if (m == null) {
-          continue;
-        }
-        if (isInterface) {
-          m.abstract = true;
-        }
-        methods.push(m);
-      } else {
-        const pr = this._visitProperty(p, pDecl, false, jsiiType, declaringTypeDecl);
-        if (pr == null) {
-          continue;
-        }
-        if (isInterface) {
-          pr.abstract = true;
-        }
-        props.push(pr);
-      }
+      this._visitInstanceMember(walk, p);
     }
-
     if (!isInterface) {
-      for (const sp of staticPropsForPrefetch) {
-        if (sp.name === 'prototype') {
-          continue;
-        }
-        if (this._isInternal(sp)) {
-          traceSkipped(sp);
-          continue;
-        }
-        if (this._shouldStrip(sp, `${jsiiType.fqn}#${sp.name}`, jsiiType.docs?.stability)) {
-          this.strippedDeclarations.push(sp.declarations?.[0]);
-          if ((sp.flags & SymbolFlags.Method) !== 0) {
-            strippedMethods = true;
-          } else {
-            strippedProps = true;
-          }
-          continue;
-        }
-        const spDecl = sp.declarations?.[0]?.resolve(this.project);
-        if (!spDecl) {
-          continue;
-        }
-        if (spDecl.parent !== decl) {
-          // Same declaring-type logic as the instance loop: statics declared on
-          // an *erased* (private/internal/unexported) base are re-listed on this
-          // type (strada blends erased-base declarations into the member walk);
-          // statics declared on an exported/foreign named base are not.
-          const ownerTypeSym = spDecl.parent ? this.checker.getTypeAtLocation(spDecl.parent)?.getSymbol?.() : undefined;
-          const ownerId = ownerTypeSym?.id;
-          const isOwn = ownerId != null && ownerId === sym?.id;
-          if (!isOwn && !(ownerId != null && erasedBaseSymIds.has(ownerId))) {
-            continue;
-          }
-        }
-        if (this.memberTrace != null) {
-          this.memberTraceOrder = traceOrderOf(spDecl);
-        }
-        if ((spDecl.modifiers ?? []).some((x: any) => x.kind === SyntaxKind.PrivateKeyword)) {
-          this._traceIfPrivate(sp);
-          continue;
-        }
-        const member =
-          (sp.flags & SymbolFlags.Method) !== 0
-            ? this._visitMethod(sp, spDecl, true, jsiiType, spDecl.parent)
-            : this._visitProperty(sp, spDecl, true, jsiiType, spDecl.parent);
-        if (member == null) {
-          continue;
-        }
-        ((sp.flags & SymbolFlags.Method) !== 0 ? methods : props).push(member);
+      for (const sp of staticProps) {
+        this._visitStaticMember(walk, sp);
       }
     }
-
     if (this.memberTrace != null) {
-      this._traceDroppedRedeclarations(erasedBases, jsiiType, props, methods, traceOrderOf);
+      this._traceDroppedRedeclarations(erasedBases, jsiiType, walk.props, walk.methods, walk.traceOrderOf);
     }
 
-    if (props.length || strippedProps) {
-      jsiiType.properties = props.sort(compareMembers);
+    if (walk.props.length || walk.strippedProps) {
+      jsiiType.properties = walk.props.sort(compareMembers);
     }
-    if (methods.length || strippedMethods) {
-      jsiiType.methods = methods.sort(compareMembers);
+    if (walk.methods.length || walk.strippedMethods) {
+      jsiiType.methods = walk.methods.sort(compareMembers);
     }
   }
 
+  /** The symbol ids of the erased bases whose members are listed on the type. Stripped bases are left out. */
+  private _erasedBaseSymbolIds(erasedBases: readonly any[]): Set<unknown> {
+    const ids = new Set<unknown>();
+    for (const base of erasedBases) {
+      const s = typeSymbol(base);
+      if (s?.id != null && !this.strippedTypeSymIds.has(s.id)) {
+        ids.add(s.id);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * The symbol id of the type whose constructor's parameter properties are listed: the first type with a constructor,
+   * looking at the class itself and then along its erased bases. The parameter properties of the other constructors
+   * are not listed, for example those of an erased base when the class declares its own constructor.
+   */
+  private _effectiveConstructorOwnerId(sym: any, decl: any, erasedBases: readonly any[]): unknown {
+    const { SyntaxKind } = this.ts;
+    const hasConstructor = (d: any) => (d.members ?? []).some((m: any) => m.kind === SyntaxKind.Constructor);
+    if (hasConstructor(decl)) {
+      return sym?.id;
+    }
+    for (const base of erasedBases) {
+      const s = typeSymbol(base);
+      const baseDecl = s?.declarations?.[0]?.resolve(this.project);
+      if (baseDecl && hasConstructor(baseDecl)) {
+        return s.id;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The order of a member's trace lines, as jsii on TypeScript 6 logs them: the members of the type's declarations,
+   * then those of its erased bases, each in source order. The lines of parameter properties come last.
+   */
+  private _memberTraceOrder(sym: any, erasedBases: readonly any[]): (memberDecl: any) => number {
+    const { SyntaxKind } = this.ts;
+    const ownerIds = LOG.isTraceEnabled()
+      ? [sym, ...erasedBases.map(typeSymbol)].flatMap((s) =>
+          (s?.declarations ?? []).map((h: any) => h.resolve(this.project)?.id),
+        )
+      : [];
+    return (memberDecl: any): number =>
+      memberDecl.kind === SyntaxKind.Parameter
+        ? PARAMETER_PROPERTY_TRACE_ORDER + memberDecl.pos
+        : ownerIds.indexOf(memberDecl.parent?.id) * 1e12 + memberDecl.pos;
+  }
+
+  /**
+   * Trace the private members of a class and of its erased bases that the type checker does not list: private
+   * constructors and `#private` members.
+   */
+  private _traceUnlistedPrivateMembers(
+    sym: any,
+    erasedBases: readonly any[],
+    traceOrderOf: (memberDecl: any) => number,
+  ): void {
+    const { SyntaxKind } = this.ts;
+    for (const owner of [sym, ...erasedBases.map(typeSymbol)]) {
+      for (const handle of owner?.declarations ?? []) {
+        if (handle.kind === SyntaxKind.InterfaceDeclaration) {
+          continue;
+        }
+        for (const member of handle.resolve(this.project)?.members ?? []) {
+          const privateName =
+            member.kind === SyntaxKind.Constructor && this._hasPrivateModifier(member)
+              ? '__constructor'
+              : member.name?.kind === SyntaxKind.PrivateIdentifier
+              ? member.name.text
+              : undefined;
+          if (privateName != null) {
+            this.memberTraceOrder = traceOrderOf(member);
+            this._traceMember(`${chalk.cyan(privateName)} is marked "private", or is an unexported type declaration`);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Trace an internal member that is not listed. jsii on TypeScript 6 checks whether a member is private before it
+   * checks whether it is internal, so a private member gets the "private" line.
+   */
+  private _traceSkippedMember(member: any, traceOrderOf: (memberDecl: any) => number): void {
+    const memberDecl = this.memberTrace != null ? member.declarations?.[0]?.resolve(this.project) : undefined;
+    if (memberDecl != null) {
+      this.memberTraceOrder = traceOrderOf(memberDecl);
+      this._traceIfPrivate(member);
+    }
+  }
+
+  /**
+   * List an instance member on the type. It is left out when it is internal, private or stripped, when it is a
+   * parameter property of a constructor other than the effective one, or when it is declared on a type that is not
+   * folded into this one.
+   */
+  private _visitInstanceMember(walk: MemberWalk, p: any): void {
+    const { SyntaxKind } = this.ts;
+    if (this._isInternal(p)) {
+      this._traceSkippedMember(p, walk.traceOrderOf);
+      return;
+    }
+    const pDecl = p.declarations?.[0]?.resolve(this.project);
+    if (!pDecl) {
+      return;
+    }
+    if (this.memberTrace != null) {
+      this.memberTraceOrder = walk.traceOrderOf(pDecl);
+    }
+    if (this._hasPrivateModifier(pDecl)) {
+      this._traceIfPrivate(p);
+      return;
+    }
+    const isParamProp = pDecl.kind === SyntaxKind.Parameter;
+    const owner = isParamProp ? pDecl.parent?.parent : pDecl.parent;
+    const listed = isParamProp
+      ? this._isEffectiveConstructor(walk, owner)
+      : owner === walk.decl || this._isDeclaredOnTypeOrErasedBase(walk, owner);
+    // Only a member listed on this type is stripped.
+    if (!listed || this._stripMember(walk, p)) {
+      return;
+    }
+    // The declaring type of a class member is the declaration that holds it. For a parameter property, that is the
+    // class with the constructor. The declaring type of an interface member is the interface.
+    const declaringTypeDecl = walk.isInterface ? walk.decl : owner;
+    const member = this._isMethod(p)
+      ? this._visitMethod(p, pDecl, false, walk.jsiiType, declaringTypeDecl)
+      : this._visitProperty(p, pDecl, false, walk.jsiiType, declaringTypeDecl);
+    if (member == null) {
+      return;
+    }
+    if (walk.isInterface) {
+      member.abstract = true;
+    }
+    (this._isMethod(p) ? walk.methods : walk.props).push(member);
+  }
+
+  /** List a static member on the class. It is left out on the same terms as an instance member. */
+  private _visitStaticMember(walk: MemberWalk, sp: any): void {
+    if (sp.name === 'prototype') {
+      return;
+    }
+    if (this._isInternal(sp)) {
+      this._traceSkippedMember(sp, walk.traceOrderOf);
+      return;
+    }
+    if (this._stripMember(walk, sp)) {
+      return;
+    }
+    const spDecl = sp.declarations?.[0]?.resolve(this.project);
+    if (!spDecl) {
+      return;
+    }
+    if (spDecl.parent !== walk.decl && !this._isDeclaredOnTypeOrErasedBase(walk, spDecl.parent)) {
+      return;
+    }
+    if (this.memberTrace != null) {
+      this.memberTraceOrder = walk.traceOrderOf(spDecl);
+    }
+    if (this._hasPrivateModifier(spDecl)) {
+      this._traceIfPrivate(sp);
+      return;
+    }
+    const member = this._isMethod(sp)
+      ? this._visitMethod(sp, spDecl, true, walk.jsiiType, spDecl.parent)
+      : this._visitProperty(sp, spDecl, true, walk.jsiiType, spDecl.parent);
+    if (member == null) {
+      return;
+    }
+    (this._isMethod(sp) ? walk.methods : walk.props).push(member);
+  }
+
+  /** Whether a parameter property of the constructor in `classDecl` is listed: only those of the effective one are. */
+  private _isEffectiveConstructor(walk: MemberWalk, classDecl: any): boolean {
+    const ownerId =
+      classDecl === walk.decl ? walk.sym?.id : this.checker.getTypeAtLocation(classDecl)?.getSymbol?.()?.id;
+    return ownerId != null && ownerId === walk.effectiveCtorOwnerId;
+  }
+
+  /**
+   * Whether a member declared in `ownerDecl` is listed on the type: when `ownerDecl` is the type itself or one of its
+   * erased bases. A member declared on an unexported type that is only reached through an exported base is not
+   * listed, because that base lists it (for example `FileOptions` behind `FingerprintOptions`).
+   *
+   * The declaring type comes from the type of `ownerDecl`. `getParent()` cannot be used: for a member from
+   * `getPropertiesOfType`, it returns the type that was asked for, so inherited members look like own members.
+   */
+  private _isDeclaredOnTypeOrErasedBase(walk: MemberWalk, ownerDecl: any): boolean {
+    const ownerId = ownerDecl ? this.checker.getTypeAtLocation(ownerDecl)?.getSymbol?.()?.id : undefined;
+    return ownerId != null && (ownerId === walk.sym?.id || walk.erasedBaseSymIds.has(ownerId));
+  }
+
+  /** With `--strip-deprecated`, strip a deprecated member, and record that the type had a member of its kind. */
+  private _stripMember(walk: MemberWalk, member: any): boolean {
+    if (!this._shouldStrip(member, `${walk.jsiiType.fqn}#${member.name}`, walk.jsiiType.docs?.stability)) {
+      return false;
+    }
+    this.strippedDeclarations.push(member.declarations?.[0]);
+    if (this._isMethod(member)) {
+      walk.strippedMethods = true;
+    } else {
+      walk.strippedProps = true;
+    }
+    return true;
+  }
+
+  private _isMethod(sym: any): boolean {
+    return (sym.flags & this.ts.SymbolFlags.Method) !== 0;
+  }
   /**
    * The classic assembler visited the members of the erased bases too, and dropped those a closer type declared
    * under the same name (an override): only the log lines are made here, the members themselves are not visited.
