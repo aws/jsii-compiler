@@ -117,6 +117,31 @@ describe('jsii compile', () => {
       expect(result.stdout).toContain('There is no "README.md" file');
     });
 
+    // https://github.com/aws/jsii-compiler/issues/2981
+    test('says that warnings, not errors, failed the build', async () => {
+      const result = await runCli(project({ 'README.md': null }), '--fail-on-warnings');
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        'Type model warnings failed the build (--fail-on-warnings treats them as errors)',
+      );
+      expect(result.stderr).not.toContain('Type model errors');
+      expect(result.stderr).not.toContain('prevented the JSII assembly from being created');
+      expect(result.stdout).toContain('❌ Failed with warnings treated as errors');
+      expect(result.stdout).toContain('Errors: 0 | Warnings: 1');
+    });
+
+    test('still reports errors as errors', async () => {
+      const result = await runCli(
+        project({ 'README.md': null, 'index.ts': 'export class Klass extends Missing {}' }),
+        '--fail-on-warnings',
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('Compilation errors prevented the JSII assembly from being created');
+      expect(result.stdout).toContain('❌ Failed with errors');
+    });
+
     test('is not enabled by default', async () => {
       const dir = project({ 'README.md': null });
 
@@ -609,16 +634,6 @@ describe('jsii --version', () => {
 // These tests document current behavior that looks wrong. Each one references the issue that describes it.
 describe('current behavior that is reported as an issue', () => {
   const run = (dir: string, ...args: string[]) => runCli(dir, ...args);
-
-  // https://github.com/aws/jsii-compiler/issues/2981
-  test('--fail-on-warnings with only warnings reports errors', async () => {
-    const result = await run(project({ 'README.md': null }), '--fail-on-warnings');
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain('Type model errors prevented the JSII assembly from being created');
-    expect(result.stdout).toContain('❌ Failed with errors');
-    expect(result.stdout).toContain('Errors: 0 | Warnings: 1');
-  });
 
   // https://github.com/aws/jsii-compiler/issues/2982
   test('reports the TS18003 error of a tsconfig that matches no input files', async () => {

@@ -296,7 +296,7 @@ export class Compiler implements Emitter {
 
     if (!hasErrors && this.diagsHaveAbortableErrors(diagnostics)) {
       hasErrors = true;
-      LOG.error('Compilation errors prevented the JSII assembly from being created');
+      LOG.error(this.assemblyPreventedMessage('Compilation', diagnostics));
     }
 
     // Do the "Assembler" part first because we need some of the analysis done in there
@@ -313,7 +313,7 @@ export class Compiler implements Emitter {
       const assmEmit = assembler.emit({ writeAssembly: !hasErrors });
       if (!hasErrors && (assmEmit.emitSkipped || this.diagsHaveAbortableErrors(assmEmit.diagnostics))) {
         hasErrors = true;
-        LOG.error('Type model errors prevented the JSII assembly from being created');
+        LOG.error(this.assemblyPreventedMessage('Type model', assmEmit.diagnostics));
       }
 
       diagnostics.push(...assmEmit.diagnostics);
@@ -335,7 +335,7 @@ export class Compiler implements Emitter {
 
     if (!hasErrors && (emit.emitSkipped || this.diagsHaveAbortableErrors(emit.diagnostics))) {
       hasErrors = true;
-      LOG.error('Compilation errors prevented the JSII assembly from being created');
+      LOG.error(this.assemblyPreventedMessage('Compilation', emit.diagnostics));
     }
 
     // Some extra validation on the config.
@@ -594,6 +594,21 @@ export class Compiler implements Emitter {
       }
       throw e;
     }
+  }
+
+  /**
+   * The message logged when the diagnostics of a stage fail the build. When there is no error, the build fails because
+   * --fail-on-warnings treats the warnings as errors, and the message says so. It does not say that the assembly was
+   * not created: the assembler writes `.jsii` before its own warnings fail the build.
+   */
+  private assemblyPreventedMessage(stage: string, diags: readonly ts.Diagnostic[]): string {
+    const onlyWarnings =
+      this.options.failOnWarnings &&
+      !diags.some((d) => d.category === ts.DiagnosticCategory.Error) &&
+      diags.some((d) => d.category === ts.DiagnosticCategory.Warning && !isSilenced(d));
+    return onlyWarnings
+      ? `${stage} warnings failed the build (--fail-on-warnings treats them as errors)`
+      : `${stage} errors prevented the JSII assembly from being created`;
   }
 
   private diagsHaveAbortableErrors(diags: readonly ts.Diagnostic[]) {
