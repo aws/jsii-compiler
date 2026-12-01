@@ -226,6 +226,8 @@ export class Assembler {
    * classic assembler stopped there, and made the deprecation warnings after that point).
    */
   public typeModelFailed = false;
+  /** Whether a public API still uses a type --strip-deprecated removes (JSII3999). */
+  public strippedTypeInUse = false;
   private readonly submodules: Record<string, spec.Submodule> = {};
   private readonly typeFqnBySymbolId = new Map<unknown, string>();
   /** What `_prefetchWalk` read ahead: the symbol an alias stands for, and the exports of a module, by symbol id. */
@@ -443,7 +445,9 @@ export class Assembler {
     if (this.typeModelFailed) {
       LOG.debug('Skipping emit due to errors.');
     } else {
+      const before = this._diagnostics.length;
       this._reportLeftoverUsesOfStrippedTypes(assembly);
+      this.strippedTypeInUse = this._diagnostics.slice(before).some((d) => d.category === DiagnosticCategory.Error);
       if (this.stripDeprecated) {
         this.declarationsStripping = {
           declarations: this.strippedDeclarations.filter((d) => d != null),
