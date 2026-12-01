@@ -154,10 +154,38 @@ function splitLinkTarget(body: string): { target: string; label: string } {
  * `{@link target | label}`; unlabeled links keep the classic trailing space.
  */
 function renderTagLinks(text: string): string {
-  return text.replace(/\{@(link|linkcode|linkplain)\s+([^}]*?)\s*\}/g, (_, kind: string, body: string) => {
+  const renderClosed = (part: string) =>
+    part.replace(/\{@(link|linkcode|linkplain)\s+([^}]*?)\s*\}/g, (_, kind: string, body: string) => {
+      const { target, label } = splitLinkTarget(body);
+      return label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target} }`;
+    });
+  // A link that is never closed (no `}` before the end of its line) ends at the line break, as the TypeScript 6
+  // parser read it in a tag. With a label (or a URL), the newline after it goes and the next line follows as written.
+  // Without one, the next line, its `*` included, is the label, and the newline after that line goes. Main keeps that
+  // rendering; links in such a label line stay as written.
+  const unclosed = /\{@(link|linkcode|linkplain)\s+([^}\n]*)(?=\n|$)/g;
+  let result = '';
+  let cursor = 0;
+  for (let m = unclosed.exec(text); m != null; m = unclosed.exec(text)) {
+    const [whole, kind, body] = m;
     const { target, label } = splitLinkTarget(body);
-    return label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target} }`;
-  });
+    const end = m.index + whole.length;
+    let closed: string;
+    let rest = end + 1;
+    if (end >= text.length) {
+      closed = label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target} }`;
+    } else if (label || target.includes('://')) {
+      closed = label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target}}`;
+    } else {
+      const lineEnd = text.indexOf('\n', end + 1);
+      closed = `{@${kind} ${target} | ${text.slice(end + 1, lineEnd < 0 ? undefined : lineEnd).trimStart()}}`;
+      rest = lineEnd < 0 ? text.length : lineEnd + 1;
+    }
+    result += renderClosed(text.slice(cursor, m.index)) + closed;
+    cursor = Math.min(rest, text.length);
+    unclosed.lastIndex = cursor;
+  }
+  return result + renderClosed(text.slice(cursor));
 }
 
 /**
