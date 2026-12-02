@@ -270,6 +270,42 @@ function typeSymbol(type: any): any {
   return type?.getSymbol?.() ?? type?.symbol;
 }
 
+/** The jsii primitive of a type, from its flags. `undefined` when the type is not one of these primitives. */
+function primitiveOfFlags(flags: number, TypeFlags: any): spec.PrimitiveType | undefined {
+  if (flags & TypeFlags.NonPrimitive) {
+    return spec.PrimitiveType.Json;
+  }
+  if (flags & TypeFlags.StringLike) {
+    return spec.PrimitiveType.String;
+  }
+  if (flags & TypeFlags.NumberLike) {
+    return spec.PrimitiveType.Number;
+  }
+  if (flags & TypeFlags.BooleanLike) {
+    return spec.PrimitiveType.Boolean;
+  }
+  if (flags & (TypeFlags.Any | TypeFlags.Unknown)) {
+    return spec.PrimitiveType.Any;
+  }
+  return undefined;
+}
+
+/** The primitive a boxed type of the standard library stands for, as in `limit?: Number` or `Array<String>`. */
+function boxedPrimitive(name: string): spec.PrimitiveType | undefined {
+  switch (name) {
+    case 'Boolean':
+      return spec.PrimitiveType.Boolean;
+    case 'Date':
+      return spec.PrimitiveType.Date;
+    case 'Number':
+      return spec.PrimitiveType.Number;
+    case 'String':
+      return spec.PrimitiveType.String;
+    default:
+      return undefined;
+  }
+}
+
 /** Member trace lines of the constructor (parameters, then parameter properties) come after those of the other members. */
 const CONSTRUCTOR_TRACE_ORDER = 1e15;
 const PARAMETER_PROPERTY_TRACE_ORDER = 2e15;
@@ -4324,9 +4360,10 @@ export class Assembler {
   }
 
   /**
-   * `typeNode` is the syntax of the type (it gives the union member order);
-   * `declaration` is the node jsii diagnostics about the type point at (the
-   * classic assembler's `declaration`: the type node of the member, or its name).
+   * The jsii type reference of a TypeScript type, or `undefined` for `void`.
+   *
+   * `typeNode` is the syntax of the type, which gives the order of union members. `declaration` is the node that jsii
+   * diagnostics about the type point at: the type node of the member, or its name.
    */
   private _typeReference(type: any, optionalOut?: { optional?: boolean }, typeNode?: any, declaration?: any): any {
     const { TypeFlags } = this.ts;
@@ -4335,41 +4372,20 @@ export class Assembler {
     }
     const f = type.flags;
     if (f & TypeFlags.EnumLike) {
-      const s = type.getSymbol();
-      const parent = s?.getParent();
-      for (const enumSym of s ? [s, parent] : []) {
-        const ownFqn =
-          enumSym && (this.typeFqnBySymbolId.get(enumSym.id) ?? this.strippedFqnBySymbolId.get(enumSym.id));
-        if (ownFqn) {
-          return { fqn: ownFqn };
-        }
-        const externalFqn = enumSym && this._externalFqnOf(enumSym);
-        if (externalFqn) {
-          this._checkPeerDependency(externalFqn, () => this._valueDeclarationOf(enumSym));
-          return { fqn: externalFqn };
-        }
+      const enumRef = this._enumTypeReference(type);
+      if (enumRef != null) {
+        return enumRef;
       }
     }
-    if (f & TypeFlags.NonPrimitive) {
-      return { primitive: 'json' };
-    }
-    if (f & TypeFlags.StringLike) {
-      return { primitive: 'string' };
-    }
-    if (f & TypeFlags.NumberLike) {
-      return { primitive: 'number' };
-    }
-    if (f & TypeFlags.BooleanLike) {
-      return { primitive: 'boolean' };
-    }
-    if (f & (TypeFlags.Any | TypeFlags.Unknown)) {
-      return { primitive: 'any' };
+    const primitive = primitiveOfFlags(f, TypeFlags);
+    if (primitive != null) {
+      return { primitive };
     }
     if (f & TypeFlags.Void) {
       return undefined;
     }
     if (typeof type.isTupleType === 'function' && type.isTupleType()) {
-      // Classic: a tuple type has no symbol, so it was modeled as `json`.
+      // A tuple type has no symbol, so jsii on TypeScript 6 models it as `json`.
       this._report(JsiiDiagnostic.JSII_1999_UNSUPPORTED, declaration, { what: 'Tuple types', alternative: 'arrays' });
       return { primitive: 'json' };
     }
@@ -4385,87 +4401,121 @@ export class Assembler {
     }
     const sym = type.getSymbol();
     if (!sym) {
-      // Classic: an object type without a symbol is `json`; anything else (`null`, `undefined`) cannot be modeled.
-      if (f & TypeFlags.Object) {
-        return { primitive: 'json' };
-      }
-      if (f & (TypeFlags.ESSymbolLike | TypeFlags.BigIntLike)) {
-        // Classic: the apparent type (`Symbol`, `BigInt`) is a global, not a jsii type.
-        const apparent = this.checker.getApparentType(type);
-        return { fqn: this._unregisteredTypeFqn(apparent, apparent.getSymbol(), declaration) };
-      }
-      this._report(JsiiDiagnostic.JSII_1001_TYPE_HAS_NO_SYMBOL, declaration);
-      return { primitive: 'any' };
+      return this._symbolLessTypeReference(type, declaration);
     }
     if (this._isArrayType(type)) {
-      const args = type.isTypeReference() ? this.checker.getTypeArguments(type) : [];
-      if (args.length !== 1) {
-        // An array inside an intersection carries the intersection as an extra `this` type argument.
-        this._report(
-          JsiiDiagnostic.JSII_1003_UNSUPPORTED_TYPE,
-          declaration,
-          `Array references must have exactly one type argument (found ${args.length || 'none'})`,
-        );
-        return { collection: { elementtype: { primitive: 'any' }, kind: 'array' } };
-      }
-      const use = this.typeUse;
-      this.typeUse = 'list element type';
-      try {
-        return { collection: { elementtype: this._plainTypeReference(args[0], declaration), kind: 'array' } };
-      } finally {
-        this.typeUse = use;
-      }
+      return this._arrayTypeReference(type, declaration);
     }
     if (sym.name === '__type') {
-      const use = this.typeUse;
-      this.typeUse = 'map element type';
-      try {
-        return { collection: { elementtype: this._mapElementType(type, sym, declaration), kind: 'map' } };
-      } finally {
-        this.typeUse = use;
-      }
+      return this._withTypeUse('map element type', () => ({
+        collection: { elementtype: this._mapElementType(type, sym, declaration), kind: 'map' },
+      }));
     }
     if (sym.name === 'Promise') {
-      const args = type.isTypeReference() ? this.checker.getTypeArguments(type) : [];
-      if (args.length !== 1) {
-        this._report(JsiiDiagnostic.JSII_1002_UNSPECIFIED_PROMISE, declaration);
-        return { primitive: 'any' };
-      }
-      const argNode = typeNode?.kind === this.ts.SyntaxKind.TypeReference ? typeNode.typeArguments?.[0] : undefined;
-      return this._plainTypeReference(args[0], declaration, argNode);
+      return this._promiseTypeReference(type, typeNode, declaration);
     }
-    // Boxed standard-library wrapper types map to primitives (strada's
-    // _tryMakePrimitiveType): e.g. `limit?: Number` or `Array<String>`.
-    if (sym && this._isStdlibDecl(sym)) {
-      switch (sym.name) {
-        case 'Boolean':
-          return { primitive: 'boolean' };
-        case 'Date':
-          return { primitive: 'date' };
-        case 'Number':
-          return { primitive: 'number' };
-        case 'String':
-          return { primitive: 'string' };
-        default:
-          break;
+    const boxed = this._isStdlibDecl(sym) ? boxedPrimitive(sym.name) : undefined;
+    if (boxed != null) {
+      return { primitive: boxed };
+    }
+    return this._namedTypeReference(type, sym, declaration);
+  }
+
+  /** The reference of an enum type, or of an enum member's type through its enum. `undefined` when it is neither. */
+  private _enumTypeReference(type: any): spec.NamedTypeReference | undefined {
+    const s = type.getSymbol();
+    for (const enumSym of s ? [s, s.getParent()] : []) {
+      const fqn = enumSym && this._jsiiFqnOf(enumSym);
+      if (fqn) {
+        return { fqn };
       }
     }
+    return undefined;
+  }
+
+  /** The fqn of a type of this assembly, or of a dependency. A dependency's type must come from a peer dependency. */
+  private _jsiiFqnOf(sym: any): string | undefined {
+    const ownFqn = this.typeFqnBySymbolId.get(sym.id) ?? this.strippedFqnBySymbolId.get(sym.id);
+    if (ownFqn) {
+      return ownFqn;
+    }
+    const externalFqn = this._externalFqnOf(sym);
+    if (externalFqn) {
+      this._checkPeerDependency(externalFqn, () => this._valueDeclarationOf(sym));
+    }
+    return externalFqn;
+  }
+
+  /**
+   * The reference of a type without a symbol. An object type is `json`, and `Symbol` and `BigInt` are named after
+   * their global types. Anything else, such as `null` or `undefined`, cannot be modeled.
+   */
+  private _symbolLessTypeReference(type: any, declaration: any): any {
+    const { TypeFlags } = this.ts;
+    if (type.flags & TypeFlags.Object) {
+      return { primitive: 'json' };
+    }
+    if (type.flags & (TypeFlags.ESSymbolLike | TypeFlags.BigIntLike)) {
+      const apparent = this.checker.getApparentType(type);
+      return { fqn: this._unregisteredTypeFqn(apparent, apparent.getSymbol(), declaration) };
+    }
+    this._report(JsiiDiagnostic.JSII_1001_TYPE_HAS_NO_SYMBOL, declaration);
+    return { primitive: 'any' };
+  }
+
+  /** The reference of an array type. An array inside an intersection has the intersection as a second type argument. */
+  private _arrayTypeReference(type: any, declaration: any): any {
+    const args = type.isTypeReference() ? this.checker.getTypeArguments(type) : [];
+    if (args.length !== 1) {
+      this._report(
+        JsiiDiagnostic.JSII_1003_UNSUPPORTED_TYPE,
+        declaration,
+        `Array references must have exactly one type argument (found ${args.length || 'none'})`,
+      );
+      return { collection: { elementtype: { primitive: 'any' }, kind: 'array' } };
+    }
+    return this._withTypeUse('list element type', () => ({
+      collection: { elementtype: this._plainTypeReference(args[0], declaration), kind: 'array' },
+    }));
+  }
+
+  /** A `Promise<T>` is the reference of `T`. */
+  private _promiseTypeReference(type: any, typeNode: any, declaration: any): any {
+    const args = type.isTypeReference() ? this.checker.getTypeArguments(type) : [];
+    if (args.length !== 1) {
+      this._report(JsiiDiagnostic.JSII_1002_UNSPECIFIED_PROMISE, declaration);
+      return { primitive: 'any' };
+    }
+    const argNode = typeNode?.kind === this.ts.SyntaxKind.TypeReference ? typeNode.typeArguments?.[0] : undefined;
+    return this._plainTypeReference(args[0], declaration, argNode);
+  }
+
+  /** Run `make` with `typeUse` set to `use`, which diagnostics name as the place of the type. */
+  private _withTypeUse<T>(use: string, make: () => T): T {
+    const outer = this.typeUse;
+    this.typeUse = use;
+    try {
+      return make();
+    } finally {
+      this.typeUse = outer;
+    }
+  }
+
+  /**
+   * The reference of a named type: a jsii type of this assembly or a dependency, or else a type jsii cannot use, which
+   * is reported. A type parameter was already reported as JSII1006.
+   */
+  private _namedTypeReference(type: any, sym: any, declaration: any): any {
     const target = type.isTypeReference() ? type.getTarget() : type;
     const tsym = target.getSymbol() ?? sym;
-    const ownFqn = this.typeFqnBySymbolId.get(tsym.id) ?? this.strippedFqnBySymbolId.get(tsym.id);
-    if (ownFqn) {
-      return { fqn: ownFqn };
-    }
-    const externalFqn = this._externalFqnOf(tsym);
-    if (externalFqn) {
-      this._checkPeerDependency(externalFqn, () => this._valueDeclarationOf(tsym));
-      return { fqn: externalFqn };
+    const fqn = this._jsiiFqnOf(tsym);
+    if (fqn) {
+      return { fqn };
     }
     if ((tsym.flags & this.ts.SymbolFlags.TypeParameter) === 0) {
       return { fqn: this._unregisteredTypeFqn(type, tsym, declaration) };
     }
-    // A type parameter (already reported as JSII1006).
-    // shortcut: classic modeled its apparent type (constraint); this keeps the previous approximation.
+    // shortcut: jsii on TypeScript 6 models the apparent type (the constraint); this keeps the previous approximation.
     const indexInfos = this.checker.getIndexInfosOfType(type);
     if (indexInfos.length) {
       return {
