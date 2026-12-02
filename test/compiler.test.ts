@@ -29,6 +29,26 @@ beforeEach(() => {
 
 describe(Compiler, () => {
   describe('generated tsconfig', () => {
+    // https://github.com/aws/jsii-compiler/issues/2980
+    test('does not write the assembly when TypeScript reports errors', () => {
+      const sourceDir = mkdtempSync(join(tmpdir(), 'jsii-compiler-ts-errors-'));
+      try {
+        writeFileSync(join(sourceDir, 'index.ts'), "export class Klass {}\nexport const n: number = 'a';");
+        writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+        const compiler = new Compiler({
+          projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+        });
+
+        const result = compiler.emit();
+        expect(result.emitSkipped).toBe(true);
+        expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 2322 }));
+        expect(existsSync(join(sourceDir, SPEC_FILE_NAME))).toBe(false);
+      } finally {
+        rmSync(sourceDir, { force: true, recursive: true });
+      }
+    });
+
     test('default is tsconfig.json', () => {
       const sourceDir = mkdtempSync(join(tmpdir(), 'jsii-compiler-watch-mode-'));
 
