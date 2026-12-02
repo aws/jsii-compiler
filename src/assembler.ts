@@ -46,7 +46,13 @@ import { validateTargets, type ProjectInfo } from './project-info';
 import { isReservedName } from './reserved-words';
 import { DeclarationsStripping, HeritageReference, HeritageTransformation } from './transforms/deprecated-remover';
 import { isAllowedCovariantSubtype } from './type-analysis';
-import { compareUnionMembers, createTypeResolver, typeReferenceEqual, typeReferenceToString } from './type-reference';
+import {
+  compareUnionMembers,
+  createTypeResolver,
+  TypeResolver,
+  typeReferenceEqual,
+  typeReferenceToString,
+} from './type-reference';
 import { isBehavioralInterfaceType, isDataType, visitTypeReference } from './type-visitor';
 import { JsiiError, parentFqn } from './utils';
 import { Validator } from './validator';
@@ -552,6 +558,136 @@ function readDocTags(docs: any, tagValues: Map<string, string>): string[] {
     docDiagnostics.push('@deprecated tag needs a reason and/or suggested alternatives.');
   }
   return docDiagnostics;
+}
+
+/** Whether two values have the same JSON, `undefined` and `null` being the same. */
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+/**
+ * Set `overrides` on each method and property of a class that redeclares one of a base class, to that base. Returns
+ * whether an override changes the type of a member in an allowed covariant way (`class-covariant-overrides`).
+ */
+function recordClassOverrides(type: spec.ClassType, dereference: TypeResolver): boolean {
+  let covariant = false;
+  for (const method of type.methods ?? []) {
+    covariant = overrideFromBase(method, type, (t) => t.methods, isCovariantMethod, dereference) || covariant;
+  }
+  for (const property of type.properties ?? []) {
+    covariant = overrideFromBase(property, type, (t) => t.properties, isCovariantProperty, dereference) || covariant;
+  }
+  return covariant;
+}
+
+/**
+ * Set `overrides` on a member to the nearest base class that declares it. Returns whether it changes the member's
+ * type in an allowed covariant way.
+ */
+function overrideFromBase<T extends spec.Method | spec.Property>(
+  member: T,
+  type: spec.ClassType,
+  pick: (t: spec.ClassType) => readonly T[] | undefined,
+  isCovariant: (actual: T, expected: T, dereference: TypeResolver) => boolean,
+  dereference: TypeResolver,
+): boolean {
+  const baseType = type.base != null ? (dereference(type.base) as spec.ClassType | undefined) : undefined;
+  if (baseType == null) {
+    return false;
+  }
+  const overridden = pick(baseType)?.find((m) => m.name === member.name);
+  if (overridden == null) {
+    return overrideFromBase(member, baseType, pick, isCovariant, dereference);
+  }
+  const covariant = isCovariant(member, overridden, dereference);
+  (member as any).overrides = baseType.fqn;
+  return covariant;
+}
+
+/** Whether an override of a non-static method changes its return type to an allowed subtype. */
+function isCovariantMethod(actual: spec.Method, expected: spec.Method, dereference: TypeResolver): boolean {
+  return (
+    !sameJson(actual.returns, expected.returns) &&
+    !actual.static &&
+    isAllowedCovariantSubtype(actual.returns?.type, expected.returns?.type, dereference)
+  );
+}
+
+/** Whether an override of a non-static, immutable property changes its type to an allowed subtype. */
+function isCovariantProperty(actual: spec.Property, expected: spec.Property, dereference: TypeResolver): boolean {
+  return (
+    !sameJson(actual.type, expected.type) &&
+    !actual.static &&
+    !!actual.immutable &&
+    isAllowedCovariantSubtype(actual.type, expected.type, dereference)
+  );
+}
+
+/**
+ * Set `overrides` on each member of a class or interface, own or inherited, that implements a member of one of its
+ * interfaces. An override of a base class's member keeps its `overrides`.
+ */
+function recordInterfaceImplementations(type: spec.ClassType | spec.InterfaceType, dereference: TypeResolver): void {
+  for (const method of allImplementations<spec.Method>(type, (t) => t.methods, dereference)) {
+    implementationOf(method, type, (t) => t.methods, dereference);
+  }
+  for (const property of allImplementations<spec.Property>(type, (t) => t.properties, dereference)) {
+    implementationOf(property, type, (t) => t.properties, dereference);
+  }
+}
+
+/**
+ * The own members of a type and those it inherits from its base classes, like main's `_allImplementations`. The
+ * inherited ones are copies, so that setting their `overrides` does not change the base class.
+ */
+function allImplementations<T extends spec.Method | spec.Property>(
+  type: spec.ClassType | spec.InterfaceType,
+  pick: (t: spec.ClassType | spec.InterfaceType) => readonly T[] | undefined,
+  dereference: TypeResolver,
+): T[] {
+  const result: T[] = [...(pick(type) ?? [])];
+  const known = new Set(result.map((m) => m.name));
+  if (spec.isClassType(type) && type.base) {
+    const base = dereference(type.base) as spec.ClassType | undefined;
+    for (const member of base ? allImplementations(base, pick, dereference) : []) {
+      if (!known.has(member.name)) {
+        result.push({ ...member });
+        known.add(member.name);
+      }
+    }
+  }
+  return result;
+}
+
+/** Set `overrides` on a member to the interface it implements a member of, if any, and return whether it does. */
+function implementationOf<T extends spec.Method | spec.Property>(
+  member: T,
+  type: spec.ClassType | spec.InterfaceType,
+  pick: (t: spec.ClassType | spec.InterfaceType) => readonly T[] | undefined,
+  dereference: TypeResolver,
+): boolean {
+  if (!type.interfaces?.length) {
+    // An abstract class may leave members of its interfaces to its base classes.
+    if (spec.isClassType(type) && type.base && type.abstract) {
+      const base = dereference(type.base) as spec.ClassType | undefined;
+      return base != null && implementationOf(member, base, pick, dereference);
+    }
+    return false;
+  }
+  for (const iface of type.interfaces) {
+    const ifaceType = dereference(iface) as spec.InterfaceType | undefined;
+    if (ifaceType == null) {
+      continue;
+    }
+    if (pick(ifaceType)?.some((m) => m.name === member.name)) {
+      (member as any).overrides = (member as any).overrides ?? ifaceType.fqn;
+      return true;
+    }
+    if (implementationOf(member, ifaceType, pick, dereference)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Member trace lines of the constructor (parameters, then parameter properties) come after those of the other members. */
@@ -2264,15 +2400,11 @@ export class Assembler {
 
   /**
    * Gives each class without its own constructor the initializer of its base type. Base types get theirs first, so
-   * a chain of such classes resolves. The classic assembler did this while it assembled, so later checks, such as
+   * a chain of such classes resolves. Main does this while it assembles, so later checks, such as
    * `_validateTypesAgainstPositions`, see these initializers.
    */
   private _resolveInheritedInitializers(): void {
-    const assembly = { name: this.assemblyName, types: this.types } as unknown as spec.Assembly;
-    const dereference = createTypeResolver(assembly, [
-      ...this.options.projectInfo.dependencyClosure,
-      ...this.externalAssemblies.values(),
-    ]);
+    const dereference = this._typeResolver();
     const resolveInitializer = (fqn: string, seen = new Set<string>()): void => {
       const type = this.types[fqn] as spec.ClassType | undefined;
       if (type == null || !this.inheritsInitializer.has(fqn) || seen.has(fqn)) {
@@ -2295,128 +2427,30 @@ export class Assembler {
     }
   }
 
-  /**
-   * Records the inheritance relationships of members and the jsii features the
-   * assembly uses, then returns the sorted feature list (or `undefined` when
-   * there is none; classic `_assemblyFeatures`).
-   *
-   * This is the data-producing half of the classic validator's
-   * `_inheritanceDoesNotChangeContracts` pass: every member of a class that
-   * redeclares a member of a base class gets `overrides` set to that base, and
-   * members (own or inherited) that implement an interface member get
-   * `overrides` set to that interface, with class overrides taking precedence.
-   * `class-covariant-overrides` is recorded when an override changes the type
-   * of a non-static member in an allowed covariant way (immutable properties and
-   * method return types only). The diagnostics half of that pass (contract
-   * violations) is not performed here.
-   */
-  private _finalizeInheritance(): spec.JsiiFeature[] | undefined {
+  /** Resolves an fqn to its type, in this assembly or in a dependency. */
+  private _typeResolver(): TypeResolver {
     const assembly = { name: this.assemblyName, types: this.types } as unknown as spec.Assembly;
-    const dereference = createTypeResolver(assembly, [
+    return createTypeResolver(assembly, [
       ...this.options.projectInfo.dependencyClosure,
       ...this.externalAssemblies.values(),
     ]);
-    const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  }
 
-    const overrideFromBase = <T extends spec.Method | spec.Property>(
-      member: T,
-      type: spec.ClassType,
-      pick: (t: spec.ClassType) => readonly T[] | undefined,
-      isCovariant: (actual: T, expected: T) => boolean,
-    ): boolean => {
-      const baseType = type.base != null ? (dereference(type.base) as spec.ClassType | undefined) : undefined;
-      if (baseType == null) {
-        return false;
-      }
-      const overridden = pick(baseType)?.find((m) => m.name === member.name);
-      if (overridden == null) {
-        return overrideFromBase(member, baseType, pick, isCovariant);
-      }
-      if (isCovariant(member, overridden)) {
+  /**
+   * Record which member each member overrides, and return the sorted jsii features the assembly uses, or `undefined`
+   * when it uses none (main's `_assemblyFeatures`). This is the part of main's `_inheritanceDoesNotChangeContracts`
+   * check that writes data. Its diagnostics, for contracts that change, come from the validator.
+   */
+  private _finalizeInheritance(): spec.JsiiFeature[] | undefined {
+    const dereference = this._typeResolver();
+    for (const type of Object.values(this.types) as spec.Type[]) {
+      if (spec.isClassType(type) && recordClassOverrides(type, dereference)) {
         this.usedFeatures.add('class-covariant-overrides');
       }
-      (member as any).overrides = baseType.fqn;
-      return true;
-    };
-
-    const implementationOf = <T extends spec.Method | spec.Property>(
-      member: T,
-      type: spec.ClassType | spec.InterfaceType,
-      pick: (t: spec.ClassType | spec.InterfaceType) => readonly T[] | undefined,
-    ): boolean => {
-      if (!type.interfaces?.length) {
-        // Abstract classes may not directly implement all members, need to check their supertypes...
-        if (spec.isClassType(type) && type.base && type.abstract) {
-          const base = dereference(type.base) as spec.ClassType | undefined;
-          return base != null && implementationOf(member, base, pick);
-        }
-        return false;
-      }
-      for (const iface of type.interfaces) {
-        const ifaceType = dereference(iface) as spec.InterfaceType | undefined;
-        if (ifaceType == null) {
-          continue;
-        }
-        if (pick(ifaceType)?.some((m) => m.name === member.name)) {
-          // A class override has higher precedence than an initial implementation.
-          (member as any).overrides = (member as any).overrides ?? ifaceType.fqn;
-          return true;
-        }
-        if (implementationOf(member, ifaceType, pick)) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    // Own members plus the members inherited from base classes (copied, so the
-    // inherited entries are not mutated), like the classic `_allImplementations`.
-    const allImplementations = <T extends spec.Method | spec.Property>(
-      type: spec.ClassType | spec.InterfaceType,
-      pick: (t: spec.ClassType | spec.InterfaceType) => readonly T[] | undefined,
-    ): T[] => {
-      const result: T[] = [...(pick(type) ?? [])];
-      const known = new Set(result.map((m) => m.name));
-      if (spec.isClassType(type) && type.base) {
-        const base = dereference(type.base) as spec.ClassType | undefined;
-        for (const member of base ? allImplementations(base, pick) : []) {
-          if (!known.has(member.name)) {
-            result.push({ ...member });
-            known.add(member.name);
-          }
-        }
-      }
-      return result;
-    };
-
-    const methodCovariant = (actual: spec.Method, expected: spec.Method) =>
-      !same(actual.returns, expected.returns) &&
-      !actual.static &&
-      isAllowedCovariantSubtype(actual.returns?.type, expected.returns?.type, dereference);
-    const propertyCovariant = (actual: spec.Property, expected: spec.Property) =>
-      !same(actual.type, expected.type) &&
-      !actual.static &&
-      !!actual.immutable &&
-      isAllowedCovariantSubtype(actual.type, expected.type, dereference);
-
-    for (const type of Object.values(this.types) as spec.Type[]) {
-      if (spec.isClassType(type)) {
-        for (const method of type.methods ?? []) {
-          overrideFromBase(method, type, (t) => t.methods, methodCovariant);
-        }
-        for (const property of type.properties ?? []) {
-          overrideFromBase(property, type, (t) => t.properties, propertyCovariant);
-        }
-      }
       if (spec.isClassOrInterfaceType(type) && (type.interfaces?.length ?? 0) > 0) {
-        for (const method of allImplementations<spec.Method>(type, (t) => t.methods)) {
-          implementationOf(method, type, (t) => t.methods);
-        }
-        for (const property of allImplementations<spec.Property>(type, (t) => t.properties)) {
-          implementationOf(property, type, (t) => t.properties);
-        }
+        recordInterfaceImplementations(type, dereference);
       }
-      if (spec.isInterfaceType(type) && this._redeclaresInterfaceMember(type, dereference, same)) {
+      if (spec.isInterfaceType(type) && this._redeclaresInterfaceMember(type, dereference, sameJson)) {
         this.usedFeatures.add('interface-member-doc-overrides');
       }
     }
