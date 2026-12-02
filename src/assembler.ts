@@ -196,6 +196,101 @@ function splitLinkTarget(body: string): { target: string; label: string } {
     : { target: trimmed.slice(0, space), label: trimmed.slice(space).trim() };
 }
 
+/** A `{@link}` tag in a raw doc comment. A link that is never closed ends at the line break. */
+const DOC_LINK = /\{@(linkcode|linkplain|link)\b([^}\n]*)(\}|$)/gm;
+
+/** A `{@link}` tag found by `DOC_LINK` in a raw doc comment. */
+interface DocLink {
+  /** The text of the tag in the comment. */
+  readonly text: string;
+  /** `link`, `linkcode` or `linkplain`. */
+  readonly kind: string;
+  /** The text after the kind, without its leading spaces. */
+  readonly after: string;
+  /** The name the link starts with (`A.b`, `A#b`), if any. */
+  readonly name?: string;
+  readonly target: string;
+  readonly label: string;
+  /** Whether the tag ends with `}`. */
+  readonly closed: boolean;
+  /** Where the tag ends in the comment. */
+  readonly end: number;
+  /** Whether the tag ends at the end of the comment. */
+  readonly atCommentEnd: boolean;
+}
+
+function parseDocLink(m: RegExpMatchArray, rawComment: string): DocLink {
+  const after = m[2].replace(/^\s+/, '');
+  const end = (m.index ?? 0) + m[0].length;
+  return {
+    text: m[0],
+    kind: m[1],
+    after,
+    name: /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:#[A-Za-z_$][\w$]*)*/.exec(after)?.[0],
+    ...splitLinkTarget(after),
+    closed: m[3] === '}',
+    end,
+    atCommentEnd: end === rawComment.length,
+  };
+}
+
+/** The text of a link in TypeScript 7's rendering of the comment. A link that is never closed is its label alone. */
+function ts7LinkText(link: DocLink): string {
+  if (!link.name) {
+    return link.after;
+  }
+  if (!link.closed && link.label) {
+    return link.label;
+  }
+  return `${link.name.replace(/#/g, '.')}${link.after.slice(link.name.length)}`;
+}
+
+/**
+ * Close a link that ends at a line break. Without a label, TypeScript reads the next line as the label, so that line
+ * follows the link as text, with its links left as written, and the text after it joins with a space. With a label, or
+ * before an empty line, the link is closed and followed by a space.
+ */
+// @TODO(NEXT): as on main, an unclosed link in that next line stays open
+// (https://github.com/aws/jsii-compiler/issues/3282). After 7.1's first release: close it too.
+function closeAtLineBreak(
+  link: DocLink,
+  rawComment: string,
+): { replaced: string; replacement: string; carriedUntil?: number } {
+  const { kind, target, label } = link;
+  const closed = label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target}}`;
+  const lineEnd = rawComment.indexOf('\n', link.end + 1);
+  const nextLine = rawComment.slice(link.end + 1, lineEnd < 0 ? undefined : lineEnd);
+  if (!label && nextLine.trim() !== '') {
+    return {
+      replaced: `${link.text}\n${nextLine}`,
+      replacement: `${closed} ${nextLine.trim()}`,
+      carriedUntil: lineEnd < 0 ? rawComment.length : lineEnd,
+    };
+  }
+  return { replaced: `${link.text}${/^\s*/.exec(rawComment.slice(link.end))![0]}`, replacement: `${closed} ` };
+}
+
+/**
+ * The comment part of a JSDoc block, the lines before its first tag. TypeScript ends a `{@link}` at a line break and
+ * leaks the rest of its label as text. So a label that goes on to the next line is put back on one line, and
+ * `rejoined` says so: TypeScript 7 renders such a link wrongly, and the raw comment is used instead.
+ */
+function rawDocComment(lines: readonly string[]): { text: string; rejoined: boolean } {
+  const commentLines: string[] = [];
+  for (const line of lines) {
+    if (/^@/.test(line)) {
+      break;
+    }
+    commentLines.push(line);
+  }
+  let rejoined = false;
+  const text = commentLines.join('\n').replace(/\{@(?:link|linkcode|linkplain)\b[^{}]*\n[^{}]*\}/g, (link) => {
+    rejoined = true;
+    return link.replace(/\s*\n\s*/g, ' ').replace(/\s+\}$/, '}');
+  });
+  return { text, rejoined };
+}
+
 /**
  * Renders the `{@link}` tags in a JSDoc tag's text. Labeled links become
  * `{@link target | label}`; unlabeled links keep the classic trailing space.
@@ -847,17 +942,14 @@ export class Assembler {
   }
 
   /**
-   * The documentation comment of a symbol with `{@link ...}` references rendered
-   * the way the classic language service did (`buildLinkParts`): a link whose
-   * name resolves keeps its text verbatim, `{@link Name text}`; a link that does
-   * not resolve (or uses a `#member` name, which the classic checker never
-   * resolved) is rendered as `{@link Name` + ' ' + `text}`, which is where the
-   * trailing space in `{@link Foo }` comes from. The TypeScript 7 checker renders
-   * links as plain text, so the raw JSDoc block is consulted when it has links.
+   * The documentation comment of a symbol, with its `{@link ...}` tags rendered as TypeScript 6's language service did
+   * (`buildLinkParts`). A link whose name resolves keeps its text, `{@link Name text}`. A link that does not resolve, or
+   * that uses a `#member` name, which TypeScript 6 never resolves, is rendered with a space before its `}`, as in
+   * `{@link Foo }`. The TypeScript 7 checker renders links as plain text, so the raw JSDoc block is read for links.
    */
   // @TODO(NEXT): this re-renders `{@link}` like TS6's language service, trailing space in `{@link Foo }` included;
   // TS7 renders links as plain text. After 7.1's first release: use TS7's rendering and drop the raw-JSDoc pass.
-  private _docCommentWithClassicLinks(sym: any): any {
+  private _docCommentWithLinks(sym: any): any {
     const comment = this._docComment(sym);
     if (typeof comment !== 'string' || comment === '') {
       return comment;
@@ -867,40 +959,23 @@ export class Assembler {
     if (!block) {
       return comment;
     }
-    // Only the comment part (before the first tag) belongs to the documentation comment.
-    const commentLines: string[] = [];
-    for (const line of this._jsDocLines(block)) {
-      if (/^@/.test(line)) {
-        break;
-      }
-      commentLines.push(line);
-    }
-    // TypeScript ends a `{@link}` at a newline and leaks the rest of its label as text, so
-    // put a label that continues on the next JSDoc line back on one line. The TypeScript 7
-    // rendering of such a link is broken, so the raw comment is used instead.
-    let rejoined = false;
-    const rawComment = commentLines.join('\n').replace(/\{@(?:link|linkcode|linkplain)\b[^{}]*\n[^{}]*\}/g, (link) => {
-      rejoined = true;
-      return link.replace(/\s*\n\s*/g, ' ').replace(/\s+\}$/, '}');
-    });
+    const { text: rawComment, rejoined } = rawDocComment(this._jsDocLines(block));
     if (!/\{@link(code|plain)?\b/.test(rawComment)) {
       return comment;
     }
-    // A link that is never closed ends at the line break, and the next line continues the text after it.
-    const linkRe = /\{@(linkcode|linkplain|link)\b([^}\n]*)(\}|$)/gm;
     let result = comment;
     let cursor = 0;
     let rawRendered = rawComment;
     let allFound = !rejoined;
     let rawCursor = 0;
-    // The end of a line that follows a link without a label as its text (its links are left as written).
+    // The end of a line that follows a link without a label as its text. The links in that line stay as written.
     let carriedUntil = -1;
-    for (const m of rawComment.matchAll(linkRe)) {
+    for (const m of rawComment.matchAll(DOC_LINK)) {
       if ((m.index ?? 0) < carriedUntil) {
         continue;
       }
-      // Anchor the search on the (end of the) raw text preceding this link, so a
-      // link text that also occurs earlier in the comment is not matched there.
+      // Anchor the search on the end of the raw text before this link, so that a link text that also occurs earlier
+      // in the comment is not found there.
       const preceding = rawComment.slice(rawCursor, m.index).trimEnd().slice(-24).trimStart();
       rawCursor = (m.index ?? 0) + m[0].length;
       if (preceding) {
@@ -909,71 +984,45 @@ export class Assembler {
           cursor = anchor + preceding.length;
         }
       }
-      const kind = m[1];
-      const after = m[2].replace(/^\s+/, '');
-      const nm = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:#[A-Za-z_$][\w$]*)*/.exec(after);
-      const { target, label } = splitLinkTarget(after);
-      let classic: string;
-      let modern: string;
-      if (label) {
-        // A link that is never closed ends at the line break, or at the end of the comment (with a space before `}`).
-        const atEnd = m[3] !== '}' && (m.index ?? 0) + m[0].length === rawComment.length;
-        classic = `{@${kind} ${target} | ${label}${atEnd ? ' ' : ''}}`;
-      } else if (!nm || target.includes('://')) {
-        classic = `{@${kind} ${target}}`;
-      } else {
-        // An unresolved name (or a `#member` name, which the classic checker never
-        // resolved) keeps the classic trailing space.
-        const resolved = !nm[0].includes('#') && this._resolvesLinkName(nm[0], decl);
-        classic = resolved ? `{@${kind} ${target}}` : `{@${kind} ${target} }`;
-      }
-      if (!nm) {
-        modern = after;
-      } else if (m[3] !== '}' && label) {
-        // TypeScript 7 renders the label alone for a link that is never closed.
-        modern = label;
-      } else {
-        modern = `${nm[0].replace(/#/g, '.')}${after.slice(nm[0].length)}`;
-      }
-      if (m[3] !== '}' && (m.index ?? 0) + m[0].length < rawComment.length) {
-        // Closed at the line break. Without a label, the next line (which TypeScript reads as the label) follows as
-        // text, links in it left as written; the text after that is joined with a space when that line is empty.
-        // @TODO(NEXT): as on main, an unclosed link in that line stays open
-        // (https://github.com/aws/jsii-compiler/issues/3282). After 7.1's first release: close it too.
-        const closed = label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target}}`;
-        const linkEnd = (m.index ?? 0) + m[0].length;
-        const lineEnd = rawComment.indexOf('\n', linkEnd + 1);
-        const nextLine = rawComment.slice(linkEnd + 1, lineEnd < 0 ? undefined : lineEnd);
-        let replaced: string;
-        let replacement: string;
-        if (!label && nextLine.trim() !== '') {
-          replaced = `${m[0]}\n${nextLine}`;
-          replacement = `${closed} ${nextLine.trim()}`;
-          carriedUntil = lineEnd < 0 ? rawComment.length : lineEnd;
-        } else {
-          replaced = `${m[0]}${/^\s*/.exec(rawComment.slice(linkEnd))![0]}`;
-          replacement = `${closed} `;
-        }
-        rawRendered = rawRendered.replace(replaced, replacement);
+      const link = parseDocLink(m, rawComment);
+      if (!link.closed && !link.atCommentEnd) {
+        const closing = closeAtLineBreak(link, rawComment);
+        rawRendered = rawRendered.replace(closing.replaced, closing.replacement);
+        carriedUntil = closing.carriedUntil ?? carriedUntil;
         allFound = false;
         continue;
       }
-      rawRendered = rawRendered.replace(m[0], classic);
-      // Re-insert the braces where the TypeScript 7 rendering of this link is.
-      const at = result.indexOf(modern, cursor);
+      const ts6Text = this._ts6LinkText(link, decl);
+      rawRendered = rawRendered.replace(link.text, ts6Text);
+      // Put the braces back where the TypeScript 7 rendering of this link is.
+      const ts7Text = ts7LinkText(link);
+      const at = result.indexOf(ts7Text, cursor);
       if (at < 0) {
         allFound = false;
         continue;
       }
-      result = result.slice(0, at) + classic + result.slice(at + modern.length);
-      cursor = at + classic.length;
+      result = result.slice(0, at) + ts6Text + result.slice(at + ts7Text.length);
+      cursor = at + ts6Text.length;
     }
-    // A link the TypeScript 7 rendering could not be located for (e.g. `{@link url | text}`
-    // is rendered as "text (url)"): fall back to the raw comment with the links rendered.
+    // When the TypeScript 7 rendering of a link is not found, such as "text (url)" for `{@link url | text}`, the raw
+    // comment is used, with its links rendered.
     return allFound ? result : rawRendered.trim();
   }
 
-  /** Whether a `{@link A.b.c}` name resolves at `location` (classic `getSymbolAtLocation` on the link name). */
+  /** The text TypeScript 6 gives a link. A link that is never closed ends at the end of the comment here. */
+  private _ts6LinkText(link: DocLink, decl: any): string {
+    const { kind, target, label, name } = link;
+    if (label) {
+      return `{@${kind} ${target} | ${label}${link.closed ? '' : ' '}}`;
+    }
+    if (!name || target.includes('://')) {
+      return `{@${kind} ${target}}`;
+    }
+    const resolved = !name.includes('#') && this._resolvesLinkName(name, decl);
+    return resolved ? `{@${kind} ${target}}` : `{@${kind} ${target} }`;
+  }
+
+  /** Whether a `{@link A.b.c}` name resolves at `location`, as TypeScript 6's `getSymbolAtLocation` on the name. */
   private _resolvesLinkName(name: string, location: any): boolean {
     const { SymbolFlags, SyntaxKind } = this.ts;
     const parts = name.split('.');
@@ -984,7 +1033,7 @@ export class Assembler {
         location,
       );
       if (!sym) {
-        // Classic fallback for a bare name: a member of the enclosing class/interface.
+        // As in TypeScript 6, a bare name can also be a member of the enclosing class or interface.
         let container = location;
         while (
           container &&
@@ -4018,7 +4067,7 @@ export class Assembler {
       // Classic: the documentation comment of a parameter property is its own
       // JSDoc followed by the constructor's `@param <name>` text (when present).
       const paramText = this._paramDocComment(psym, decl);
-      const own = this._docCommentWithClassicLinks(psym);
+      const own = this._docCommentWithLinks(psym);
       const ownText = typeof own === 'string' ? own.trim() : '';
       // The TypeScript 7 checker already uses the `@param` text when the
       // parameter has no JSDoc of its own; the combination with an own comment,
@@ -5041,7 +5090,7 @@ export class Assembler {
    * but not when its docs are only read for documentation inheritance.
    */
   private _visitDocumentation(sym: any, diagnose = true): any | undefined {
-    const summaryRaw = this._docCommentWithClassicLinks(sym);
+    const summaryRaw = this._docCommentWithLinks(sym);
     const docs: any = {};
     if (summaryRaw) {
       const text = typeof summaryRaw === 'string' ? summaryRaw.trim() : String(summaryRaw).trim();
