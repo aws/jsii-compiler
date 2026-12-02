@@ -3,7 +3,7 @@ import { compileJsiiForTest } from '../../../src';
 /**
  * The TypeScript 7 assembler renders `{@link}` tags from the raw JSDoc block, because TypeScript ends a link at a
  * newline and leaks the rest of its label as text (main: `parseSymbolDocumentation` in src/docs.ts, which is tested
- * with hand-made rendered comments there). These tests go through that code (`Assembler._docCommentWithClassicLinks`)
+ * with hand-made rendered comments there). These tests go through that code (`Assembler._docCommentWithLinks`)
  * with real sources; the expected docs are the ones main produces.
  */
 
