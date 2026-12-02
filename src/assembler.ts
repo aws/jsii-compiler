@@ -461,6 +461,99 @@ function addHeritageInterface(walk: HeritageWalk, raw: UnstrippedHeritage | unde
   raw?.interfaces.add(fqn);
 }
 
+/**
+ * The text of each JSDoc tag of a symbol, by tag name, as main's `parseDocParts` (src/docs.ts) collects them. A tag
+ * that comes twice keeps its last text. `@param` is read with the parameter itself, and `@jsii` is internal, so
+ * neither is listed.
+ */
+function docTagValues(tags: readonly any[]): Map<string, string> {
+  const tagValues = new Map<string, string>();
+  for (const tag of tags) {
+    if (tag.name === 'param' || tag.name === 'jsii') {
+      continue;
+    }
+    let tagText =
+      tag.renderedText ??
+      renderTagLinks(typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((p: any) => p.text).join(''));
+    if (tag.name === 'see' && /^[^\s$A-Za-z_{]/.test(tagText)) {
+      // Main's parser reads a name first when `@see` starts with an identifier. Other texts get a leading space.
+      tagText = ` ${tagText}`;
+    } else if (tag.name === 'enum') {
+      // Main's parser takes the type expression of `@enum {T}` out of the text.
+      tagText = tagText.replace(/^\{[^}]*\}\s*/, '');
+    }
+    tagValues.set(tag.name, tagText);
+  }
+  return tagValues;
+}
+
+/** Take the first of `names` that is a tag out of `tagValues`, and return its text. */
+function takeTag(tagValues: Map<string, string>, ...names: string[]): string | undefined {
+  for (const name of names) {
+    if (tagValues.has(name)) {
+      const value = tagValues.get(name);
+      tagValues.delete(name);
+      return value ?? '';
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Move the well-known tags out of `tagValues` into their fields of `docs`, with main's aliases and precedence. The
+ * tags left over are custom tags. Returns the problems with the tags, for JSII7999.
+ */
+function readDocTags(docs: any, tagValues: Map<string, string>): string[] {
+  const docDiagnostics = new Array<string>();
+  const setIfDefined = (key: string, value: string | undefined) => {
+    if (value !== undefined) {
+      docs[key] = value;
+    }
+  };
+  setIfDefined('default', takeTag(tagValues, 'default', 'defaultValue'));
+  const deprecated = takeTag(tagValues, 'deprecated');
+  setIfDefined('deprecated', deprecated);
+  setIfDefined('example', takeTag(tagValues, 'example'));
+  setIfDefined('returns', takeTag(tagValues, 'returns', 'return'));
+  setIfDefined('see', takeTag(tagValues, 'see'));
+  if (takeTag(tagValues, 'subclassable') !== undefined) {
+    docs.subclassable = true;
+  }
+  const stability = takeTag(tagValues, 'stability');
+  if (stability !== undefined) {
+    if (['stable', 'experimental', 'external', 'deprecated'].includes(stability)) {
+      docs.stability = stability;
+    } else {
+      docDiagnostics.push(`Unrecognized @stability: '${stability}'`);
+    }
+  }
+  // @experimental and @stable are shorthands for the matching @stability.
+  const experimental = takeTag(tagValues, 'experimental') !== undefined;
+  const stable = takeTag(tagValues, 'stable') !== undefined;
+  if ([docs.stability !== undefined, experimental, stable].filter((x) => x).length > 1) {
+    docDiagnostics.push('Use only one of @stability, @experimental or @stable');
+  }
+  if (experimental) {
+    docs.stability = 'experimental';
+  }
+  if (stable) {
+    docs.stability = 'stable';
+  }
+  if (deprecated !== undefined) {
+    if (docs.stability !== undefined && docs.stability !== 'deprecated') {
+      docDiagnostics.push("@deprecated tag requires '@stability deprecated' or no @stability at all.");
+    }
+    docs.stability = 'deprecated';
+  }
+  if (docs.example?.includes('```')) {
+    docDiagnostics.push('@example must be code only, no code block fences allowed.');
+  }
+  if (deprecated?.trim() === '') {
+    docDiagnostics.push('@deprecated tag needs a reason and/or suggested alternatives.');
+  }
+  return docDiagnostics;
+}
+
 /** Member trace lines of the constructor (parameters, then parameter properties) come after those of the other members. */
 const CONSTRUCTOR_TRACE_ORDER = 1e15;
 const PARAMETER_PROPERTY_TRACE_ORDER = 2e15;
@@ -5210,103 +5303,12 @@ export class Assembler {
       }
       docs.summary = summary;
     }
-    // Exact port of jsii's parseDocParts (src/docs.ts of the classic compiler):
-    // every tag is collected once, well-known tags are consumed into their
-    // dedicated fields (with the same aliases and precedence), and whatever is
-    // left over becomes `docs.custom`. `@param` is handled with the parameter
-    // itself and `@jsii` is internal-only; neither surfaces in the API docs.
-    const tagValues = new Map<string, string>();
-    for (const tag of this._reabsorbExampleTags(this._jsDocTags(sym), sym)) {
-      if (tag.name === 'param' || tag.name === 'jsii') {
-        continue;
-      }
-      let tagText =
-        tag.renderedText ??
-        renderTagLinks(typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((p: any) => p.text).join(''));
-      if (tag.name === 'see' && /^[^\s$A-Za-z_{]/.test(tagText)) {
-        // The classic parser read a name reference first when `@see` starts with an
-        // identifier; otherwise the text came back as [text(''), space, text], i.e.
-        // with a leading space.
-        tagText = ` ${tagText}`;
-      } else if (tag.name === 'enum') {
-        // The classic parser consumed the type expression of `@enum {T}`.
-        tagText = tagText.replace(/^\{[^}]*\}\s*/, '');
-      }
-      tagValues.set(tag.name, tagText);
+    const tagValues = docTagValues(this._reabsorbExampleTags(this._jsDocTags(sym), sym));
+    // `@struct` is a hint for the datatype detection, not documentation.
+    if (takeTag(tagValues, 'struct') !== undefined && diagnose) {
+      this._checkStructHint(sym);
     }
-    const eatTag = (...names: string[]): string | undefined => {
-      for (const name of names) {
-        if (tagValues.has(name)) {
-          const value = tagValues.get(name);
-          tagValues.delete(name);
-          return value ?? '';
-        }
-      }
-      return undefined;
-    };
-    const setIfDefined = (key: string, value: string | undefined, transform: (v: string) => string = (v) => v) => {
-      if (value !== undefined) {
-        docs[key] = transform(value);
-      }
-    };
-
-    const docDiagnostics = new Array<string>();
-    if (eatTag('struct') !== undefined && diagnose) {
-      // a type-system hint, consumed by the datatype detection, not documentation; only valid on interfaces
-      const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
-      if (decl != null && decl.kind !== this.ts.SyntaxKind.InterfaceDeclaration) {
-        this._report(
-          JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
-          this._jsDocTagNode(decl, 'struct'),
-          'struct',
-          'interfaces with only readonly properties',
-        ).addRelatedInformationIf(
-          this._diagnosticLocation(this._nameOrDeclaration(decl)),
-          'The annotated declaration is here',
-        );
-      }
-    }
-    setIfDefined('default', eatTag('default', 'defaultValue'));
-    const deprecated = eatTag('deprecated');
-    setIfDefined('deprecated', deprecated);
-    setIfDefined('example', eatTag('example'));
-    setIfDefined('returns', eatTag('returns', 'return'));
-    setIfDefined('see', eatTag('see'));
-    if (eatTag('subclassable') !== undefined) {
-      docs.subclassable = true;
-    }
-    const stability = eatTag('stability');
-    if (stability !== undefined) {
-      if (['stable', 'experimental', 'external', 'deprecated'].includes(stability)) {
-        docs.stability = stability;
-      } else {
-        docDiagnostics.push(`Unrecognized @stability: '${stability}'`);
-      }
-    }
-    // @experimental and @stable are shorthands for the matching @stability
-    const experimental = eatTag('experimental') !== undefined;
-    const stable = eatTag('stable') !== undefined;
-    if ([docs.stability !== undefined, experimental, stable].filter((x) => x).length > 1) {
-      docDiagnostics.push('Use only one of @stability, @experimental or @stable');
-    }
-    if (experimental) {
-      docs.stability = 'experimental';
-    }
-    if (stable) {
-      docs.stability = 'stable';
-    }
-    if (deprecated !== undefined) {
-      if (docs.stability !== undefined && docs.stability !== 'deprecated') {
-        docDiagnostics.push("@deprecated tag requires '@stability deprecated' or no @stability at all.");
-      }
-      docs.stability = 'deprecated';
-    }
-    if (docs.example?.includes('```')) {
-      docDiagnostics.push('@example must be code only, no code block fences allowed.');
-    }
-    if (deprecated?.trim() === '') {
-      docDiagnostics.push('@deprecated tag needs a reason and/or suggested alternatives.');
-    }
+    const docDiagnostics = readDocTags(docs, tagValues);
     if (diagnose && docDiagnostics.length > 0) {
       const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
       for (const message of docDiagnostics) {
@@ -5316,11 +5318,27 @@ export class Assembler {
     if (tagValues.size > 0) {
       docs.custom = {};
       for (const [key, value] of tagValues.entries()) {
-        // Key must have a value or it will be stripped from the assembly
+        // A key without a value would be stripped from the assembly.
         docs.custom[key] = value === '' ? 'true' : value;
       }
     }
     return Object.keys(docs).length ? docs : undefined;
+  }
+
+  /** JSII7001 when `@struct` is on a declaration that is not an interface. */
+  private _checkStructHint(sym: any): void {
+    const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
+    if (decl != null && decl.kind !== this.ts.SyntaxKind.InterfaceDeclaration) {
+      this._report(
+        JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
+        this._jsDocTagNode(decl, 'struct'),
+        'struct',
+        'interfaces with only readonly properties',
+      ).addRelatedInformationIf(
+        this._diagnosticLocation(this._nameOrDeclaration(decl)),
+        'The annotated declaration is here',
+      );
+    }
   }
 
   // Exact port of jsii's summary/remarks split (src/docs.ts splitSummary /
