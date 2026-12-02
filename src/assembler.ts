@@ -1742,7 +1742,6 @@ export class Assembler {
     }
   }
 
-  /** @param foreign whether the type belongs to a dependency. References to such a type do not resolve to this entry. */
   /**
    * Read ahead what walking the exports of a module asks for, one batch for each kind of read: the symbol each alias
    * stands for, then the exports of each module among them (the list `_exportsOfModule` starts from, and the table the
@@ -1828,89 +1827,96 @@ export class Assembler {
     }
   }
 
+  /**
+   * Register a type to visit under `fqn`, and its nested types under `fqn` too. A type registered again under another
+   * fqn, re-exported from another submodule, gets a second entry, but references resolve to its first fqn.
+   *
+   * As on main, only a declaration with an `export` modifier is visited. A type exported only by `export { X }`, or
+   * declared in an ambient namespace without `export`, is left out.
+   *
+   * @param foreign whether the type belongs to a dependency. References to such a type do not resolve to this entry.
+   */
   private _registerType(sym: any, name: string, fqn: string, foreign = false): void {
-    const { SyntaxKind } = this.ts;
     const isFirst = !this.typeFqnBySymbolId.has(sym.id);
-    if (!isFirst) {
-      // Already registered under its canonical fqn. A *different* fqn means a
-      // cross-submodule re-export: emit a duplicate entry under that fqn too
-      // (its nested types get entries under that fqn as well).
-      if (this.typeFqnBySymbolId.get(sym.id) === fqn || this.exported.some((e) => e.fqn === fqn)) {
-        return;
-      }
+    if (!isFirst && (this.typeFqnBySymbolId.get(sym.id) === fqn || this.exported.some((e) => e.fqn === fqn))) {
+      return;
     }
-    // Classic: only a declaration with an `export` modifier is visited. A type exported only by `export { X }`, or
-    // declared in an ambient namespace without `export`, is left out.
-    // @TODO(NEXT): such a type is exported by the module but missing from the assembly, as on main
+    // @TODO(NEXT): a type exported without an `export` modifier is missing from the assembly, as on main
     // (https://github.com/aws/jsii-compiler/issues/3157). After 7.1's first release: visit every exported type.
     const decl = sym.declarations?.[0]?.resolve(this.project);
-    if (!decl) {
+    if (!decl || !(decl.modifiers ?? []).some((m: any) => m.kind === this.ts.SyntaxKind.ExportKeyword)) {
       return;
     }
-    if (!(decl.modifiers ?? []).some((m: any) => m.kind === SyntaxKind.ExportKeyword)) {
-      return;
-    }
-    // Classic: types marked @internal (or @jsii ignore) are skipped. A type that only has an underscored name is
-    // still visited (and reported as JSII8000), but it is hidden: references to it do not resolve to it.
-    const hiddenByName = sym.name.startsWith('_');
-    const internal = this._jsDocTags(sym).some((t: any) => t.name === 'internal');
-    if (internal || this._isIgnored(sym)) {
-      if (internal && LOG.isTraceEnabled()) {
-        // The classic visitor logged the type before it found the tag.
-        const kind = { [SyntaxKind.EnumDeclaration]: 'enum', [SyntaxKind.InterfaceDeclaration]: 'interface' }[
-          sym.declarations?.[0]?.kind as number
-        ];
-        this.walkTrace.push({
-          pos: this.registeringSeq,
-          text: this._processingText(kind ?? 'class', fqn, sym.name),
-        });
-      }
+    if (this._skipsInternalType(sym, fqn)) {
       return;
     }
     if (this._shouldStrip(sym, fqn, this.defaultStability)) {
-      this.strippedTypeSymIds.add(sym.id);
-      const strippedDecl = decl;
-      this.strippedTypeDecls.set(fqn, strippedDecl);
-      if (!this.strippedFqnBySymbolId.has(sym.id)) {
-        this.strippedFqnBySymbolId.set(sym.id, fqn);
-      }
-      this.strippedSymbolIdByFqn.set(fqn, sym.id);
-      this.strippedDeclarations.push(sym.declarations?.[0]);
-      if (strippedDecl?.kind === SyntaxKind.ClassDeclaration) {
-        this.strippedClasses.push({
-          assembly: this.assemblyName,
-          fqn,
-          kind: spec.TypeKind.Class,
-          name,
-          symbolId: this._symbolIdOf(sym),
-          locationInModule: this._locationOf(strippedDecl),
-        });
-      }
+      this._recordStrippedType(sym, decl, name, fqn);
     }
-    // Classic: a stripped type is visited like any other (its diagnostics, its nested types), then removed from the
-    // assembly; references to it do not resolve to it.
-    if (isFirst && !foreign && !hiddenByName && !this.strippedTypeSymIds.has(sym.id)) {
+    // A type with an underscored name is visited, and reported as JSII8000, but references do not resolve to it. A
+    // stripped type is visited too, then removed from the assembly, so references do not resolve to it either.
+    if (isFirst && !foreign && !sym.name.startsWith('_') && !this.strippedTypeSymIds.has(sym.id)) {
       this.typeFqnBySymbolId.set(sym.id, fqn);
     }
     this.exported.push({ name, sym, decl, fqn });
+    this._registerNestedTypes(sym, fqn, foreign);
+  }
 
-    // nested exported types (namespaces on a class/interface), under every fqn of the type, like strada
-    // Only a type merged with a namespace exports types: the exports of any other type are its static members.
+  /**
+   * Whether a type is left out for being `@internal` or `@jsii ignore`. jsii on TypeScript 6 logs an `@internal` type
+   * before it finds the tag, so its trace line is kept.
+   */
+  private _skipsInternalType(sym: any, fqn: string): boolean {
+    const { SyntaxKind } = this.ts;
+    const internal = this._jsDocTags(sym).some((t: any) => t.name === 'internal');
+    if (!internal && !this._isIgnored(sym)) {
+      return false;
+    }
+    if (internal && LOG.isTraceEnabled()) {
+      const kind = { [SyntaxKind.EnumDeclaration]: 'enum', [SyntaxKind.InterfaceDeclaration]: 'interface' }[
+        sym.declarations?.[0]?.kind as number
+      ];
+      this.walkTrace.push({ pos: this.registeringSeq, text: this._processingText(kind ?? 'class', fqn, sym.name) });
+    }
+    return true;
+  }
+
+  /** Record a type that --strip-deprecated removes. Its class code is still emitted, and gets rtti. */
+  private _recordStrippedType(sym: any, decl: any, name: string, fqn: string): void {
+    this.strippedTypeSymIds.add(sym.id);
+    this.strippedTypeDecls.set(fqn, decl);
+    if (!this.strippedFqnBySymbolId.has(sym.id)) {
+      this.strippedFqnBySymbolId.set(sym.id, fqn);
+    }
+    this.strippedSymbolIdByFqn.set(fqn, sym.id);
+    this.strippedDeclarations.push(sym.declarations?.[0]);
+    if (decl.kind === this.ts.SyntaxKind.ClassDeclaration) {
+      this.strippedClasses.push({
+        assembly: this.assemblyName,
+        fqn,
+        kind: spec.TypeKind.Class,
+        name,
+        symbolId: this._symbolIdOf(sym),
+        locationInModule: this._locationOf(decl),
+      });
+    }
+  }
+
+  /**
+   * Register the types nested in a type, under the type's fqn. Only a type merged with a namespace has nested types:
+   * the exports of any other type are its static members.
+   */
+  private _registerNestedTypes(sym: any, fqn: string, foreign: boolean): void {
+    const { SyntaxKind } = this.ts;
     const nested = this._hasNamespace(sym) ? sym.getExports?.() : undefined;
-    if (nested && nested.size) {
-      for (const [, nsym0] of nested) {
-        const nsym = this._resolveAlias(nsym0);
-        const nDeclH = nsym.declarations?.[0];
-        if (!nDeclH) {
-          continue;
-        }
-        if (
-          [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration].includes(
-            nDeclH.kind,
-          )
-        ) {
-          this._registerType(nsym, nsym.name, `${fqn}.${nsym.name}`, foreign);
-        }
+    for (const [, nsym0] of nested?.size ? nested : []) {
+      const nsym = this._resolveAlias(nsym0);
+      const nDeclH = nsym.declarations?.[0];
+      if (
+        nDeclH &&
+        [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration].includes(nDeclH.kind)
+      ) {
+        this._registerType(nsym, nsym.name, `${fqn}.${nsym.name}`, foreign);
       }
     }
   }
