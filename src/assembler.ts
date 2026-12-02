@@ -91,6 +91,53 @@ interface RegisteredType {
   readonly fqn: string;
 }
 
+/** An export of a type, seen while walking the exports of the modules. */
+interface TypeExport {
+  /** The fqn of the module that exports the type. */
+  readonly prefix: string;
+  /** The symbol of the type. */
+  readonly sym: any;
+  /**
+   * The first declaration of the export when it is an alias. It tells `export { X } from '...'`, which gets an entry
+   * of its own, from `import { X } ...; export { X };`, which does not.
+   */
+  readonly aliasDeclH?: any;
+  /** The position of the export in the walk. Types are visited in this order. */
+  readonly seq: number;
+}
+
+/** An export of a type of this assembly. */
+interface LocalTypeExport extends TypeExport {
+  readonly name: string;
+  /** The directory of the module that exports the type. */
+  readonly moduleDir: string;
+  /** The file of the module that exports the type, when that module is a file. */
+  readonly moduleFile?: string;
+}
+
+/** The state of the walk over the exports of the modules, shared by the steps of `_registerModuleExports`. */
+interface ExportWalk {
+  /** The exports of each type of this assembly, by symbol id. */
+  readonly candidates: Map<unknown, LocalTypeExport[]>;
+  /** The exports of types of dependencies. */
+  readonly foreignCandidates: TypeExport[];
+  /** The modules already walked, as `<symbol id>:<fqn>`. */
+  readonly visitedModules: Set<string>;
+  /** The submodule (its export symbol) each symbol exported by a submodule belongs to, for JSII3003. */
+  readonly submoduleOfSymbol: Map<unknown, any>;
+  /** The position of the next export in the walk. */
+  seq: number;
+}
+
+/** A type to register under one fqn. */
+interface TypeRegistration {
+  readonly sym: any;
+  readonly name: string;
+  readonly fqn: string;
+  readonly seq: number;
+  readonly foreign?: boolean;
+}
+
 /**
  * Load the `.jsiirc.json` targets of a submodule: `<dir>/.jsiirc.json` for a
  * directory module (`index.ts`), `.<name>.jsiirc.json` next to a file module.
@@ -1366,209 +1413,241 @@ export class Assembler {
       );
   }
 
+  /**
+   * Walk the exports of the entry module and of its submodules, and register the types they export. The types are
+   * visited in the order their exports are seen, as jsii on TypeScript 6 visits them.
+   */
   private _registerModuleExports(moduleExports: any[], entryPath?: string): void {
-    const { SyntaxKind, SymbolFlags } = this.ts;
-    const candidates = new Map<
-      unknown,
-      Array<{
-        name: string;
-        prefix: string;
-        moduleDir: string;
-        moduleFile?: string;
-        sym: any;
-        aliasDeclH?: any;
-        seq: number;
-      }>
-    >();
-    // Types of a dependency that a module re-exports, by export: the classic assembler visited them as its own.
-    const foreignCandidates: Array<{ prefix: string; sym: any; aliasDeclH?: any; seq: number }> = [];
-    const visitedModules = new Set<string>();
-    // The order in which exports are seen: the classic assembler visited (and registered) types in this order.
-    let seq = 0;
-
-    // The submodule (its export symbol) each symbol exported by a submodule belongs to, for JSII3003.
-    const submoduleOfSymbol = new Map<unknown, any>();
-    const collect = (mExports: any[], prefix: string, moduleDir: string, moduleFile?: string, ns?: any): void => {
-      this._prefetchWalk(mExports);
-      for (const e of mExports) {
-        if (ns != null) {
-          this._registerSubmoduleSymbol(submoduleOfSymbol, e, ns);
-        }
-        const sym = this._resolveAlias(e);
-        const declH = sym.declarations?.[0];
-        if (!declH) {
-          continue;
-        }
-        const kind = declH.kind;
-        if ([SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration].includes(kind)) {
-          if (this._dependencyOfPath(declH.path ?? '') != null) {
-            // A type of a dependency. References to it point at the dependency. A re-export of it is recorded in
-            // foreignCandidates, and visited again as a type of this assembly.
-            const foreignAliasDeclH = (e.flags & SymbolFlags.Alias) !== 0 ? e.declarations?.[0] : undefined;
-            foreignCandidates.push({ prefix, sym, aliasDeclH: foreignAliasDeclH, seq: seq++ });
-            continue;
-          }
-          if (!candidates.has(sym.id)) {
-            candidates.set(sym.id, []);
-          }
-          // When the export is an alias, keep its own first declaration handle:
-          // it discriminates `export { X } from '...'` (ExportSpecifier with a
-          // module specifier — strada visits it in the CURRENT namespace and
-          // emits a duplicate entry) from `import { X } ...; export { X };`
-          // (strada's ExportSpecifier resolution lands on an ImportSpecifier,
-          // which no _visitNode branch handles — silently dropped).
-          const aliasDeclH = (e.flags & SymbolFlags.Alias) !== 0 ? e.declarations?.[0] : undefined;
-          candidates.get(sym.id)!.push({ name: e.name, prefix, moduleDir, moduleFile, sym, aliasDeclH, seq: seq++ });
-        } else if (
-          kind === SyntaxKind.SourceFile ||
-          (sym.flags & SymbolFlags.ValueModule) !== 0 ||
-          (sym.flags & SymbolFlags.NamespaceModule) !== 0
-        ) {
-          if (kind !== SyntaxKind.SourceFile && this._isIgnored(sym)) {
-            continue; // `@jsii ignore` on a namespace hides all of its nested declarations
-          }
-          const exportDeclH = e.declarations?.[0];
-          if (
-            kind === SyntaxKind.SourceFile &&
-            (e.flags & SymbolFlags.Alias) !== 0 &&
-            exportDeclH?.kind === SyntaxKind.ExportSpecifier
-          ) {
-            // Classic: `import * as A from '...'; export { A };` resolves to the import, which no _visitNode branch
-            // handles, so it is not a submodule.
-            continue;
-          }
-          if (
-            kind === SyntaxKind.SourceFile &&
-            exportDeclH?.kind === SyntaxKind.NamespaceExport &&
-            this._dependencyOfPath(declH.path ?? '') == null &&
-            e.name !== Case.camel(e.name) &&
-            e.name !== Case.snake(e.name)
-          ) {
-            this._report(
-              JsiiDiagnostic.JSII_8004_SUBMOULE_NAME_CASING,
-              exportDeclH.resolve(this.project)?.name,
-              e.name,
-            );
-          }
-          const subFqn = `${prefix}.${e.name}`;
-          const key = `${sym.id}:${subFqn}`;
-          if (visitedModules.has(key)) {
-            continue;
-          }
-          visitedModules.add(key);
-          // Classic: a dependency re-exported as a namespace (`export * as ns from 'dependency'`) is no submodule.
-          if (kind !== SyntaxKind.SourceFile || this._dependencyOfPath(declH.path ?? '') == null) {
-            this.submoduleSymbols.set(subFqn, e);
-            this.submodules[subFqn] = this._submoduleSpec(e, sym, kind === SyntaxKind.SourceFile);
-          }
-          const subDir = path.dirname(sym.declarations?.[0]?.path ?? moduleDir);
-          const subFile = kind === SyntaxKind.SourceFile ? sym.declarations?.[0]?.path : undefined;
-          const isSubmodule = kind === SyntaxKind.SourceFile;
-          this._traceWalk(
-            seq,
-            isSubmodule ? 'Entering submodule: ' : 'Entering namespace: ',
-            prefix,
-            isSubmodule ? sym.name : e.name,
-          );
-          collect(this._exportsOfModule(sym), subFqn, subDir, subFile, e);
-          this._traceWalk(
-            seq,
-            isSubmodule ? 'Leaving submodule: ' : 'Leaving namespace:  ',
-            prefix,
-            isSubmodule ? sym.name : e.name,
-          );
-        } else {
-          this._reportUnsupportedExport(sym, declH);
-        }
-      }
+    const walk: ExportWalk = {
+      candidates: new Map(),
+      foreignCandidates: [],
+      visitedModules: new Set(),
+      submoduleOfSymbol: new Map(),
+      seq: 0,
     };
-    collect(moduleExports, this.assemblyName, path.dirname(this.entry), entryPath);
+    this._collectExports(walk, moduleExports, this.assemblyName, path.dirname(this.entry), entryPath);
     this._validateSubmoduleConfigs();
+    this._registerTypes(this._typeRegistrations(walk));
+    // The walk is logged by position. A stable sort keeps the order in which the lines were made.
+    this.walkTrace.sort((x, y) => x.pos - y.pos);
+  }
 
-    // FQN attribution: the *canonical* home of a type is the shortest module
-    // path that contains its declaration (the shortest-module-path "best
-    // candidate" selection); typeFqnBySymbolId (reference resolution) uses it.
-    // A symbol additionally exported from OTHER submodules (cross-submodule
-    // re-export, e.g. aws_docdb re-exporting aws_rds.CaCertificate) gets a full
-    // duplicate type entry under each such fqn — strada emits one entry per
-    // namespace visit.
-    const registrations: Array<{ sym: any; name: string; fqn: string; seq: number; foreign?: boolean }> = [];
-    const visitedByStrada = (aliasDeclH: any): boolean => {
-      if (aliasDeclH == null) {
-        return true;
+  /**
+   * Record the exports of one module: its types, and the exports of its submodules and namespaces. `ns` is the export
+   * symbol of the submodule being walked.
+   */
+  private _collectExports(
+    walk: ExportWalk,
+    moduleExports: any[],
+    prefix: string,
+    moduleDir: string,
+    moduleFile?: string,
+    ns?: any,
+  ): void {
+    const { SyntaxKind, SymbolFlags } = this.ts;
+    this._prefetchWalk(moduleExports);
+    for (const e of moduleExports) {
+      if (ns != null) {
+        this._registerSubmoduleSymbol(walk.submoduleOfSymbol, e, ns);
       }
-      if (aliasDeclH.kind !== SyntaxKind.ExportSpecifier) {
-        return false;
+      const sym = this._resolveAlias(e);
+      const declH = sym.declarations?.[0];
+      if (!declH) {
+        continue;
       }
-      return aliasDeclH.resolve(this.project)?.parent?.parent?.moduleSpecifier != null;
-    };
-    for (const [, cands] of candidates) {
-      let best = cands[0];
-      let bestLen = -1;
-      for (const c of cands) {
-        const declPath = c.sym.declarations?.[0]?.path ?? '';
-        const dir = c.moduleDir.endsWith('/') ? c.moduleDir : c.moduleDir + '/';
-        const len = declPath.startsWith(dir) ? dir.length : -1;
-        if (len > bestLen) {
-          bestLen = len;
-          best = c;
-        }
-      }
-      // Classic: a file that is itself a (sub)module (`export * as ns from './file'`) gives its types that
-      // module's fqn, even when another module in the same directory exports them as well.
-      best = cands.find((c) => c.moduleFile != null && c.moduleFile === c.sym.declarations?.[0]?.path) ?? best;
-      // Classic: a type is named after its declaration, also when it is exported under another name
-      // (`export { X as Y }` gives `X`).
-      // @TODO(NEXT): the package does not export `X` then, so bindings cannot load it
-      // (https://github.com/aws/jsii-compiler/issues/3033). After 7.1's first release, name the entry after the
-      // export (`best.name`, `c.name`) or report renamed re-exports as an error.
-      const name = best.sym.name;
-      const bestFqn = `${best.prefix}.${name}`;
-      registrations.push({ sym: best.sym, name, fqn: bestFqn, seq: best.seq });
-      const extraFqns = new Set<string>([bestFqn]);
-      for (const c of cands) {
-        const fqn = `${c.prefix}.${name}`;
-        if (c === best) {
-          continue;
-        }
-        // strada visits every export of every module, so each module that exports the type (directly, through
-        // `export *` or through `export { X } from '...'`) gets an entry of its own. Aliases that go through a
-        // local import (`import { X } ...; export { X };`) are dropped by strada's visitor: their ExportSpecifier
-        // resolves to an ImportSpecifier, which no _visitNode branch handles.
-        // @TODO(NEXT): copies of one class under several fqns share one runtime class, which carries only one of
-        // the fqns, and re-exporting through a local import drops the entry for no reason. After 7.1's first
-        // release, keep one entry per type at its canonical fqn and treat every re-export (with or without a
-        // module specifier) the same way.
-        if (!visitedByStrada(c.aliasDeclH)) {
-          continue;
-        }
-        if (extraFqns.has(fqn)) {
-          // A type exported more than once under one fqn is visited once (main visits it once per export, and logs it
-          // each time: https://github.com/aws/jsii-compiler/issues/3151). Only the verbose log differs.
-          continue;
-        }
-        extraFqns.add(fqn);
-        registrations.push({ sym: c.sym, name, fqn, seq: c.seq });
+      const kind = declH.kind;
+      if ([SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration].includes(kind)) {
+        this._collectTypeExport(walk, e, sym, declH, prefix, moduleDir, moduleFile);
+      } else if (
+        kind === SyntaxKind.SourceFile ||
+        (sym.flags & SymbolFlags.ValueModule) !== 0 ||
+        (sym.flags & SymbolFlags.NamespaceModule) !== 0
+      ) {
+        this._collectModuleExport(walk, e, sym, declH, prefix, moduleDir);
+      } else {
+        this._reportUnsupportedExport(sym, declH);
       }
     }
-    // Classic: a type of a dependency that a module re-exports (`export * from 'dependency'`, `export { X } from
-    // 'dependency'`) is visited as a type of this assembly, under that module's fqn. References still point at the
-    // dependency.
+  }
+
+  /**
+   * Record the export of a type. A type of a dependency is recorded apart: references to it point at the dependency,
+   * but a re-export of it is visited again as a type of this assembly.
+   */
+  private _collectTypeExport(
+    walk: ExportWalk,
+    e: any,
+    sym: any,
+    declH: any,
+    prefix: string,
+    moduleDir: string,
+    moduleFile: string | undefined,
+  ): void {
+    const aliasDeclH = (e.flags & this.ts.SymbolFlags.Alias) !== 0 ? e.declarations?.[0] : undefined;
+    if (this._dependencyOfPath(declH.path ?? '') != null) {
+      walk.foreignCandidates.push({ prefix, sym, aliasDeclH, seq: walk.seq++ });
+      return;
+    }
+    if (!walk.candidates.has(sym.id)) {
+      walk.candidates.set(sym.id, []);
+    }
+    walk.candidates
+      .get(sym.id)!
+      .push({ name: e.name, prefix, moduleDir, moduleFile, sym, aliasDeclH, seq: walk.seq++ });
+  }
+
+  /** Record a submodule (a file exported as a module) or a namespace, and walk its exports. */
+  private _collectModuleExport(
+    walk: ExportWalk,
+    e: any,
+    sym: any,
+    declH: any,
+    prefix: string,
+    moduleDir: string,
+  ): void {
+    const { SyntaxKind, SymbolFlags } = this.ts;
+    const isSubmodule = declH.kind === SyntaxKind.SourceFile;
+    if (!isSubmodule && this._isIgnored(sym)) {
+      return; // `@jsii ignore` on a namespace hides all of its nested declarations
+    }
+    const exportDeclH = e.declarations?.[0];
+    if (isSubmodule && (e.flags & SymbolFlags.Alias) !== 0 && exportDeclH?.kind === SyntaxKind.ExportSpecifier) {
+      // `import * as A from '...'; export { A };` is not a submodule. jsii on TypeScript 6 resolves it to the import,
+      // which its visitor does not handle.
+      return;
+    }
+    if (isSubmodule && exportDeclH?.kind === SyntaxKind.NamespaceExport) {
+      this._checkSubmoduleName(e, declH, exportDeclH);
+    }
+    const subFqn = `${prefix}.${e.name}`;
+    const key = `${sym.id}:${subFqn}`;
+    if (walk.visitedModules.has(key)) {
+      return;
+    }
+    walk.visitedModules.add(key);
+    // A dependency re-exported as a namespace (`export * as ns from 'dependency'`) is not a submodule.
+    if (!isSubmodule || this._dependencyOfPath(declH.path ?? '') == null) {
+      this.submoduleSymbols.set(subFqn, e);
+      this.submodules[subFqn] = this._submoduleSpec(e, sym, isSubmodule);
+    }
+    const subDir = path.dirname(sym.declarations?.[0]?.path ?? moduleDir);
+    const subFile = isSubmodule ? sym.declarations?.[0]?.path : undefined;
+    const name = isSubmodule ? sym.name : e.name;
+    this._traceWalk(walk.seq, isSubmodule ? 'Entering submodule: ' : 'Entering namespace: ', prefix, name);
+    this._collectExports(walk, this._exportsOfModule(sym), subFqn, subDir, subFile, e);
+    this._traceWalk(walk.seq, isSubmodule ? 'Leaving submodule: ' : 'Leaving namespace:  ', prefix, name);
+  }
+
+  /** JSII8004: a submodule of this assembly (`export * as name from './file'`) is named in camelCase or snake_case. */
+  private _checkSubmoduleName(e: any, declH: any, exportDeclH: any): void {
+    if (
+      this._dependencyOfPath(declH.path ?? '') == null &&
+      e.name !== Case.camel(e.name) &&
+      e.name !== Case.snake(e.name)
+    ) {
+      this._report(JsiiDiagnostic.JSII_8004_SUBMOULE_NAME_CASING, exportDeclH.resolve(this.project)?.name, e.name);
+    }
+  }
+
+  /**
+   * The fqns to register each exported type under. A type of this assembly gets its canonical fqn first, and then an
+   * entry for each other module that exports it. A type of a dependency that a module re-exports (`export * from
+   * 'dependency'`) is registered under that module's fqn, while references to it still point at the dependency.
+   */
+  private _typeRegistrations(walk: ExportWalk): TypeRegistration[] {
+    const registrations: TypeRegistration[] = [];
+    for (const exports of walk.candidates.values()) {
+      registrations.push(...this._registrationsOfType(exports));
+    }
     // @TODO(NEXT): the assembly declares the dependency's type a second time, as on main
     // (https://github.com/aws/jsii-compiler/issues/2951). After 7.1's first release: leave re-exported dependency
     // types out of the assembly.
-    for (const c of foreignCandidates) {
+    for (const c of walk.foreignCandidates) {
       const fqn = `${c.prefix}.${c.sym.name}`;
-      if (visitedByStrada(c.aliasDeclH) && !registrations.some((r) => r.fqn === fqn)) {
+      if (this._isVisitedExport(c.aliasDeclH) && !registrations.some((r) => r.fqn === fqn)) {
         registrations.push({ sym: c.sym, name: c.sym.name, fqn, seq: c.seq, foreign: true });
       }
     }
-    // Batch-prefetch docs for all candidate type symbols (used by the
-    // isInternal/shouldStrip checks inside _registerType).
+    return registrations;
+  }
+
+  /**
+   * The registrations of one type of this assembly: its canonical fqn, then one entry for each other module that
+   * exports it, as jsii on TypeScript 6 gives (for example `aws_docdb` re-exporting `aws_rds.CaCertificate`). A type
+   * is named after its declaration, also when it is exported under another name (`export { X as Y }` gives `X`).
+   */
+  private _registrationsOfType(exports: readonly LocalTypeExport[]): TypeRegistration[] {
+    const best = this._canonicalExport(exports);
+    // @TODO(NEXT): after `export { X as Y }`, the package does not export `X`, so bindings cannot load it
+    // (https://github.com/aws/jsii-compiler/issues/3033). After 7.1's first release, name the entry after the
+    // export (`best.name`, `c.name`) or report renamed re-exports as an error.
+    const name = best.sym.name;
+    const bestFqn = `${best.prefix}.${name}`;
+    const registrations: TypeRegistration[] = [{ sym: best.sym, name, fqn: bestFqn, seq: best.seq }];
+    const fqns = new Set<string>([bestFqn]);
+    for (const c of exports) {
+      // @TODO(NEXT): copies of one class under several fqns share one runtime class, which carries only one fqn.
+      // After 7.1's first release, keep one entry per type at its canonical fqn, and treat every re-export (through a
+      // local import or with a module specifier) the same way.
+      if (c === best || !this._isVisitedExport(c.aliasDeclH)) {
+        continue;
+      }
+      const fqn = `${c.prefix}.${name}`;
+      // A type exported more than once under one fqn is visited once (main visits it once per export, and logs it
+      // each time: https://github.com/aws/jsii-compiler/issues/3151). Only the verbose log differs.
+      if (fqns.has(fqn)) {
+        continue;
+      }
+      fqns.add(fqn);
+      registrations.push({ sym: c.sym, name, fqn, seq: c.seq });
+    }
+    return registrations;
+  }
+
+  /**
+   * The export that gives a type its canonical fqn: the export from the module whose directory holds the declaration,
+   * the deepest one when there are several. A file that is itself a submodule (`export * as ns from './file'`) gives
+   * its types that submodule's fqn, even when another module in the same directory exports them too.
+   */
+  private _canonicalExport(exports: readonly LocalTypeExport[]): LocalTypeExport {
+    let best = exports[0];
+    let bestLen = -1;
+    for (const c of exports) {
+      const declPath = c.sym.declarations?.[0]?.path ?? '';
+      const dir = c.moduleDir.endsWith('/') ? c.moduleDir : c.moduleDir + '/';
+      const len = declPath.startsWith(dir) ? dir.length : -1;
+      if (len > bestLen) {
+        bestLen = len;
+        best = c;
+      }
+    }
+    return exports.find((c) => c.moduleFile != null && c.moduleFile === c.sym.declarations?.[0]?.path) ?? best;
+  }
+
+  /**
+   * Whether jsii on TypeScript 6 visits an export: a direct export, or `export { X } from '...'`. It drops an export
+   * through a local import (`import { X } ...; export { X };`), because that export resolves to an import specifier,
+   * which its visitor does not handle.
+   */
+  private _isVisitedExport(aliasDeclH: any): boolean {
+    if (aliasDeclH == null) {
+      return true;
+    }
+    if (aliasDeclH.kind !== this.ts.SyntaxKind.ExportSpecifier) {
+      return false;
+    }
+    return aliasDeclH.resolve(this.project)?.parent?.parent?.moduleSpecifier != null;
+  }
+
+  /**
+   * Register the types. A type's canonical fqn is registered before its other fqns, because references resolve to the
+   * first registration of a symbol. Then the types are put in the order their exports were seen, and nested types stay
+   * right after their parent.
+   */
+  private _registerTypes(registrations: readonly TypeRegistration[]): void {
+    // Read the docs and the nested types of all the types in a few requests. `_registerType` needs them.
     this._prefetchDocs(registrations.map((r) => r.sym));
     this._prefetchNestedTypes(registrations.map((r) => r.sym));
-    // Register canonical fqns first (references resolve to the first registration of a symbol), then visit the
-    // types in the order their exports were seen; nested types stay right after their parent.
     for (const r of registrations) {
       const start = this.exported.length;
       this.registeringSeq = r.seq;
@@ -1582,8 +1661,6 @@ export class Assembler {
       .sort((x, y) => (this.exportedSeq.get(x.entry) ?? 0) - (this.exportedSeq.get(y.entry) ?? 0) || x.index - y.index)
       .map(({ entry }) => entry);
     this.exported.splice(0, this.exported.length, ...visitOrder);
-    // The walk is logged by position (a stable sort keeps the order the lines were made in).
-    this.walkTrace.sort((x, y) => x.pos - y.pos);
   }
 
   /** A line of the walk over the exports, in the namespace `prefix` (an fqn prefix) at position `pos`. */
