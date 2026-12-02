@@ -58,6 +58,18 @@ describe('jsii compile', () => {
     expect(result.stdout).toContain('❌ Failed with errors');
   });
 
+  // https://github.com/aws/jsii-compiler/issues/2980
+  test('does not write the assembly when TypeScript reports errors', async () => {
+    const dir = project({ 'index.ts': "export class Klass {}\nexport const n: number = 'a';" });
+
+    const result = await runCli(dir);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('Compilation errors prevented the JSII assembly from being created');
+    expect(result.stdout).toContain('TS2322');
+    expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(false);
+  });
+
   test('reports diagnostics from the project info', async () => {
     const dir = project({}, { peerDependencies: { 'does-not-matter': '*' }, dependencies: {} });
 
@@ -610,17 +622,6 @@ describe('jsii --version', () => {
 // These tests document current behavior that looks wrong. Each one references the issue that describes it.
 describe('current behavior that is reported as an issue', () => {
   const run = (dir: string, ...args: string[]) => runCli(dir, ...args);
-
-  // https://github.com/aws/jsii-compiler/issues/2980
-  test('the assembly is written although compilation errors prevented it from being created', async () => {
-    const dir = project({ 'index.ts': "export class Klass {}\nexport const n: number = 'a';" });
-
-    const result = await run(dir);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain('Compilation errors prevented the JSII assembly from being created');
-    expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(true);
-  });
 
   // https://github.com/aws/jsii-compiler/issues/2981
   test('--fail-on-warnings with only warnings reports errors', async () => {
