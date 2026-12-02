@@ -246,26 +246,7 @@ export function prependStatements(
   added: readonly string[],
 ): Insertion[] {
   const statements: any[] = jsSource.statements;
-  const isDirective = (s: any) => s?.kind === k.ExpressionStatement && s.expression.kind === k.StringLiteral;
-  const tsDirectives: string[] = [];
-  for (const s of tsSource.statements) {
-    if (!isDirective(s)) {
-      break;
-    }
-    tsDirectives.push(s.getText(tsSource));
-  }
-  const isPreamble = (s: any) => {
-    const text: string = s.getText(jsSource);
-    return (
-      text === '"use strict";' ||
-      /^var __\w+ = \(this && this\.__\w+\)/.test(text) ||
-      /^var _[\w$]+(?:, _[\w$]+)*;$/.test(text) ||
-      text.startsWith('Object.defineProperty(exports, "__esModule"') ||
-      /^exports\.[\w$]+ = (exports\.[\w$]+ = )*void 0;$/.test(text) ||
-      /^exports\.[\w$]+ = [A-Za-z_$][\w$]*;$/.test(text)
-    );
-  };
-
+  const tsDirectives = prologueDirectives(tsSource, k);
   const edits: Insertion[] = [];
   const moved: string[] = [];
   // The comments before the first `.ts` statement were its leading comments; they are lost with it when that
@@ -288,8 +269,8 @@ export function prependStatements(
   let keptUseStrict = false;
   while (last + 1 < statements.length) {
     const s = statements[last + 1];
-    const fromSource = isDirective(s) && s.getText(jsSource) === tsDirectives[directive];
-    if (!fromSource && !isPreamble(s)) {
+    const fromSource = isDirective(s, k) && s.getText(jsSource) === tsDirectives[directive];
+    if (!fromSource && !isPreamble(s.getText(jsSource))) {
       break;
     }
     last++;
@@ -312,15 +293,49 @@ export function prependStatements(
 
   const at = last >= 0 ? skipWhitespace(jsText, statements[last].end) : statements[0].getStart(jsSource);
   edits.push({ offset: at, text: [...added, ...moved].map((line) => `${line}\n`).join('') });
+  edits.push(...trailingCommentsEdits(jsText, statements));
+  return edits;
+}
 
+/** Whether a statement is a directive, such as `"use strict";`. */
+function isDirective(statement: any, k: any): boolean {
+  return statement?.kind === k.ExpressionStatement && statement.expression.kind === k.StringLiteral;
+}
+
+/** The text of the prologue directives of a `.ts` file: the directives it starts with. */
+function prologueDirectives(tsSource: any, k: any): string[] {
+  const directives: string[] = [];
+  for (const s of tsSource.statements) {
+    if (!isDirective(s, k)) {
+      break;
+    }
+    directives.push(s.getText(tsSource));
+  }
+  return directives;
+}
+
+/** Whether the text of an emitted statement is part of the CommonJS preamble the emit puts at the top of the file. */
+function isPreamble(text: string): boolean {
+  return (
+    text === '"use strict";' ||
+    /^var __\w+ = \(this && this\.__\w+\)/.test(text) ||
+    /^var _[\w$]+(?:, _[\w$]+)*;$/.test(text) ||
+    text.startsWith('Object.defineProperty(exports, "__esModule"') ||
+    /^exports\.[\w$]+ = (exports\.[\w$]+ = )*void 0;$/.test(text) ||
+    /^exports\.[\w$]+ = [A-Za-z_$][\w$]*;$/.test(text)
+  );
+}
+
+/** The edit that drops the comments after the last statement, up to the `//# sourceMappingURL=` comment. */
+function trailingCommentsEdits(jsText: string, statements: readonly any[]): Insertion[] {
   const end = statements[statements.length - 1].end;
   const lineEnd = jsText.indexOf('\n', end);
   const mapComment = jsText.lastIndexOf('\n//# sourceMappingURL=');
   const tailEnd = mapComment >= lineEnd ? mapComment : jsText.length;
   if (lineEnd >= 0 && jsText.slice(lineEnd, tailEnd).trim() !== '') {
-    edits.push({ offset: lineEnd, length: tailEnd - lineEnd, text: mapComment >= lineEnd ? '' : '\n' });
+    return [{ offset: lineEnd, length: tailEnd - lineEnd, text: mapComment >= lineEnd ? '' : '\n' }];
   }
-  return edits;
+  return [];
 }
 
 /**
