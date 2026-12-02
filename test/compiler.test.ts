@@ -464,6 +464,29 @@ describe(Compiler, () => {
       expect(existsSync(join(sourceDir, 'lib', 'index.js'))).toBe(true);
     });
 
+    // https://github.com/aws/jsii-compiler/issues/2982
+    test('reports the TS18003 error of a user config that matches no input files', () => {
+      const { include, exclude, ...config } = tsconfigForNode18Strict();
+      writeFileSync(
+        join(sourceDir, tsconfigPath),
+        JSON.stringify({ ...config, compilerOptions: { ...config.compilerOptions, outDir: 'lib', rootDir: 'lib' } }),
+      );
+      mkdirSync(join(sourceDir, 'lib'));
+      writeFileSync(join(sourceDir, 'lib', 'index.ts'), 'export class MarkerA {}');
+      writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+      const compiler = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+        typeScriptConfig: tsconfigPath,
+      });
+
+      const result = compiler.emit();
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({ code: 18003, category: ts.DiagnosticCategory.Error }),
+      );
+      expect(result.emitSkipped).toBe(true);
+    });
+
     test('use user-provided config uses include and exclude', () => {
       mkdirSync(join(sourceDir, 'sub'));
       writeFileSync(
