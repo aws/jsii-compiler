@@ -2,7 +2,7 @@ import * as path from 'node:path';
 import * as ts from 'typescript';
 import { NO_INPUT_ERROR_CODES, TypeScriptConfig, TypeScriptConfigValidationRuleSet } from '.';
 import { convertForJson } from './compiler-options';
-import { formatDiagnostic, JsiiError } from '../utils';
+import { JsiiError } from '../utils';
 import generated from './rulesets/generated.public';
 import minimal from './rulesets/minimal.public';
 import strict from './rulesets/strict.public';
@@ -101,7 +101,11 @@ export function readTypeScriptConfig(configPath: string): TypeScriptConfig {
   const errors = extended.errors.filter((d) => !NO_INPUT_ERROR_CODES.has(d.code));
   if (errors.length > 0) {
     throw new JsiiError(
-      `Failed to read tsconfig at "${configPath}":\n${errors.map((d) => formatDiagnostic(d, basePath)).join('\n')}`,
+      `Failed to read tsconfig at "${configPath}":\n${ts.formatDiagnostics(errors, {
+        getCurrentDirectory: () => basePath,
+        getCanonicalFileName: (fileName) => fileName,
+        getNewLine: () => ts.sys.newLine,
+      })}`,
     );
   }
   // the tsconfig parser adds this in, but it is not an expected compilerOption

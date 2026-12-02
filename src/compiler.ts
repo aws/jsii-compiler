@@ -168,9 +168,7 @@ export class Compiler implements Emitter {
           ? { emitSkipped: true, diagnostics: validationDiagnostics }
           : this.consumeProgram(builderProgram.getProgram(), host.getDefaultLibLocation!());
 
-      for (const diag of emitResult.diagnostics.filter(
-        (d) => d.code === JSII_DIAGNOSTICS_CODE || validationDiagnostics.includes(d),
-      )) {
+      for (const diag of emitResult.diagnostics.filter((d) => d.code === JSII_DIAGNOSTICS_CODE)) {
         utils.logDiagnostic(diag, this.projectRoot);
       }
 

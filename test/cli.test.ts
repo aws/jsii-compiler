@@ -584,6 +584,15 @@ describe('colors', () => {
     expect(failed.stderr).toContain('[ERROR] Failed to load tsconfig at');
     expect(failed.stderr).not.toMatch(ANSI);
   });
+
+  test('are not used for config parse errors when the output is not a terminal', async () => {
+    const dir = project({ 'tsconfig.json': JSON.stringify({ extends: './missing.json' }) });
+    const result = await runCliOnTerminal(false, dir, 'validate-tsconfig');
+
+    expect(result.exitCode).toBe(-1);
+    expect(result.stderr).toContain('TS5083');
+    expect(result.stderr).not.toMatch(ANSI);
+  });
 });
 
 describe('jsii --version', () => {
