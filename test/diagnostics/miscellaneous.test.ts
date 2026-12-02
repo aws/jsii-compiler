@@ -124,4 +124,12 @@ describe('JSII8001 code-style/enum-members-must-use-all-caps', () => {
       { message: 'Enum members must be ALL_CAPS. Rename "testpkg.Quoted.lower" to "LOWER"', line: 2, column: 3 },
     ]);
   });
+
+  // Known bug, see https://github.com/aws/jsii-compiler/issues/3338: the diagnostic should be on the member
+  // (line 5, column 3), but it is on the name of the first declaration.
+  test('is reported on the name of the first declaration when the enum is declared twice', () => {
+    expect(locationsOf8001("export enum Twice {\n  A = 'a',\n}\nexport enum Twice {\n  lower = 'x',\n}")).toEqual([
+      { message: 'Enum members must be ALL_CAPS. Rename "testpkg.Twice.lower" to "LOWER"', line: 1, column: 13 },
+    ]);
+  });
 });
