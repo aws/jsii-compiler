@@ -15,7 +15,7 @@ import { BASE_COMPILER_OPTIONS, convertForJson } from './tsconfig/compiler-optio
 import { TypeScriptConfigValidator } from './tsconfig/tsconfig-validator';
 import { ValidationError } from './tsconfig/validator';
 import * as utils from './utils';
-import { isSilenced } from './warnings';
+import { diagsHaveAbortableErrors } from './warnings';
 
 const LOG = log4js.getLogger('jsii/compiler');
 export const DIAGNOSTICS = 'diagnostics';
@@ -294,7 +294,7 @@ export class Compiler implements Emitter {
     const diagnostics = [...ts.getPreEmitDiagnostics(program)];
     let hasErrors = false;
 
-    if (!hasErrors && this.diagsHaveAbortableErrors(diagnostics)) {
+    if (!hasErrors && diagsHaveAbortableErrors(diagnostics, this.options.failOnWarnings)) {
       hasErrors = true;
       LOG.error('Compilation errors prevented the JSII assembly from being created');
     }
@@ -306,12 +306,17 @@ export class Compiler implements Emitter {
       stripDeprecatedAllowListFile: this.options.stripDeprecatedAllowListFile,
       addDeprecationWarnings: this.options.addDeprecationWarnings,
       compressAssembly: this.options.compressAssembly,
+      failOnWarnings: this.options.failOnWarnings,
     });
 
     try {
       // Like the log line above says, no assembly is created when TypeScript reported errors.
+      // Assembler also refuses to write when failOnWarnings turns its own warnings into abortable diagnostics.
       const assmEmit = assembler.emit({ writeAssembly: !hasErrors });
-      if (!hasErrors && (assmEmit.emitSkipped || this.diagsHaveAbortableErrors(assmEmit.diagnostics))) {
+      if (
+        !hasErrors &&
+        (assmEmit.emitSkipped || diagsHaveAbortableErrors(assmEmit.diagnostics, this.options.failOnWarnings))
+      ) {
         hasErrors = true;
         LOG.error('Type model errors prevented the JSII assembly from being created');
       }
@@ -333,7 +338,7 @@ export class Compiler implements Emitter {
     );
     diagnostics.push(...emit.diagnostics);
 
-    if (!hasErrors && (emit.emitSkipped || this.diagsHaveAbortableErrors(emit.diagnostics))) {
+    if (!hasErrors && (emit.emitSkipped || diagsHaveAbortableErrors(emit.diagnostics, this.options.failOnWarnings))) {
       hasErrors = true;
       LOG.error('Compilation errors prevented the JSII assembly from being created');
     }
@@ -354,7 +359,7 @@ export class Compiler implements Emitter {
     }
 
     diagnostics.push(...this.configDiagnostics);
-    if (!hasErrors && this.diagsHaveAbortableErrors(this.configDiagnostics)) {
+    if (!hasErrors && diagsHaveAbortableErrors(this.configDiagnostics, this.options.failOnWarnings)) {
       hasErrors = true;
     }
 
@@ -594,14 +599,6 @@ export class Compiler implements Emitter {
       }
       throw e;
     }
-  }
-
-  private diagsHaveAbortableErrors(diags: readonly ts.Diagnostic[]) {
-    return diags.some(
-      (d) =>
-        d.category === ts.DiagnosticCategory.Error ||
-        (this.options.failOnWarnings && d.category === ts.DiagnosticCategory.Warning && !isSilenced(d)),
-    );
   }
 }
 

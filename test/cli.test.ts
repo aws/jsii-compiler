@@ -70,6 +70,18 @@ describe('jsii compile', () => {
     expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(false);
   });
 
+  // https://github.com/aws/jsii-compiler/issues/3337
+  test('does not write the assembly when --fail-on-warnings fails on warnings only', async () => {
+    const dir = project({ 'README.md': null });
+
+    const result = await runCli(dir, '--fail-on-warnings');
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('Type model errors prevented the JSII assembly from being created');
+    expect(result.stdout).toContain('JSII0003');
+    expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(false);
+  });
+
   test('reports diagnostics from the project info', async () => {
     const dir = project({}, { peerDependencies: { 'does-not-matter': '*' }, dependencies: {} });
 
