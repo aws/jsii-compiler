@@ -57,6 +57,53 @@ interface UniqueName {
   name?: string;
 }
 
+/** A heritage clause being rewritten: its keyword (`extends` or `implements`) and its types. */
+interface RewrittenClause {
+  readonly token: number;
+  readonly types: HeritageEntry[];
+}
+
+/** A class or interface of the `.d.ts` whose heritage clauses change. */
+interface HeritageTarget {
+  /** Its declaration in the `.ts` file, when it is known. */
+  readonly source: any;
+  /** In the order they are applied. */
+  readonly transformations: HeritageTransformation[];
+}
+
+/** Add `entry` to the clause of `token`, which then comes last. A missing clause is made. */
+function addToClause(clauses: readonly RewrittenClause[], token: number, entry: HeritageEntry): RewrittenClause[] {
+  const existing = clauses.find((c) => c.token === token);
+  return [...clauses.filter((c) => c !== existing), { token, types: [...(existing?.types ?? []), entry] }];
+}
+
+/** Remove the types at the positions `gone` (`clause:type`) of the `.ts` file, and the clauses left empty. */
+function removeFromClauses(clauses: readonly RewrittenClause[], gone: Set<string | undefined>): RewrittenClause[] {
+  return clauses.flatMap((c) => {
+    const types = c.types.filter((t) => t.original == null || !gone.has(t.original));
+    return types.length === c.types.length ? [c] : types.length === 0 ? [] : [{ ...c, types }];
+  });
+}
+
+/**
+ * Name the imports added for `uniqueNames`, in the order they were added, as the TypeScript printer's `makeUniqueName`
+ * does: `<base>_<n>`, with the first `n` that no identifier of the source file has.
+ */
+function nameUniqueNames(tsSource: any, uniqueNames: readonly UniqueName[]): void {
+  const taken = identifiersOf(
+    typeof tsSource.text === 'string' ? tsSource.text : fs.readFileSync(tsSource.fileName, 'utf8'),
+  );
+  for (const unique of uniqueNames) {
+    const base = unique.base.endsWith('_') ? unique.base : `${unique.base}_`;
+    let n = 1;
+    while (taken.has(`${base}${n}`)) {
+      n++;
+    }
+    unique.name = `${base}${n}`;
+    taken.add(unique.name);
+  }
+}
+
 /** Applies a `DeclarationsStripping` to the emitted `.d.ts` files. */
 export class DeclarationsStripper {
   private prepared?: {
@@ -224,9 +271,44 @@ export class DeclarationsStripper {
     if (transformations.length === 0) {
       return [];
     }
+    const contextModule = withoutExtension(path.resolve(tsSource.fileName));
+    const uniqueNames: UniqueName[] = [];
+    const rewritten = this.heritageTargets(dts, transformations, removedHere, removed).map(([node, target]) => ({
+      node,
+      clauses: this.rewriteClauses(text, dts, node, target, contextModule, uniqueNames),
+    }));
+    nameUniqueNames(tsSource, uniqueNames);
+
+    const edits: Insertion[] = [];
+    if (uniqueNames.length > 0) {
+      edits.push({
+        offset: statementsStart(text, dts),
+        text: uniqueNames.map((u) => `import * as ${u.name} from ${JSON.stringify(u.importFrom)};\n`).join(''),
+      });
+    }
+    for (const { node, clauses } of rewritten) {
+      edits.push(this.clausesEdit(text, node, clauses));
+    }
+    return edits;
+  }
+
+  /**
+   * The classes and interfaces of the `.d.ts` that the transformations target, in the order of the file. A
+   * transformation applies to every class and interface of the same name (declaration merging), and each target gets
+   * its transformations in the order they are applied, as with the TypeScript 6 transformer.
+   */
+  private heritageTargets(
+    dts: any,
+    transformations: readonly HeritageTransformation[],
+    removedHere: Set<any>,
+    removed: Set<any>,
+  ): Array<[any, HeritageTarget]> {
     const k = this.ts.SyntaxKind;
-    // Classic: the transformer visits the declarations in order and applies the transformations that target each.
-    const targets = new Map<any, { source: any; transformations: HeritageTransformation[] }>();
+    const merged = (scope: any[] | undefined, name: string) =>
+      (scope ?? []).filter(
+        (n) => [k.ClassDeclaration, k.InterfaceDeclaration].includes(n.kind) && n.name?.text === name,
+      );
+    const targets = new Map<any, HeritageTarget>();
     for (const transformation of transformations) {
       if (removed.has(transformation.target)) {
         continue;
@@ -235,13 +317,8 @@ export class DeclarationsStripper {
       if (located == null) {
         continue;
       }
-      // Classic: a transformation applies to every class and interface of the same name (declaration merging).
-      const merged = (scope: any[] | undefined, name: string) =>
-        (scope ?? []).filter(
-          (n) => [k.ClassDeclaration, k.InterfaceDeclaration].includes(n.kind) && n.name?.text === name,
-        );
       const emitted = merged(located.parent.statements, located.name.text);
-      // The source declaration of each, in the same order (the emit keeps it).
+      // The source declaration of each, in the same order, because the emit keeps it.
       const sources = merged(transformation.target.parent?.statements, transformation.target.name?.text);
       for (const [i, node] of emitted.entries()) {
         if (removedHere.has(node) || [...ancestors(node)].some((a) => removedHere.has(a))) {
@@ -255,118 +332,111 @@ export class DeclarationsStripper {
         targets.get(node)!.transformations.push(transformation);
       }
     }
-    const ordered = [...targets.entries()].sort(([l], [r]) => l.pos - r.pos);
-    const contextModule = withoutExtension(path.resolve(tsSource.fileName));
-    const uniqueNames: UniqueName[] = [];
-    const rewritten: Array<{ node: any; clauses: Array<{ token: number; types: HeritageEntry[] }> }> = [];
-    for (const [node, { source, transformations: own }] of ordered) {
-      // shortcut: the stripped interfaces are found in the targeted declaration only (their `types` are of that one);
-      // find them in the merged declarations too if that ever matters.
-      const sourceIndex = new Map<any, string>();
-      for (const [ci, clause] of (source?.heritageClauses ?? []).entries()) {
-        for (const [ti, t] of clause.types.entries()) {
-          sourceIndex.set(t, `${ci}:${ti}`);
-        }
-      }
-      let clauses: Array<{ token: number; types: HeritageEntry[] }> = (node.heritageClauses ?? []).map(
-        (clause: any, ci: number) => ({
-          token: clause.token,
-          types: clause.types.map((t: any, ti: number) => ({
-            text: text.slice(t.getStart(dts), t.end),
-            original: `${ci}:${ti}`,
-          })),
-        }),
-      );
-      for (const transformation of own) {
-        switch (transformation.kind) {
-          case 'replaceBase': {
-            // Only the stripped base changes, in place; the other types of the clause stay.
-            const stripped = new Set(transformation.types.map((t) => sourceIndex.get(t)));
-            const clause = clauses.find((c) => c.token === k.ExtendsKeyword);
-            const old = clause?.types.find((t) => t.original != null && stripped.has(t.original));
-            if (clause == null || old == null) {
-              break;
-            }
-            const entry = transformation.type != null ? this.reference(transformation.type, contextModule) : undefined;
-            if (entry?.unique != null) {
-              uniqueNames.push(entry.unique);
-            }
-            const types = clause.types.flatMap((t) => (t !== old ? [t] : entry != null ? [entry] : []));
-            clauses = clauses.flatMap((c) => (c !== clause ? [c] : types.length > 0 ? [{ ...c, types }] : []));
-            break;
-          }
-          case 'addInterface': {
-            const token = node.kind === k.ClassDeclaration ? k.ImplementsKeyword : k.ExtendsKeyword;
-            const existing = clauses.find((c) => c.token === token);
-            const entry = this.reference(transformation.type, contextModule);
-            clauses = [...clauses.filter((c) => c !== existing), { token, types: [...(existing?.types ?? []), entry] }];
-            if (entry.unique != null) {
-              uniqueNames.push(entry.unique);
-            }
-            break;
-          }
-          case 'removeInterface': {
-            const gone = new Set(transformation.types.map((t) => sourceIndex.get(t)));
-            clauses = clauses.flatMap((c) => {
-              const types = c.types.filter((t) => t.original == null || !gone.has(t.original));
-              return types.length === c.types.length ? [c] : types.length === 0 ? [] : [{ ...c, types }];
-            });
-            break;
-          }
-        }
-      }
-      rewritten.push({ node, clauses });
-    }
+    return [...targets.entries()].sort(([l], [r]) => l.pos - r.pos);
+  }
 
-    // The printer names the imports it adds in the order they were added.
-    const taken = identifiersOf(
-      typeof tsSource.text === 'string' ? tsSource.text : fs.readFileSync(tsSource.fileName, 'utf8'),
-    );
-    const nameOf = (unique: UniqueName) => {
-      // Classic `makeUniqueName`: `<base>_<n>`, the first n that no identifier of the source file has.
-      const base = unique.base.endsWith('_') ? unique.base : `${unique.base}_`;
-      let n = 1;
-      while (taken.has(`${base}${n}`)) {
-        n++;
+  /** The heritage clauses of a target of the `.d.ts` after its transformations. */
+  private rewriteClauses(
+    text: string,
+    dts: any,
+    node: any,
+    target: HeritageTarget,
+    contextModule: string,
+    uniqueNames: UniqueName[],
+  ): RewrittenClause[] {
+    // shortcut: the stripped interfaces are found in the targeted declaration only (their `types` are of that one);
+    // find them in the merged declarations too if that ever matters.
+    const sourcePositions = new Map<any, string>();
+    for (const [ci, clause] of (target.source?.heritageClauses ?? []).entries()) {
+      for (const [ti, t] of clause.types.entries()) {
+        sourcePositions.set(t, `${ci}:${ti}`);
       }
-      unique.name = `${base}${n}`;
-      taken.add(unique.name);
-    };
-    for (const unique of uniqueNames) {
-      nameOf(unique);
     }
-
-    const edits: Insertion[] = [];
-    if (uniqueNames.length > 0) {
-      edits.push({
-        offset: statementsStart(text, dts),
-        text: uniqueNames.map((u) => `import * as ${u.name} from ${JSON.stringify(u.importFrom)};\n`).join(''),
-      });
+    let clauses: RewrittenClause[] = (node.heritageClauses ?? []).map((clause: any, ci: number) => ({
+      token: clause.token,
+      types: clause.types.map((t: any, ti: number) => ({
+        text: text.slice(t.getStart(dts), t.end),
+        original: `${ci}:${ti}`,
+      })),
+    }));
+    const positionsOf = (types: readonly any[]) => new Set(types.map((t) => sourcePositions.get(t)));
+    const k = this.ts.SyntaxKind;
+    for (const transformation of target.transformations) {
+      switch (transformation.kind) {
+        case 'replaceBase':
+          clauses = this.replaceBase(
+            clauses,
+            positionsOf(transformation.types),
+            transformation.type,
+            contextModule,
+            uniqueNames,
+          );
+          break;
+        case 'addInterface': {
+          const token = node.kind === k.ClassDeclaration ? k.ImplementsKeyword : k.ExtendsKeyword;
+          clauses = addToClause(clauses, token, this.addReference(transformation.type, contextModule, uniqueNames));
+          break;
+        }
+        case 'removeInterface':
+          clauses = removeFromClauses(clauses, positionsOf(transformation.types));
+          break;
+      }
     }
-    for (const { node, clauses } of rewritten) {
-      const printed = clauses
-        .map(
-          (c) =>
-            `${c.token === k.ExtendsKeyword ? 'extends' : 'implements'} ${c.types
-              .map((t) => t.text ?? `${t.unique!.name}${t.tail}`)
-              .join(', ')}`,
-        )
-        .join(' ');
-      const typeParameters: any[] = node.typeParameters ?? [];
-      const start =
-        typeParameters.length > 0
-          ? text.indexOf('>', typeParameters[typeParameters.length - 1].end) + 1
-          : node.name.end;
-      const existing: any[] = node.heritageClauses ?? [];
-      const end = existing.length > 0 ? existing[existing.length - 1].end : start;
-      edits.push({ offset: start, length: end - start, text: printed !== '' ? ` ${printed}` : '' });
-    }
-    return edits;
+    return clauses;
   }
 
   /**
-   * Classic `Transformation.typeReference`: how a type is named in a heritage clause of the context module, and the
-   * `import * as` that declares that name.
+   * Replace the stripped base class in the `extends` clause with `type`, or remove it without one. Only the stripped
+   * base changes, in place, and the other types of the clause stay.
+   */
+  private replaceBase(
+    clauses: RewrittenClause[],
+    stripped: Set<string | undefined>,
+    type: HeritageReference | undefined,
+    contextModule: string,
+    uniqueNames: UniqueName[],
+  ): RewrittenClause[] {
+    const clause = clauses.find((c) => c.token === this.ts.SyntaxKind.ExtendsKeyword);
+    const old = clause?.types.find((t) => t.original != null && stripped.has(t.original));
+    if (clause == null || old == null) {
+      return clauses;
+    }
+    const entry = type != null ? this.addReference(type, contextModule, uniqueNames) : undefined;
+    const types = clause.types.flatMap((t) => (t !== old ? [t] : entry != null ? [entry] : []));
+    return clauses.flatMap((c) => (c !== clause ? [c] : types.length > 0 ? [{ ...c, types }] : []));
+  }
+
+  /** `reference`, and the generated name it needs is recorded in `uniqueNames`. */
+  private addReference(type: HeritageReference, contextModule: string, uniqueNames: UniqueName[]): HeritageEntry {
+    const entry = this.reference(type, contextModule);
+    if (entry.unique != null) {
+      uniqueNames.push(entry.unique);
+    }
+    return entry;
+  }
+
+  /** The edit that replaces the heritage clauses of `node` with `clauses`. */
+  private clausesEdit(text: string, node: any, clauses: readonly RewrittenClause[]): Insertion {
+    const k = this.ts.SyntaxKind;
+    const printed = clauses
+      .map(
+        (c) =>
+          `${c.token === k.ExtendsKeyword ? 'extends' : 'implements'} ${c.types
+            .map((t) => t.text ?? `${t.unique!.name}${t.tail}`)
+            .join(', ')}`,
+      )
+      .join(' ');
+    const typeParameters: any[] = node.typeParameters ?? [];
+    const start =
+      typeParameters.length > 0 ? text.indexOf('>', typeParameters[typeParameters.length - 1].end) + 1 : node.name.end;
+    const existing: any[] = node.heritageClauses ?? [];
+    const end = existing.length > 0 ? existing[existing.length - 1].end : start;
+    return { offset: start, length: end - start, text: printed !== '' ? ` ${printed}` : '' };
+  }
+
+  /**
+   * How a type is named in a heritage clause of the context module, and the `import * as` that declares that name.
+   * This is how the TypeScript 6 transformer names it (`Transformation.typeReference`).
    */
   private reference(type: HeritageReference, contextModule: string): HeritageEntry {
     if ('fqn' in type) {
