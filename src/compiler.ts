@@ -901,10 +901,10 @@ class ProjectBuild {
     }
     const assembled = this.assemble();
 
-    // @TODO(NEXT): `.jsii` is written even when TypeScript reported errors, while the log says "Compilation errors
-    // prevented the JSII assembly from being created" (aws/jsii-compiler#2980). After 7.1's first release: also
-    // require `!tsHasErrors`.
-    const assemblyToWrite = assembled.assembly != null && !assembled.jsiiFailed ? assembled.assembly : undefined;
+    // As the "Compilation errors prevented the JSII assembly from being created" line says, no `.jsii` is written when
+    // TypeScript reported errors. The type model is still checked, and its diagnostics are reported.
+    const assemblyToWrite =
+      assembled.assembly != null && !assembled.jsiiFailed && !this.tsHasErrors ? assembled.assembly : undefined;
     const filesFromWorker = this.startAssemblyFiles(assemblyToWrite);
     const emit = this.emit(assembled);
     this.writeAssemblyFile(assemblyToWrite, filesFromWorker);
