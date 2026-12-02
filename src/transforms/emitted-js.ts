@@ -234,10 +234,9 @@ export function dropCommentsBeforeClose(
  *   top of the file) move after them too, and comments at the end of the file are
  *   dropped (their positions are lost with the new statement list).
  */
-// @TODO(NEXT): moving the prologue directives (they stop being directives), moving or dropping the header comments
-// and dropping the comments at the end of the file are side effects of TypeScript 6 printing a new statement list.
-// After 7.1's first release, insert the added statements after the preamble and leave directives and comments where
-// the emit put them.
+// @TODO(NEXT): the moved directives and header comments, and the dropped comments at the end of the file, are side
+// effects of TypeScript 6 printing a new statement list. After 7.1's first release, insert the added statements after
+// the preamble, and leave directives and comments where the emit put them.
 export function prependStatements(
   jsText: string,
   jsSource: any,
