@@ -309,7 +309,8 @@ export class Compiler implements Emitter {
     });
 
     try {
-      const assmEmit = assembler.emit();
+      // Like the log line above says, no assembly is created when TypeScript reported errors.
+      const assmEmit = assembler.emit({ writeAssembly: !hasErrors });
       if (!hasErrors && (assmEmit.emitSkipped || this.diagsHaveAbortableErrors(assmEmit.diagnostics))) {
         hasErrors = true;
         LOG.error('Type model errors prevented the JSII assembly from being created');
