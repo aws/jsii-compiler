@@ -646,6 +646,10 @@ export class Assembler implements Emitter {
 
       const depRoot = packageRoot(resolved.resolvedModule.resolvedFileName);
 
+      // Record the dependency's types that are exported under their own name, so references to them resolve. tsc
+      // emits `class X {} export { X };` as `declare class X {} export { X };`, with no export modifier (#3157).
+      this._collectEntryPointExports(depMod);
+
       for (const symbol of this._typeChecker.getExportsOfModule(depMod)) {
         this._registerNamespaces(symbol, depRoot);
       }
