@@ -66,10 +66,9 @@ function _defaultValidations(): ValidationFunction[] {
       const enumNode = bindings.getEnumRelatedNode(type);
       for (const member of type.members) {
         if (member.name && !isConstantCase(member.name)) {
-          const memberNode = enumNode?.members.find(({ name }) => {
-            const memberName = ts.isStringLiteral(name) ? name.text : name.getText();
-            return memberName === member.name;
-          });
+          // Search all merged enum declarations — getEnumRelatedNode only keeps the first
+          // (https://github.com/aws/jsii-compiler/issues/3338).
+          const memberNode = findEnumMemberInMergedDeclarations(enumNode, member.name);
           diagnostic(
             JsiiDiagnostic.JSII_8001_ALL_CAPS_ENUM_MEMBERS.create(
               memberNode?.name ?? declarationName(enumNode),
@@ -816,6 +815,47 @@ function _heritageTypeName(typeNode: ts.ExpressionWithTypeArguments): string | u
 
 function _isEmpty(array: undefined | any[]): array is undefined {
   return array == null || array.length === 0;
+}
+
+/**
+ * Find an enum member across declaration-merged `enum` blocks.
+ * `getEnumRelatedNode` only stores the first declaration, so members that live
+ * only on a later merged declaration would otherwise fall back to the enum name.
+ */
+function findEnumMemberInMergedDeclarations(
+  enumNode: ts.EnumDeclaration | undefined,
+  memberName: string,
+): ts.EnumMember | undefined {
+  if (enumNode == null) {
+    return undefined;
+  }
+
+  const matchMember = (decl: ts.EnumDeclaration): ts.EnumMember | undefined =>
+    decl.members.find(({ name }) => {
+      const text = ts.isStringLiteral(name) ? name.text : name.getText();
+      return text === memberName;
+    });
+
+  const inFirst = matchMember(enumNode);
+  if (inFirst) {
+    return inFirst;
+  }
+
+  // Merged enums share one symbol; walk all EnumDeclaration nodes on that symbol.
+  const symbol =
+    (enumNode as ts.EnumDeclaration & { symbol?: ts.Symbol }).symbol ??
+    (enumNode.name as ts.Identifier & { symbol?: ts.Symbol }).symbol;
+  for (const decl of symbol?.declarations ?? []) {
+    if (!ts.isEnumDeclaration(decl) || decl === enumNode) {
+      continue;
+    }
+    const found = matchMember(decl);
+    if (found) {
+      return found;
+    }
+  }
+
+  return undefined;
 }
 
 /**
