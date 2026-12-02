@@ -162,9 +162,13 @@ export class Assembler implements Emitter {
   /**
    * Attempt emitting the JSII assembly for the program.
    *
+   * @param options.writeAssembly whether to write `.jsii` when the assembly is valid. The compiler passes `false`
+   *        when TypeScript already reported errors, so that no assembly is written for a program that failed to
+   *        compile. The type model is still checked, and its diagnostics are still returned.
+   *
    * @return the result of the assembly emission.
    */
-  public emit(): ts.EmitResult {
+  public emit(options: { readonly writeAssembly?: boolean } = {}): ts.EmitResult {
     if (this.projectInfo.name.includes('.')) {
       this._diagnostics.push(JsiiDiagnostic.JSII_0009_PACKAGE_NAME_CONTAINS_DOT.createDetached(this.projectInfo.name));
     }
@@ -308,7 +312,7 @@ export class Assembler implements Emitter {
       assembly.usedFeatures = _assemblyFeatures(this.usedFeatures);
     }
 
-    if (!validationResult.emitSkipped) {
+    if (!validationResult.emitSkipped && options.writeAssembly !== false) {
       const zipped = writeAssembly(this.projectInfo.projectRoot, _fingerprint(assembly), {
         compress: this.compressAssembly ?? false,
       });
