@@ -156,8 +156,52 @@ describe('deprecated classes in the inheritance chain', () => {
     `);
   });
 
+  test('are replaced by their base class when the subclass also implements an interface', () => {
+    const result = strip(`
+      export class Base {}
+      export interface IThing {}
+      ${DEPRECATED}
+      export class Dep extends Base {}
+      export class C extends Dep implements IThing {}
+    `);
+
+    expect(result.assembly.types!['testpkg.C']).toHaveProperty('base', 'testpkg.Base');
+    expect(declarations(result)).toMatchInlineSnapshot(`
+      "export declare class Base {
+      }
+      export interface IThing {
+      }
+      export declare class C extends Base implements IThing {
+      }
+      "
+    `);
+  });
+
+  test('are replaced in a merged class and interface that extends them', () => {
+    const result = strip(`
+      export class Base {}
+      export interface IThing {}
+      ${DEPRECATED}
+      export class Dep extends Base {}
+      export class M {}
+      export interface M extends Dep, IThing {}
+    `);
+
+    expect(declarations(result)).toMatchInlineSnapshot(`
+      "export declare class Base {
+      }
+      export interface IThing {
+      }
+      export declare class M {
+      }
+      export interface M extends Base, IThing {
+      }
+      "
+    `);
+  });
+
   describe('that extend types from a dependency', () => {
-    function compileWithDependency(callback: (consumer: ReturnType<typeof strip>) => void) {
+    function compileWithDependency(callback: (consumer: ReturnType<typeof strip>) => void, dependencyName = 'foreign') {
       TestWorkspace.withWorkspace((ws) => {
         ws.addDependency(
           compileJsiiForTest(
@@ -165,18 +209,21 @@ describe('deprecated classes in the inheritance chain', () => {
               export class ForeignBase {}
               export interface IForeign {}
             `,
-            { packageJson: { name: 'foreign' } },
+            { packageJson: { name: dependencyName } },
           ),
         );
         const consumer = compileJsiiForTest(
           `
-            import { ForeignBase, IForeign } from 'foreign';
+            import { ForeignBase, IForeign } from '${dependencyName}';
             ${DEPRECATED}
             export class Old extends ForeignBase implements IForeign {}
             export class Leaf extends Old {}
             export class OnlyInterface implements IForeign {}
           `,
-          { compilationDirectory: ws.rootDirectory, packageJson: { dependencies: { foreign: '0.0.1' } } },
+          {
+            compilationDirectory: ws.rootDirectory,
+            packageJson: { dependencies: { [dependencyName]: '0.0.1' } },
+          },
           { stripDeprecated: true },
         );
         callback(consumer);
@@ -202,6 +249,31 @@ describe('deprecated classes in the inheritance chain', () => {
         expect(dts).toContain(`import * as ${namespace} from "foreign";`);
       });
     });
+
+    test('get a valid namespace name for a scoped package', () => {
+      compileWithDependency((consumer) => {
+        const dts = declarations(consumer);
+        expect(dts).toContain('import * as scope_foreign_1 from "@scope/foreign";');
+        expect(dts).toContain('export declare class Leaf extends scope_foreign_1.ForeignBase');
+      }, '@scope/foreign');
+    });
+  });
+
+  test('get a valid namespace name for a base class from a file whose name is not an identifier', () => {
+    const result = strip({
+      'index.ts': `
+        import { Base } from './my-base';
+        export * from './my-base';
+        ${DEPRECATED}
+        export class Old extends Base {}
+        export class Leaf extends Old {}
+      `,
+      'my-base.ts': 'export class Base {}',
+    });
+
+    const dts = declarations(result);
+    expect(dts).toContain('import * as my_base_1 from "./my-base";');
+    expect(dts).toContain('export declare class Leaf extends my_base_1.Base');
   });
 });
 

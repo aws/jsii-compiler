@@ -43,6 +43,13 @@ describe('formatCompilationSummary', () => {
     expect(result).toContain('Time: 0.50s');
   });
 
+  test('failed with only warnings, which --fail-on-warnings treats as errors', () => {
+    const result = formatCompilationSummary([makeDiag(DiagnosticCategory.Warning)], true, 500);
+    expect(result).toContain('❌ Failed with warnings treated as errors');
+    expect(result).not.toContain('Failed with errors');
+    expect(result).toContain('Errors: 0 | Warnings: 1');
+  });
+
   test('shows silenced warning count', () => {
     silencedWarnings.add(5018);
     const diags = [

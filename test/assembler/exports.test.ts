@@ -21,10 +21,12 @@ describe('re-exports that TypeScript cannot resolve', () => {
 });
 
 describe('"export =" in the entry point', () => {
-  test('of a namespace with only a declaration exports no type', () => {
+  test('of a namespace with only a declaration exports what the namespace contains', () => {
+    // The members of a declared namespace are exported without the keyword, see
+    // https://github.com/aws/jsii-compiler/issues/3157
     const result = compileJsiiForTest('declare namespace ns { class A {} } export = ns;');
 
-    expect(result.assembly.types ?? {}).toEqual({});
+    expect(Object.keys(result.assembly.types!)).toEqual(['testpkg.A']);
   });
 
   test('of a class merged with a namespace exports what the namespace contains, not the class', () => {

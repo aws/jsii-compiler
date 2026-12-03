@@ -562,7 +562,7 @@ class Transformation {
 
     if (typeof type === 'string') {
       const [root, ...tail] = type.split('.');
-      const syntheticImportName = ts.factory.createUniqueName(root);
+      const syntheticImportName = ts.factory.createUniqueName(namespaceImportName(root));
       syntheticImport = ts.factory.createImportDeclaration(
         undefined /* decorators */,
         ts.factory.createImportClause(false, undefined, ts.factory.createNamespaceImport(syntheticImportName)),
@@ -584,7 +584,7 @@ class Transformation {
           ts.factory.createIdentifier(root) as ts.Expression,
         );
       } else {
-        const syntheticImportName = ts.factory.createUniqueName(basename(typeSource));
+        const syntheticImportName = ts.factory.createUniqueName(namespaceImportName(basename(typeSource)));
         syntheticImport = ts.factory.createImportDeclaration(
           undefined /* modifiers */,
           ts.factory.createImportClause(false, undefined, ts.factory.createNamespaceImport(syntheticImportName)),
@@ -784,4 +784,12 @@ function setTypeMembers(x: UnionTypeReference | IntersectionTypeReference) {
   } else {
     return x.intersection.types;
   }
+}
+
+/**
+ * Makes a valid identifier for a namespace import of a package or file, such as `scope_pkg` for `@scope/pkg` or
+ * `my_file` for `my-file`.
+ */
+function namespaceImportName(moduleName: string): string {
+  return moduleName.replace(/^@/, '').replace(/\W/g, '_').replace(/^(\d)/, '_$1');
 }

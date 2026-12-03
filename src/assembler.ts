@@ -9,7 +9,7 @@ import * as log4js from 'log4js';
 import * as ts from 'typescript';
 
 import * as Case from './case';
-import { symbolIdentifier } from './common/symbol-id';
+import { fullyQualifiedName, symbolIdentifier } from './common/symbol-id';
 import { Directives } from './directives';
 import { getReferencedDocParams, parseSymbolDocumentation, TypeSystemHints } from './docs';
 import { Emitter } from './emitter';
@@ -36,6 +36,10 @@ import { diagsHaveAbortableErrors } from './warnings';
 const sortJson = require('sort-json');
 
 const LOG = log4js.getLogger('jsii/assembler');
+
+/** Symbols that can be exported as jsii types (or contain them). */
+const EXPORTABLE_TYPE_FLAGS =
+  ts.SymbolFlags.Class | ts.SymbolFlags.Interface | ts.SymbolFlags.Enum | ts.SymbolFlags.Module;
 
 /**
  * The JSII Assembler consumes a ``ts.Program`` instance and emits a JSII assembly.
@@ -66,6 +70,12 @@ export class Assembler implements Emitter {
 
   /** Symbols reachable from the entry point's exports, including those of submodules and namespaces. */
   private _entryPointExports?: ReadonlySet<ts.Symbol>;
+
+  /**
+   * Symbols the entry point exports under their own name, including through `export { X }` and in submodules and
+   * namespaces. Such a type is public even if its declaration has no `export` modifier.
+   */
+  private readonly _exportedUnderOwnName = new Set<ts.Symbol>();
 
   /**
    * Submodule information
@@ -529,7 +539,7 @@ export class Assembler implements Emitter {
       hasError = true;
     }
 
-    const tsName = this._typeChecker.getFullyQualifiedName(sym);
+    const tsName = this._fullyQualifiedName(sym);
     const groups = /^"([^"]+)"\.(.*)$/.exec(tsName);
     if (!groups) {
       if (!hasError) {
@@ -613,6 +623,18 @@ export class Assembler implements Emitter {
   }
 
   /**
+   * TypeScript's fully qualified name of a symbol, such as `"/path/to/module".Name`.
+   *
+   * TypeScript leaves out the module of a type that has no `export` modifier, as in `class X {} export { X };`. When
+   * the entry point exports such a type under its own name, the module of its declaration is added.
+   */
+  private _fullyQualifiedName(sym: ts.Symbol): string {
+    return this._exportedUnderOwnName.has(sym)
+      ? fullyQualifiedName(this._typeChecker, sym)
+      : this._typeChecker.getFullyQualifiedName(sym);
+  }
+
+  /**
    * For all modules in the dependency closure, crawl their exports to register
    * the submodules they contain.
    *
@@ -633,6 +655,10 @@ export class Assembler implements Emitter {
       }
 
       const depRoot = packageRoot(resolved.resolvedModule.resolvedFileName);
+
+      // Record the dependency's types that are exported under their own name, so references to them resolve. tsc
+      // emits `class X {} export { X };` as `declare class X {} export { X };`, with no export modifier (#3157).
+      this._collectEntryPointExports(depMod);
 
       for (const symbol of this._typeChecker.getExportsOfModule(depMod)) {
         this._registerNamespaces(symbol, depRoot);
@@ -844,6 +870,21 @@ export class Assembler implements Emitter {
       }
       this._submoduleMap.set(symbol, ns);
 
+      // `class X {} export { X };` exports an alias of the class. Map the class as well, so that a reference to it is
+      // named after the submodule, as it is for `export class X {}`.
+      if ((symbol.flags & ts.SymbolFlags.Alias) !== 0) {
+        const target = this._typeChecker.getAliasedSymbol(symbol);
+        const targetDecl = target.declarations?.[0];
+        if (
+          target.name === symbol.name &&
+          targetDecl != null &&
+          !_isExported(targetDecl) &&
+          !this._submoduleMap.has(target)
+        ) {
+          this._submoduleMap.set(target, ns);
+        }
+      }
+
       // If the exported symbol has any declaration, and that delcaration is of
       // an entity that can have nested declarations of interest to jsii
       // (classes, interfaces, enums, modules), we need to also associate those
@@ -929,7 +970,7 @@ export class Assembler implements Emitter {
       return this._visitNode(decl, context);
     }
 
-    if ((ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export) === 0) {
+    if (!this._isExportedDeclaration(node)) {
       return [];
     }
 
@@ -950,7 +991,7 @@ export class Assembler implements Emitter {
 
     let jsiiType: spec.Type | undefined;
 
-    if (ts.isClassDeclaration(node) && _isExported(node)) {
+    if (ts.isClassDeclaration(node)) {
       // export class Name { ... }
       this._validateHeritageClauses(node.heritageClauses);
 
@@ -958,11 +999,11 @@ export class Assembler implements Emitter {
       if (jsiiType) {
         this.registerExportedClassFqn(node, jsiiType.fqn);
       }
-    } else if (ts.isInterfaceDeclaration(node) && _isExported(node)) {
+    } else if (ts.isInterfaceDeclaration(node)) {
       // export interface Name { ... }
       this._validateHeritageClauses(node.heritageClauses);
       jsiiType = this._visitInterface(this._typeChecker.getTypeAtLocation(node), context);
-    } else if (ts.isEnumDeclaration(node) && _isExported(node)) {
+    } else if (ts.isEnumDeclaration(node)) {
       // export enum Name { ... }
       jsiiType = this._visitEnum(this._typeChecker.getTypeAtLocation(node), context);
     } else if (ts.isModuleDeclaration(node)) {
@@ -1601,6 +1642,10 @@ export class Assembler implements Emitter {
       for (const exported of this._typeChecker.getExportsOfModule(moduleSymbol)) {
         const target =
           (exported.flags & ts.SymbolFlags.Alias) !== 0 ? this._typeChecker.getAliasedSymbol(exported) : exported;
+        // Only types: a class merged with a namespace also lists its static members here.
+        if (exported.name === target.name && (target.flags & EXPORTABLE_TYPE_FLAGS) !== 0) {
+          this._exportedUnderOwnName.add(target);
+        }
         if (result.has(target)) {
           continue;
         }
@@ -1612,6 +1657,21 @@ export class Assembler implements Emitter {
     };
     visit(entryPoint);
     return result;
+  }
+
+  /**
+   * Whether a declaration is public: it has an `export` modifier, or the entry point exports it under its own name
+   * (`class X {} export { X };`, or a member of an exported ambient namespace).
+   *
+   * A type exported only under another name (`export { X as Z }`) is left out, as before.
+   */
+  private _isExportedDeclaration(node: ts.Declaration): boolean {
+    if (_isExported(node)) {
+      return true;
+    }
+    const name = ts.getNameOfDeclaration(node);
+    const symbol = name != null ? this._typeChecker.getSymbolAtLocation(name) : undefined;
+    return symbol != null && this._exportedUnderOwnName.has(symbol);
   }
 
   /**
@@ -1641,7 +1701,7 @@ export class Assembler implements Emitter {
     const hasInternalSymbolName = isInternalSymbol(symbol);
     const hasUnderscorePrefix = !hasInternalSymbolName && symbol.name.startsWith('_');
 
-    if (_isPrivate(symbol)) {
+    if (_isPrivate(symbol) && !this._exportedUnderOwnName.has(symbol)) {
       LOG.trace(`${chalk.cyan(symbol.name)} is marked "private", or is an unexported type declaration`);
       return true;
     }
@@ -1827,6 +1887,21 @@ export class Assembler implements Emitter {
       delete (result.hints as any).struct;
     }
 
+    // The "@jsii struct" directive is the same as the @struct hint, and is only valid for interface declarations too
+    const structDirective = decl && Directives.of(decl, (diag) => this._diagnostics.push(diag)).struct;
+    if (decl && structDirective) {
+      if (ts.isInterfaceDeclaration(decl)) {
+        (result.hints as { struct?: boolean }).struct = true;
+      } else {
+        this._diagnostics.push(
+          JsiiDiagnostic.JSII_2100_STRUCT_ON_NON_INTERFACE.create(structDirective).addRelatedInformationIf(
+            ts.getNameOfDeclaration(decl) ?? decl,
+            'The annotated declaration is here',
+          ),
+        );
+      }
+    }
+
     // Apply the current context's stability if none was specified locally.
     if (result.docs.stability == null) {
       result.docs.stability = context.stability;
@@ -1953,7 +2028,7 @@ export class Assembler implements Emitter {
             return node
               ? diag.addRelatedInformation(ts.getNameOfDeclaration(node) ?? node, 'A method is declared here')
               : diag;
-          }, JsiiDiagnostic.JSII_7001_ILLEGAL_HINT.create(declaration && _findHint(declaration, 'struct')!, 'struct', 'interfaces with only readonly properties').addRelatedInformationIf(ts.getNameOfDeclaration(declaration) ?? declaration, 'The annotated declartion is here')),
+          }, JsiiDiagnostic.JSII_7001_ILLEGAL_HINT.create(declaration && (_findHint(declaration, 'struct') ?? Directives.of(declaration, (diag) => this._diagnostics.push(diag)).struct), 'struct', 'interfaces with only readonly properties').addRelatedInformationIf(ts.getNameOfDeclaration(declaration) ?? declaration, 'The annotated declartion is here')),
         );
       }
 

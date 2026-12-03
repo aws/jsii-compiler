@@ -53,6 +53,9 @@ export class Directives {
               case 'ignore':
                 this.ignore ??= jsdocNode;
                 break;
+              case 'struct':
+                this.struct ??= jsdocNode;
+                break;
               case 'suppress': {
                 const code = rest[0];
                 if (code) {

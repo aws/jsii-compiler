@@ -111,6 +111,24 @@ describe('README.md', () => {
     expect(assembly.readme).toEqual({ markdown: '# My library' });
   });
 
+  test('includes a .lit.ts example without its common indentation, even when it has blank lines', () => {
+    const { assembly } = compileJsiiForTest({
+      'index.ts': 'export class Klass {}',
+      'README.md': '[example](example.lit.ts)',
+      'example.lit.ts': [
+        'export function example() {',
+        '  /// !show',
+        '  const x = 1;',
+        '',
+        '  return x;',
+        '  /// !hide',
+        '}',
+      ].join('\n'),
+    });
+
+    expect(assembly.readme).toEqual({ markdown: '```ts lit=example.lit.ts\nconst x = 1;\n\nreturn x;\n```' });
+  });
+
   test('is absent when there is none', () => {
     const { assembly } = compileJsiiForTest({ 'index.ts': 'export class Klass {}' });
 
