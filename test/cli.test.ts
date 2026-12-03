@@ -142,15 +142,16 @@ describe('jsii compile', () => {
       expect(result.stdout).toContain('(+1 silenced)');
     });
 
-    // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2960
-    test('rejects an unknown warning (reporting a stack trace)', async () => {
+    // https://github.com/aws/jsii-compiler/issues/2960
+    test('rejects an unknown warning with a short error, without a stack trace or the help text', async () => {
       const dir = project();
 
       const result = await runCli(dir, '--silence-warnings', 'not-a-warning');
 
-      expect(result.exitCode).toBe(1);
+      expect(result.exitCode).toBe(-1);
       expect(result.stderr).toContain('Unknown warning "not-a-warning"');
-      expect(result.stderr).toMatch(/\n\s+at parseWarningCodes/);
+      expect(result.stderr).not.toMatch(/\n\s+at /);
+      expect(result.stdout + result.stderr).not.toContain('--help');
     });
   });
 
