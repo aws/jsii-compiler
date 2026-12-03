@@ -134,3 +134,51 @@ describe('@jsii with inline {@link} tags in the comment', () => {
     expect(compileWithDirective('/** @jsii {@link } ignore */')).toEqual([]);
   });
 });
+
+describe('directives on overloads', () => {
+  // https://github.com/aws/jsii-compiler/issues/3359
+  // Directives and hints are read from the first overload only. This pins today's behavior.
+  // Once the issue is fixed, every overload should report its own directive, located where it was written:
+  // update the "later overload" expectations below (and the missing location of "@struct").
+  const overloads = {
+    constructor: (tag: (n: number) => string) =>
+      `export class Klass {\n${tag(0)}  public constructor();\n${tag(
+        1,
+      )}  public constructor(a: string);\n  public constructor(_a?: string) {}\n}`,
+    method: (tag: (n: number) => string) =>
+      `export class Klass {\n${tag(0)}  public m(): void;\n${tag(
+        1,
+      )}  public m(a: string): void;\n  public m(_a?: string): void {}\n}`,
+  };
+
+  function diagnosticsFor(kind: keyof typeof overloads, comment: string, code: number, overload: 0 | 1) {
+    const source = overloads[kind]((n) => (n === overload ? `  /** ${comment} */\n` : ''));
+    return compileJsiiForDiagnostics(source)
+      .filter((d) => d.jsiiCode === code)
+      .map((d) => ({
+        text: d.file?.text.slice(d.start, d.start! + d.length!).trim(),
+        line: d.file && d.file.getLineAndCharacterOfPosition(d.start!).line + 1,
+      }));
+  }
+
+  describe.each(['constructor', 'method'] as const)('on a %s', (kind) => {
+    test.each([
+      ['@jsii struct', 2100],
+      ['@jsii bogus', 2999],
+      ['@struct', 7001],
+    ])('%s on the first overload is reported at the comment', (comment, code) => {
+      expect(diagnosticsFor(kind, comment, code, 0)).toEqual([{ text: comment, line: 2 }]);
+    });
+
+    test.each([
+      ['@jsii struct', 2100],
+      ['@jsii bogus', 2999],
+    ])('%s on a later overload is not reported', (comment, code) => {
+      expect(diagnosticsFor(kind, comment, code, 1)).toEqual([]);
+    });
+
+    test('@struct on a later overload is reported without a source location', () => {
+      expect(diagnosticsFor(kind, '@struct', 7001, 1)).toEqual([{ text: undefined, line: undefined }]);
+    });
+  });
+});
