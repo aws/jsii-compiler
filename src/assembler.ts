@@ -423,6 +423,44 @@ function packageDiagnostics(
   return diagnostics;
 }
 
+/** The heritage of a class as if no type was stripped (--strip-deprecated): a stripped type is listed, not erased. */
+interface UnstrippedHeritage {
+  base?: string;
+  readonly interfaces: Set<string>;
+}
+
+/** The state of the walk over the heritage clauses of a class and of its erased bases. */
+interface HeritageWalk {
+  readonly decl: any;
+  readonly jsiiType: any;
+  base?: string;
+  /** The type's own interfaces first, then those of its erased base classes, in the order they are erased. */
+  readonly interfaces: Set<string>;
+  readonly erasedClassBases: any[];
+  /** The declarations of the erased base classes, in the order they are erased. */
+  readonly erasedDecls: any[];
+  /** Whether --strip-deprecated changed the interfaces. They are then sorted, as main's deprecated-remover does. */
+  interfacesRewrittenByStrip: boolean;
+  /** The symbol of each type in the class's own heritage clauses, for `_validateHeritageClauses`. */
+  readonly ownHeritageSymbols: Map<any, any>;
+  /** The reference of the class's own base class when it is not a jsii type, once it is known. */
+  unnamedBaseRef?: any;
+}
+
+/** Set the base class, unless one is already set, also in the heritage as if no type was stripped. */
+function setHeritageBase(walk: HeritageWalk, raw: UnstrippedHeritage | undefined, fqn: string): void {
+  walk.base ??= fqn;
+  if (raw) {
+    raw.base ??= fqn;
+  }
+}
+
+/** Add an interface, also to the heritage as if no type was stripped. */
+function addHeritageInterface(walk: HeritageWalk, raw: UnstrippedHeritage | undefined, fqn: string): void {
+  walk.interfaces.add(fqn);
+  raw?.interfaces.add(fqn);
+}
+
 /** Member trace lines of the constructor (parameters, then parameter properties) come after those of the other members. */
 const CONSTRUCTOR_TRACE_ORDER = 1e15;
 const PARAMETER_PROPERTY_TRACE_ORDER = 2e15;
@@ -3071,170 +3109,20 @@ export class Assembler {
       jsiiType.abstract = true;
     }
 
-    // heritage (base class + implemented interfaces), flattening erased/local bases
-    const base: { value?: string } = {};
-    const interfaces = new Set<string>();
-    const erasedClassBases: any[] = [];
-    // Classic order: a type's own `implements` first, then the interfaces of its
-    // erased (non-exported) base classes, in erasure order. Erased interfaces in
-    // an `implements` clause contribute their own super interfaces in place.
-    const erasedDecls: any[] = [];
-    // The classic deprecated-remover rebuilt (and sorted) the interface list when a
-    // stripped interface was replaced by its super interfaces, or a stripped base
-    // class contributed its interfaces.
-    let interfacesRewrittenByStrip = false;
-    // The symbols of the class's own heritage clauses, for _validateHeritageClauses.
-    const ownHeritageSymbols = new Map<any, any>();
-    let unnamedBaseRef: any;
-    // With --strip-deprecated, the heritage as if no type was stripped: a stripped type is listed, not erased.
-    type Unstripped = { base?: string; interfaces: Set<string> };
-    const unstripped: Unstripped | undefined = this.stripDeprecated ? { interfaces: new Set() } : undefined;
-    const collectHeritage = (classDecl: any, raw: Unstripped | undefined): void => {
-      const deferredBases: Array<{ decl: any; raw?: Unstripped }> = [];
-      for (const h of classDecl.heritageClauses ?? []) {
-        const isExt = h.token === SyntaxKind.ExtendsKeyword && classDecl.kind !== SyntaxKind.InterfaceDeclaration;
-        for (const t of h.types) {
-          const s = this._heritageBaseSymbol(t);
-          if (classDecl === decl) {
-            ownHeritageSymbols.set(t, s);
-          }
-          if (!s) {
-            if (classDecl === decl && isExt && !this.checker.getTypeAtLocation(t)?.isErrorType?.()) {
-              // Classic: a base class without a symbol (`extends make()`) cannot be named.
-              this._report(JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE, t, 'extends', 'unnamed base type');
-            }
-            continue;
-          }
-          const ownFqnRef = this.typeFqnBySymbolId.get(s.id);
-          const fqnRef = ownFqnRef ?? this._externalFqnOf(s);
-          if (fqnRef && !ownFqnRef) {
-            this._checkPeerDependency(fqnRef, () => this._valueDeclarationOf(s));
-          }
-          const strippedFqn: string | undefined = this.strippedFqnBySymbolId.get(s.id);
-          if (isExt) {
-            if (fqnRef) {
-              if (classDecl === decl && !ownFqnRef && base.value == null) {
-                this.externalBaseSymbols.set(jsiiType.fqn, s);
-              }
-              base.value ??= fqnRef;
-              if (raw) {
-                raw.base ??= fqnRef;
-              }
-            } else if (
-              classDecl === decl &&
-              !s.name.startsWith('__') &&
-              !this._isHiddenType(s) &&
-              !this._isLocalSourceDecl(s)
-            ) {
-              // Classic: a base class from the standard library or a dependency that is not a jsii type is not erased.
-              // One that is not a named type (`extends Array<string>`) is reported here; a named one (`extends Error`)
-              // is not a jsii type either (JSII3001).
-              unnamedBaseRef ??= this._baseClassReference(decl);
-              if (unnamedBaseRef != null && spec.isNamedTypeReference(unnamedBaseRef)) {
-                // A named type that is not a jsii type (`extends Error`, reported as JSII3001) stays the base class.
-                base.value ??= unnamedBaseRef.fqn;
-                if (raw) {
-                  raw.base ??= unnamedBaseRef.fqn;
-                }
-                this.unregisteredBaseDecls.set(
-                  jsiiType.fqn,
-                  (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project),
-                );
-              }
-              if (
-                unnamedBaseRef != null &&
-                !spec.isNamedTypeReference(unnamedBaseRef) &&
-                !(spec.isPrimitiveTypeReference(unnamedBaseRef) && unnamedBaseRef.primitive === spec.PrimitiveType.Any)
-              ) {
-                this._report(
-                  JsiiDiagnostic.JSII_3006_TYPE_USED_AS_CLASS,
-                  (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project),
-                  unnamedBaseRef,
-                );
-              }
-            } else {
-              const d0 = s.declarations?.[0]?.resolve(this.project);
-              if (d0 && (d0.kind === SyntaxKind.ClassDeclaration || d0.kind === SyntaxKind.InterfaceDeclaration)) {
-                if (
-                  this.strippedTypeSymIds.has(s.id) &&
-                  (d0.heritageClauses ?? []).some((hc: any) => hc.token === SyntaxKind.ImplementsKeyword)
-                ) {
-                  interfacesRewrittenByStrip = true;
-                }
-                if (LOG.isDebugEnabled()) {
-                  this._traceIfPrivate(s);
-                  LOG.debug(
-                    `Base class of ${chalk.green(jsiiType.fqn)} named ${chalk.green(
-                      s.name,
-                    )} is not exported, erasing it...`,
-                  );
-                }
-                erasedClassBases.push({ getSymbol: () => s, symbol: s });
-                erasedDecls.push(d0);
-                if (raw && strippedFqn) {
-                  raw.base ??= strippedFqn;
-                }
-                deferredBases.push({ decl: d0, raw: strippedFqn ? undefined : raw });
-              } else if (classDecl === decl) {
-                // A value of a constructor type (`declare const Base: { new (): IFoo }`): like the classic compiler,
-                // the base is the type it constructs, when that is a jsii type (JSII3006 when it is not a class).
-                // When it is a hidden interface, main fails with JSII9997 (https://github.com/aws/jsii-compiler/issues/3265);
-                // this compiler deliberately does not copy that crash and gives the class no base class.
-                const constructed = this.checker.getTypeAtLocation(decl)?.getBaseTypes?.()?.[0]?.symbol;
-                const constructedFqn =
-                  constructed != null
-                    ? this.typeFqnBySymbolId.get(constructed.id) ?? this._externalFqnOf(constructed)
-                    : undefined;
-                if (constructedFqn != null) {
-                  base.value ??= constructedFqn;
-                  if (raw) {
-                    raw.base ??= constructedFqn;
-                  }
-                }
-              }
-            }
-          } else if (fqnRef) {
-            interfaces.add(fqnRef);
-            raw?.interfaces.add(fqnRef);
-          } else if (!s.name.startsWith('__') && !this._isHiddenType(s) && !this._isLocalSourceDecl(s)) {
-            // Classic: an implemented type that is neither hidden nor local is not erased. A named one stays an
-            // interface (JSII9002 when it is looked up), another one is reported (JSII3005).
-            this.typeUse = 'base interface';
-            const ref = this._typeReference(this.checker.getTypeAtLocation(t), undefined, undefined, undefined);
-            if (spec.isNamedTypeReference(ref)) {
-              interfaces.add(ref.fqn);
-              raw?.interfaces.add(ref.fqn);
-              this.unregisteredInterfaceDecls.set(ref.fqn, s.valueDeclaration?.resolve?.(this.project));
-            } else {
-              this._report(
-                JsiiDiagnostic.JSII_3005_TYPE_USED_AS_INTERFACE,
-                (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project),
-                ref,
-              );
-            }
-          } else {
-            const d0 = s.declarations?.[0]?.resolve(this.project);
-            if (d0 && d0.kind === SyntaxKind.InterfaceDeclaration) {
-              if (this.strippedTypeSymIds.has(s.id)) {
-                interfacesRewrittenByStrip = true;
-              }
-              if (strippedFqn) {
-                raw?.interfaces.add(strippedFqn);
-              }
-              this._traceIfPrivate(s);
-              erasedClassBases.push({ getSymbol: () => s, symbol: s });
-              collectHeritage(d0, strippedFqn ? undefined : raw);
-            }
-          }
-        }
-      }
-      for (const d0 of deferredBases) {
-        collectHeritage(d0.decl, d0.raw);
-      }
+    const heritage: HeritageWalk = {
+      decl,
+      jsiiType,
+      interfaces: new Set(),
+      erasedClassBases: [],
+      erasedDecls: [],
+      interfacesRewrittenByStrip: false,
+      ownHeritageSymbols: new Map(),
     };
-    collectHeritage(decl, unstripped);
+    const unstripped: UnstrippedHeritage | undefined = this.stripDeprecated ? { interfaces: new Set() } : undefined;
+    this._collectHeritage(heritage, decl, unstripped);
+    const { interfaces, erasedClassBases, erasedDecls, ownHeritageSymbols } = heritage;
     if (unstripped != null && unstripped.base == null && (sym.declarations?.length ?? 0) > 1) {
-      // Classic: the base classes of a class include those an interface merged with it extends.
+      // As on main, the base classes of a class include those that an interface merged with it extends.
       for (const handle of sym.declarations) {
         if (handle.kind !== SyntaxKind.InterfaceDeclaration) {
           continue;
@@ -3267,11 +3155,11 @@ export class Assembler {
         }
       }
     }
-    if (base.value) {
-      jsiiType.base = base.value;
+    if (heritage.base) {
+      jsiiType.base = heritage.base;
     }
     if (interfaces.size) {
-      jsiiType.interfaces = interfacesRewrittenByStrip ? [...interfaces].sort() : [...interfaces];
+      jsiiType.interfaces = heritage.interfacesRewrittenByStrip ? [...interfaces].sort() : [...interfaces];
     }
 
     // initializer (constructor)
@@ -3338,6 +3226,200 @@ export class Assembler {
     this._visitMembers(sym, decl, jsiiType, false, erasedClassBases);
     this._flushMemberTrace();
     this._verifyNoStaticMixing(jsiiType, decl);
+  }
+
+  /**
+   * Collect the base class and the interfaces of a class from the heritage clauses of `classDecl`: first the class
+   * itself, then each erased base. An erased interface is walked in place, so its own interfaces take its position. An
+   * erased base class is walked after the other clauses of the declaration that names it.
+   *
+   * @param raw the heritage as if no type was stripped, with --strip-deprecated
+   */
+  private _collectHeritage(walk: HeritageWalk, classDecl: any, raw: UnstrippedHeritage | undefined): void {
+    const { SyntaxKind } = this.ts;
+    const deferredBases: Array<{ decl: any; raw?: UnstrippedHeritage }> = [];
+    const own = classDecl === walk.decl;
+    for (const h of classDecl.heritageClauses ?? []) {
+      const isExt = h.token === SyntaxKind.ExtendsKeyword && classDecl.kind !== SyntaxKind.InterfaceDeclaration;
+      for (const t of h.types) {
+        const s = this._heritageBaseSymbol(t);
+        if (own) {
+          walk.ownHeritageSymbols.set(t, s);
+        }
+        if (!s) {
+          if (own && isExt && !this.checker.getTypeAtLocation(t)?.isErrorType?.()) {
+            // A base class without a symbol (`extends make()`) cannot be named.
+            this._report(JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE, t, 'extends', 'unnamed base type');
+          }
+          continue;
+        }
+        const ownFqnRef = this.typeFqnBySymbolId.get(s.id);
+        const fqnRef = ownFqnRef ?? this._externalFqnOf(s);
+        if (fqnRef && !ownFqnRef) {
+          this._checkPeerDependency(fqnRef, () => this._valueDeclarationOf(s));
+        }
+        if (!isExt) {
+          this._collectInterface(walk, t, s, fqnRef, raw);
+          continue;
+        }
+        const deferred = this._collectBaseClass(walk, own, s, fqnRef, !ownFqnRef, raw);
+        if (deferred != null) {
+          deferredBases.push(deferred);
+        }
+      }
+    }
+    for (const d0 of deferredBases) {
+      this._collectHeritage(walk, d0.decl, d0.raw);
+    }
+  }
+
+  /**
+   * Collect a base class: a jsii type, a type that is not one, or an erased base class. An erased base class is
+   * returned, to be walked after the other heritage clauses.
+   *
+   * @param own whether the base class is named by the class itself
+   * @param foreign whether the base class is not a type of this assembly
+   */
+  private _collectBaseClass(
+    walk: HeritageWalk,
+    own: boolean,
+    s: any,
+    fqnRef: string | undefined,
+    foreign: boolean,
+    raw: UnstrippedHeritage | undefined,
+  ): { decl: any; raw?: UnstrippedHeritage } | undefined {
+    const { SyntaxKind } = this.ts;
+    if (fqnRef) {
+      if (own && foreign && walk.base == null) {
+        this.externalBaseSymbols.set(walk.jsiiType.fqn, s);
+      }
+      setHeritageBase(walk, raw, fqnRef);
+      return undefined;
+    }
+    if (own && !s.name.startsWith('__') && !this._isHiddenType(s) && !this._isLocalSourceDecl(s)) {
+      this._collectNonJsiiBaseClass(walk, s, raw);
+      return undefined;
+    }
+    const d0 = s.declarations?.[0]?.resolve(this.project);
+    if (d0 && (d0.kind === SyntaxKind.ClassDeclaration || d0.kind === SyntaxKind.InterfaceDeclaration)) {
+      return this._eraseBaseClass(walk, s, d0, raw);
+    }
+    if (own) {
+      this._collectConstructedBaseClass(walk, raw);
+    }
+    return undefined;
+  }
+
+  /**
+   * A base class from the standard library or a dependency that is not a jsii type is not erased. A named one, such
+   * as `extends Error` (JSII3001), stays the base class. Another one, such as `extends Array<string>`, is reported.
+   */
+  private _collectNonJsiiBaseClass(walk: HeritageWalk, s: any, raw: UnstrippedHeritage | undefined): void {
+    walk.unnamedBaseRef ??= this._baseClassReference(walk.decl);
+    const ref = walk.unnamedBaseRef;
+    const declaration = () => (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project);
+    if (ref != null && spec.isNamedTypeReference(ref)) {
+      setHeritageBase(walk, raw, ref.fqn);
+      this.unregisteredBaseDecls.set(walk.jsiiType.fqn, declaration());
+    }
+    if (
+      ref != null &&
+      !spec.isNamedTypeReference(ref) &&
+      !(spec.isPrimitiveTypeReference(ref) && ref.primitive === spec.PrimitiveType.Any)
+    ) {
+      this._report(JsiiDiagnostic.JSII_3006_TYPE_USED_AS_CLASS, declaration(), ref);
+    }
+  }
+
+  /** Erase a base class that is not exported: its members and interfaces go to the class. */
+  private _eraseBaseClass(
+    walk: HeritageWalk,
+    s: any,
+    d0: any,
+    raw: UnstrippedHeritage | undefined,
+  ): { decl: any; raw?: UnstrippedHeritage } {
+    const { SyntaxKind } = this.ts;
+    const strippedFqn: string | undefined = this.strippedFqnBySymbolId.get(s.id);
+    if (
+      this.strippedTypeSymIds.has(s.id) &&
+      (d0.heritageClauses ?? []).some((hc: any) => hc.token === SyntaxKind.ImplementsKeyword)
+    ) {
+      walk.interfacesRewrittenByStrip = true;
+    }
+    if (LOG.isDebugEnabled()) {
+      this._traceIfPrivate(s);
+      LOG.debug(
+        `Base class of ${chalk.green(walk.jsiiType.fqn)} named ${chalk.green(s.name)} is not exported, erasing it...`,
+      );
+    }
+    walk.erasedClassBases.push({ getSymbol: () => s, symbol: s });
+    walk.erasedDecls.push(d0);
+    if (raw && strippedFqn) {
+      raw.base ??= strippedFqn;
+    }
+    return { decl: d0, raw: strippedFqn ? undefined : raw };
+  }
+
+  /**
+   * The base class of a class that extends a value of a constructor type, as in `declare const Base: { new (): IFoo }`.
+   * As on main, it is the type that the value constructs, when that is a jsii type (JSII3006 when it is not a class).
+   * When it is a hidden interface, main fails with JSII9997 (https://github.com/aws/jsii-compiler/issues/3265). This
+   * compiler does not copy that crash, and gives the class no base class.
+   */
+  private _collectConstructedBaseClass(walk: HeritageWalk, raw: UnstrippedHeritage | undefined): void {
+    const constructed = this.checker.getTypeAtLocation(walk.decl)?.getBaseTypes?.()?.[0]?.symbol;
+    const constructedFqn =
+      constructed != null ? this.typeFqnBySymbolId.get(constructed.id) ?? this._externalFqnOf(constructed) : undefined;
+    if (constructedFqn != null) {
+      setHeritageBase(walk, raw, constructedFqn);
+    }
+  }
+
+  /**
+   * Collect an interface of an `implements` or interface `extends` clause: a jsii type, a type that is not one, or an
+   * erased interface, whose own interfaces are collected in its place.
+   */
+  private _collectInterface(
+    walk: HeritageWalk,
+    t: any,
+    s: any,
+    fqnRef: string | undefined,
+    raw: UnstrippedHeritage | undefined,
+  ): void {
+    if (fqnRef) {
+      addHeritageInterface(walk, raw, fqnRef);
+      return;
+    }
+    if (!s.name.startsWith('__') && !this._isHiddenType(s) && !this._isLocalSourceDecl(s)) {
+      // A type that is neither hidden nor local is not erased. A named one stays an interface (JSII9002 when it is
+      // looked up), and another one is reported (JSII3005).
+      this.typeUse = 'base interface';
+      const ref = this._typeReference(this.checker.getTypeAtLocation(t), undefined, undefined, undefined);
+      if (spec.isNamedTypeReference(ref)) {
+        addHeritageInterface(walk, raw, ref.fqn);
+        this.unregisteredInterfaceDecls.set(ref.fqn, s.valueDeclaration?.resolve?.(this.project));
+      } else {
+        this._report(
+          JsiiDiagnostic.JSII_3005_TYPE_USED_AS_INTERFACE,
+          (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project),
+          ref,
+        );
+      }
+      return;
+    }
+    const d0 = s.declarations?.[0]?.resolve(this.project);
+    if (d0 && d0.kind === this.ts.SyntaxKind.InterfaceDeclaration) {
+      const strippedFqn: string | undefined = this.strippedFqnBySymbolId.get(s.id);
+      if (this.strippedTypeSymIds.has(s.id)) {
+        walk.interfacesRewrittenByStrip = true;
+      }
+      if (strippedFqn) {
+        raw?.interfaces.add(strippedFqn);
+      }
+      this._traceIfPrivate(s);
+      walk.erasedClassBases.push({ getSymbol: () => s, symbol: s });
+      this._collectHeritage(walk, d0, strippedFqn ? undefined : raw);
+    }
   }
 
   /** Classic: JSII3009 for an optional parameter followed by a required one (the parameter becomes required). */
