@@ -14,6 +14,36 @@ describe('JSII2100 jsii-directive/struct-on-non-interface', () => {
     expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(2999);
   });
 
+  // A constructor has no name, so the related note covers the whole declaration. A parameter property has one.
+  test.each([
+    [
+      'a constructor',
+      'export class Klass {\n  /** @jsii struct */\n  public constructor() {}\n}',
+      'public constructor() {}',
+    ],
+    [
+      'a constructor overload',
+      'export class Klass {\n  /** @jsii struct */\n  public constructor();\n  public constructor(a: string);\n  public constructor(_a?: string) {}\n}',
+      'public constructor();',
+    ],
+    [
+      'a parameter property',
+      'export class Klass {\n  public constructor(\n    /** @jsii struct */\n    public readonly a: string,\n  ) {}\n}',
+      'a',
+    ],
+  ])('is reported for "@jsii struct" on %s', (_, source, annotated) => {
+    const diagnostics = compileJsiiForDiagnostics(source).filter((d) => d.jsiiCode === 2100);
+
+    expect(diagnostics).toHaveLength(1);
+    const [diag] = diagnostics;
+    expect(diag.messageText).toBe('The "@jsii struct" directive is only applicable to interface declarations.');
+    expect(diag.file?.text.slice(diag.start, diag.start! + diag.length!).trim()).toBe('@jsii struct');
+    expect(diag.relatedInformation).toHaveLength(1);
+    const [related] = diag.relatedInformation!;
+    expect(related.messageText).toBe('The annotated declaration is here');
+    expect(related.file?.text.slice(related.start, related.start! + related.length!)).toBe(annotated);
+  });
+
   test('is not reported for the @struct hint, which reports JSII7001', () => {
     const codes = compileJsiiForDiagnostics('/** @struct */ export class Klass {}').map((d) => d.jsiiCode);
 
