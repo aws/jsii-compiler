@@ -1817,6 +1817,21 @@ export class Assembler implements Emitter {
       delete (result.hints as any).struct;
     }
 
+    // The "@jsii struct" directive is the same as the @struct hint, and is only valid for interface declarations too
+    const structDirective = decl && Directives.of(decl, (diag) => this._diagnostics.push(diag)).struct;
+    if (decl && structDirective) {
+      if (ts.isInterfaceDeclaration(decl)) {
+        (result.hints as { struct?: boolean }).struct = true;
+      } else {
+        this._diagnostics.push(
+          JsiiDiagnostic.JSII_2100_STRUCT_ON_NON_INTERFACE.create(structDirective).addRelatedInformationIf(
+            ts.getNameOfDeclaration(decl) ?? decl,
+            'The annotated declaration is here',
+          ),
+        );
+      }
+    }
+
     // Apply the current context's stability if none was specified locally.
     if (result.docs.stability == null) {
       result.docs.stability = context.stability;
@@ -1943,7 +1958,7 @@ export class Assembler implements Emitter {
             return node
               ? diag.addRelatedInformation(ts.getNameOfDeclaration(node) ?? node, 'A method is declared here')
               : diag;
-          }, JsiiDiagnostic.JSII_7001_ILLEGAL_HINT.create(declaration && _findHint(declaration, 'struct')!, 'struct', 'interfaces with only readonly properties').addRelatedInformationIf(ts.getNameOfDeclaration(declaration) ?? declaration, 'The annotated declartion is here')),
+          }, JsiiDiagnostic.JSII_7001_ILLEGAL_HINT.create(declaration && (_findHint(declaration, 'struct') ?? Directives.of(declaration, (diag) => this._diagnostics.push(diag)).struct), 'struct', 'interfaces with only readonly properties').addRelatedInformationIf(ts.getNameOfDeclaration(declaration) ?? declaration, 'The annotated declartion is here')),
         );
       }
 
