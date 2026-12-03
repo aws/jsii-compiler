@@ -439,7 +439,7 @@ export class DeclarationsStripper {
     if ('fqn' in type) {
       const [root, ...tail] = type.fqn.split('.');
       return {
-        unique: { base: root, importFrom: root },
+        unique: { base: namespaceImportName(root), importFrom: root },
         tail: tail.map((t) => `.${t}`).join(''),
       };
     }
@@ -456,7 +456,7 @@ export class DeclarationsStripper {
     }
     return {
       unique: {
-        base: path.basename(typeModule),
+        base: namespaceImportName(path.basename(typeModule)),
         importFrom: `./${path.relative(path.dirname(contextModule), typeModule)}`,
       },
       tail: names.map((n) => `.${n}`).join(''),
@@ -631,4 +631,12 @@ function withoutExtension(fileName: string): string {
  */
 function identifiersOf(text: string): Set<string> {
   return new Set(text.match(/[A-Za-z_$][\w$]*/g) ?? []);
+}
+
+/**
+ * Makes a valid identifier for a namespace import of a package or file, such as `scope_pkg` for `@scope/pkg` or
+ * `my_file` for `my-file`.
+ */
+function namespaceImportName(moduleName: string): string {
+  return moduleName.replace(/^@/, '').replace(/\W/g, '_').replace(/^(\d)/, '_$1');
 }
