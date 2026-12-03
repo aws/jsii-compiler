@@ -2843,7 +2843,10 @@ export class Assembler {
     //   3. extending a non-datatype interface clears it (applied as a fixpoint
     //      post-pass in assemble(), mirroring _deferUntilTypesAvailable).
     // The classic path then validates all-readonly (JSII3008) and struct bases (JSII3007), see _validateInterfaceName.
-    const hintsStruct = this._jsDocTags(sym).some((t: any) => t.name === 'struct');
+    // The `@jsii struct` directive works like the `@struct` hint.
+    const hintsStruct =
+      this._jsDocTags(sym).some((t: any) => t.name === 'struct') ||
+      (this._hasJsiiTag(sym) && this._directivesOf(decl).struct != null);
     if ((jsiiType.methods ?? []).length === 0) {
       if (!isInterfaceName(name) || hintsStruct) {
         jsiiType.datatype = true;
@@ -2852,7 +2855,7 @@ export class Assembler {
       // Classic: the hint cannot make an interface with methods a struct (JSII7001).
       let diag = this._report(
         JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
-        this._jsDocTagNode(decl, 'struct'),
+        this._jsDocTagNode(decl, 'struct') ?? this._structDirectiveNode(decl),
         'struct',
         'interfaces with only readonly properties',
       ).addRelatedInformationIf(
@@ -5371,6 +5374,9 @@ export class Assembler {
     if (takeTag(tagValues, 'struct') !== undefined && diagnose) {
       this._checkStructHint(sym);
     }
+    if (diagnose) {
+      this._checkStructDirective(sym);
+    }
     const docDiagnostics = readDocTags(docs, tagValues);
     if (diagnose && docDiagnostics.length > 0) {
       const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
@@ -5402,6 +5408,39 @@ export class Assembler {
         'The annotated declaration is here',
       );
     }
+  }
+
+  /**
+   * JSII2100 when the `@jsii struct` directive is on a declaration that is not an interface. On an interface, the
+   * directive works like the `@struct` hint (see `_visitInterface`).
+   */
+  private _checkStructDirective(sym: any): void {
+    if (!this._hasJsiiTag(sym)) {
+      return;
+    }
+    const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
+    const directive = decl != null ? this._structDirectiveNode(decl) : undefined;
+    if (directive != null && decl.kind !== this.ts.SyntaxKind.InterfaceDeclaration) {
+      this._report(JsiiDiagnostic.JSII_2100_STRUCT_ON_NON_INTERFACE, directive).addRelatedInformationIf(
+        this._diagnosticLocation(this._nameOrDeclaration(decl)),
+        'The annotated declaration is here',
+      );
+    }
+  }
+
+  /** Whether a symbol has a `@jsii` tag. The cached tags say so without reading the declaration's directives. */
+  private _hasJsiiTag(sym: any): boolean {
+    return this._jsDocTags(sym).some((t: any) => t.name === 'jsii');
+  }
+
+  /** The `@jsii struct` directive on a declaration, as a node to report at, or `undefined` when it has none. */
+  private _structDirectiveNode(decl: any): any {
+    const directive = this._directivesOf(decl).struct;
+    if (directive == null) {
+      return undefined;
+    }
+    const sf = decl.getSourceFile();
+    return { getSourceFile: () => sf, getStart: () => directive.pos, end: directive.end };
   }
 
   // Exact port of jsii's summary/remarks split (src/docs.ts splitSummary /
