@@ -34,8 +34,8 @@ export interface EmitProjectOptions {
   /** Adds the calls into `.warnings.jsii.js` (`--add-deprecation-warnings`). */
   readonly deprecationWarnings?: DeprecationWarningsInjector;
   /**
-   * Classes removed from the assembly by --strip-deprecated. Their code is
-   * still emitted, and the classic compiler gave them rtti too.
+   * Classes removed from the assembly by --strip-deprecated. Their code is still emitted, and jsii on TypeScript 6
+   * gives them rtti too.
    */
   readonly strippedClasses?: readonly spec.ClassType[];
   /** The result of `program.emit()` when it already ran (see `BackgroundCheck`). */
@@ -59,37 +59,79 @@ export interface EmitProjectResult {
 /** The jsii runtime-type-information symbol key (see @jsii/runtime). */
 const RTTI_SYMBOL = 'jsii.rtti';
 
+/** A class of the assembly, with what the emit needs to find it in the emitted `.js`. */
+interface EmittedClass {
+  readonly name: string;
+  readonly fqn: string;
+  /** Its source file, relative to the project root. */
+  readonly relSrc: string;
+  /** Its name in the file (the part of its `symbolId` after the `:`). */
+  readonly inFileName?: string;
+}
+
+/** The classes of the assembly by the emitted `.js` file that defines them. */
+interface ClassIndex {
+  /** By the path of the `.js` file, relative to the project root and with `/` separators. */
+  readonly byJsRel: Map<string, EmittedClass[]>;
+  /** The `.js` paths of `byJsRel` by their file name, for the files whose path does not match. */
+  readonly jsRelsByBasename: Map<string, Set<string>>;
+}
+
 /**
- * Emit JS/d.ts for the whole project in a SINGLE `program.emit()` call. The
- * server writes every output file directly to disk and returns only file names,
- * so the ~345MB emit payload (aws-cdk-lib) never crosses the RPC channel; jsii
- * then reads back only the class-bearing `.js` files to add the jsii rtti
- * marker.
- *
- * NOTE (perf/stability): emitting per source file would issue one round-trip
- * per file and, at aws-cdk-lib scale (~thousands of files), was observed to
- * destabilize the out-of-process session (EPIPE / process exit). The
- * whole-project emit collapses this to one request.
+ * Emit JS/d.ts for the whole project in one `program.emit()` call, then add the rtti and the deprecation warnings to
+ * the `.js` files with classes, and strip the `.d.ts` files. The TypeScript 7 process writes every output file itself
+ * and returns only the file names, so the emitted text (about 345 MB for aws-cdk-lib) is not sent back. One request per
+ * source file destabilized that process at aws-cdk-lib scale (EPIPE, process exit).
  */
 export function emitProject(
   ts: TypeScriptApi,
   project: TypeScriptProject,
   options: EmitProjectOptions,
 ): EmitProjectResult {
-  const { program } = project;
   const root = options.projectRoot;
-  const assembly = options.assembly;
+  const classes = indexClasses(options);
+  const stripper =
+    options.declarationsStripping && new DeclarationsStripper(ts, project, options.declarationsStripping);
+  const tsFileByDtsRel = stripper != null ? tsFilesByDtsRel(project, options) : new Map<string, string>();
+  const result = emitOnce(project, options.emitResult);
+  // The TypeScript 7 process may leave out `emittedFiles`. The `.js` files with classes are then enough for the rtti.
+  const reported: string[] | undefined = result?.emittedFiles;
+  const outputNames = reported !== undefined ? reported : [...classes.byJsRel.keys()];
 
-  // Map the emitted `.js` path (relative to root, normalized) -> classes to stamp
-  // with rtti. Derive the emitted path from each class's source `locationInModule`
-  // via the tsc outDir/rootDir transform, so it is robust to duplicate basenames
-  // across modules (common at aws-cdk-lib scale). We also index by basename as a
-  // fallback for simple layouts.
-  const classesByJsRel = new Map<string, Array<{ name: string; fqn: string; relSrc: string; inFileName?: string }>>();
-  // Basename fallback index: basename -> the set of jsRel paths that share it.
-  // The fallback is only safe when a basename is unambiguous (single jsRel).
+  const emittedJsRels = new Set(
+    outputNames.filter((n) => /\.js$/.test(n)).map((n) => normalizeRel(path.relative(root, path.resolve(root, n)))),
+  );
+  const emittedFiles: string[] = [];
+  for (const name of outputNames) {
+    const outPath = path.resolve(root, name);
+    emittedFiles.push(outPath);
+    if (!/\.js$/.test(name)) {
+      const tsFile = tsFileByDtsRel.get(normalizeRel(path.relative(root, outPath)));
+      if (tsFile != null) {
+        stripper?.apply(outPath, tsFile);
+      }
+      continue;
+    }
+    const classesHere = classesOfJs(classes, normalizeRel(path.relative(root, outPath)), emittedJsRels);
+    if (!classesHere || !classesHere.length) {
+      continue; // a `.js` file without exported classes gets no rtti and no deprecation warnings
+    }
+    const js = fs.readFileSync(outPath, 'utf8');
+    fs.writeFileSync(outPath, addToEmittedJs(ts, project, options, outPath, js, classesHere), { encoding: 'utf8' });
+  }
+
+  return { emittedFiles, diagnostics: result?.diagnostics ?? [] };
+}
+
+/**
+ * Index the classes of the assembly, and those --strip-deprecated removed, by the `.js` file that defines them. That
+ * path comes from the class's `locationInModule` and the tsc `outDir` and `rootDir`, so files of the same name in
+ * different modules (many in aws-cdk-lib) are told apart.
+ */
+function indexClasses(options: EmitProjectOptions): ClassIndex {
+  const byJsRel = new Map<string, EmittedClass[]>();
   const jsRelsByBasename = new Map<string, Set<string>>();
-  for (const type of [...Object.values(assembly.types ?? {}), ...(options.strippedClasses ?? [])]) {
+  for (const type of [...Object.values(options.assembly.types ?? {}), ...(options.strippedClasses ?? [])]) {
     if ((type as any).kind !== spec.TypeKind.Class) {
       continue;
     }
@@ -99,94 +141,66 @@ export function emitProject(
     }
     const symbolId: string | undefined = type.symbolId;
     const inFileName = symbolId?.slice(symbolId.lastIndexOf(':') + 1);
-    const entry = { name: type.name, fqn: type.fqn, relSrc, inFileName };
     const jsRel = sourceRelToJsRel(relSrc, options.outDir, options.rootDir);
-    if (!classesByJsRel.has(jsRel)) {
-      classesByJsRel.set(jsRel, []);
+    if (!byJsRel.has(jsRel)) {
+      byJsRel.set(jsRel, []);
     }
-    classesByJsRel.get(jsRel)!.push(entry);
+    byJsRel.get(jsRel)!.push({ name: type.name, fqn: type.fqn, relSrc, inFileName });
     const base = path.basename(jsRel);
     if (!jsRelsByBasename.has(base)) {
       jsRelsByBasename.set(base, new Set());
     }
     jsRelsByBasename.get(base)!.add(jsRel);
   }
+  return { byJsRel, jsRelsByBasename };
+}
 
-  const emittedFiles: string[] = [];
-  const stripper =
-    options.declarationsStripping && new DeclarationsStripper(ts, project, options.declarationsStripping);
-  // The `.ts` file each `.d.ts` is emitted for (relative to root, normalized).
-  const tsFileByDtsRel = new Map(
-    stripper != null
-      ? project.rootFileNames
-          .filter((f) => !/\.d\.ts$/.test(f))
-          .map((f) => [
-            sourceRelToJsRel(normalizeRel(path.relative(root, f)), options.outDir, options.rootDir).replace(
-              /\.js$/,
-              '.d.ts',
-            ),
-            f,
-          ])
-      : [],
+/** The `.ts` file each `.d.ts` is emitted for, by the path of the `.d.ts` (relative to the root, `/` separators). */
+function tsFilesByDtsRel(project: TypeScriptProject, options: EmitProjectOptions): Map<string, string> {
+  return new Map(
+    project.rootFileNames
+      .filter((f) => !/\.d\.ts$/.test(f))
+      .map((f) => [
+        sourceRelToJsRel(normalizeRel(path.relative(options.projectRoot, f)), options.outDir, options.rootDir).replace(
+          /\.js$/,
+          '.d.ts',
+        ),
+        f,
+      ]),
   );
+}
 
-  // Whole-project emit (see the function docblock for why this is one RPC).
-  // `program.emit()` writes to the host filesystem and returns
-  // { emitSkipped, diagnostics, emittedFiles } with absolute file names.
-  const result = options.emitResult ?? program.emit();
+/**
+ * The result of the whole-project emit: the one the background check already made, or a new `program.emit()`. The
+ * emit writes the files, and returns `{ emitSkipped, diagnostics, emittedFiles }` with absolute file names.
+ */
+function emitOnce(project: TypeScriptProject, emitResult: EmitProjectOptions['emitResult']): any {
+  const result = emitResult ?? project.program.emit();
   if (result?.emitSkipped) {
     const reasons = (result.diagnostics ?? []).map((d: any) => d.text ?? d.messageText ?? String(d)).slice(0, 5);
     throw new Error(`TypeScript emit was skipped${reasons.length ? `: ${reasons.join('; ')}` : ''}`);
   }
-  let outputNames: string[] | undefined = result?.emittedFiles;
-  if (outputNames === undefined) {
-    // emittedFiles may be omitted by the server; fall back to the class-bearing
-    // JS files we can derive locally (sufficient for rtti injection).
-    outputNames = [...classesByJsRel.keys()];
+  return result;
+}
+
+/**
+ * The classes of an emitted `.js` file, found by its path, or else by its file name. The file name is used only when
+ * one source file has it and that file was not emitted where its path maps to. Otherwise this is another file of the
+ * same name, such as an `index.js` that only re-exports. This warns when a class can have been missed.
+ */
+function classesOfJs(classes: ClassIndex, jsRel: string, emittedJsRels: Set<string>): EmittedClass[] | undefined {
+  const byPath = classes.byJsRel.get(jsRel);
+  if (byPath) {
+    return byPath;
   }
-
-  const emittedJsRels = new Set(
-    outputNames.filter((n) => /\.js$/.test(n)).map((n) => normalizeRel(path.relative(root, path.resolve(root, n)))),
-  );
-  for (const name of outputNames) {
-    const outPath = path.resolve(root, name);
-    emittedFiles.push(outPath);
-
-    if (!/\.js$/.test(name)) {
-      const tsFile = tsFileByDtsRel.get(normalizeRel(path.relative(root, outPath)));
-      if (tsFile != null) {
-        stripper?.apply(outPath, tsFile);
-      }
-      continue; // non-JS (d.ts / maps): already written by the server, nothing else to do
-    }
-    const jsRel = normalizeRel(path.relative(root, outPath));
-    let classesHere = classesByJsRel.get(jsRel);
-    if (!classesHere) {
-      // Fall back to matching by basename. Use the match only when one source
-      // file has this basename and that file was not emitted where its path
-      // maps to. If it was, this is another file with the same name, such as an
-      // `index.js` that only re-exports. Otherwise skip the file. Warn only when
-      // one of the files with this basename was not emitted where its path maps
-      // to, because only then can a class have been missed.
-      const candidates = jsRelsByBasename.get(path.basename(name));
-      if (candidates?.size === 1 && !emittedJsRels.has([...candidates][0])) {
-        classesHere = classesByJsRel.get([...candidates][0]);
-      } else if (candidates && candidates.size > 1 && [...candidates].some((c) => !emittedJsRels.has(c))) {
-        LOG.warn(
-          `ts backend: skipping rtti injection for ${jsRel} (ambiguous basename across ${candidates.size} files)`,
-        );
-      }
-    }
-    if (!classesHere || !classesHere.length) {
-      continue; // JS without exported classes: no rtti or warnings to inject, leave as written
-    }
-    // Read the server-written JS, add the rtti (and deprecation warning calls), write it back.
-    // Only a small fraction of files (those declaring exported classes) are touched.
-    const js = fs.readFileSync(outPath, 'utf8');
-    fs.writeFileSync(outPath, addToEmittedJs(ts, project, options, outPath, js, classesHere), { encoding: 'utf8' });
+  const candidates = classes.jsRelsByBasename.get(path.basename(jsRel));
+  if (candidates?.size === 1 && !emittedJsRels.has([...candidates][0])) {
+    return classes.byJsRel.get([...candidates][0]);
   }
-
-  return { emittedFiles, diagnostics: result?.diagnostics ?? [] };
+  if (candidates && candidates.size > 1 && [...candidates].some((c) => !emittedJsRels.has(c))) {
+    LOG.warn(`ts backend: skipping rtti injection for ${jsRel} (ambiguous basename across ${candidates.size} files)`);
+  }
+  return undefined;
 }
 
 /**
@@ -199,7 +213,7 @@ function addToEmittedJs(
   options: EmitProjectOptions,
   jsFile: string,
   jsText: string,
-  classesHere: ReadonlyArray<{ name: string; fqn: string; relSrc: string; inFileName?: string }>,
+  classesHere: readonly EmittedClass[],
 ): string {
   const tsFile = path.resolve(options.projectRoot, classesHere[0].relSrc);
   const tsSource = project.program.getSourceFile(tsFile);
@@ -222,8 +236,8 @@ function addToEmittedJs(
     const calls = options.deprecationWarnings?.callInsertions(file, options.assembly, options.projectRoot);
     const rtti = rttiInsertions(
       file,
-      // A class exported under several fqns (re-exported from submodules) gets the one visited last, as the
-      // classic compiler's registration did: the assembly lists types in the classic visit order.
+      // A class exported under several fqns (re-exported from submodules) gets the one visited last, as with jsii on
+      // TypeScript 6. The assembly lists the types in the order they are visited.
       new Map(classesHere.filter((c) => c.inFileName != null).map((c) => [c.inFileName!, c.fqn])),
       options.assembly.version,
       project.program.getCompilerOptions(),
