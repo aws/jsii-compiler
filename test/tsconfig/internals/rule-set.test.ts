@@ -133,3 +133,33 @@ describe('Object Validator rules', () => {
     expect(violationsOf(ruleSet, { mustBeTrue: true })).toEqual([]);
   });
 });
+
+// The strict rule set of TypeScript 7 has no forbidding rules, so the CLI tests no longer reach these messages.
+// https://github.com/aws/jsii-compiler/issues/2987
+describe('the violation messages of the object validator', () => {
+  test.each([
+    [Match.eq('es5'), 'es5', 'Expected value not to be "es5", got: "es5"'],
+    [Match.oneOf('amd', 'umd'), 'amd', 'Expected value not to be one of ["amd","umd"], got: "amd"'],
+    [Match.TRUE, true, 'Expected value not to be true, got: true'],
+  ])('describe a forbidding rule the way the rule reads (%#)', (matcher, value, message) => {
+    const rules = new RuleSet();
+    rules.shouldFail('option', matcher);
+    const validator = new ObjectValidator(rules, 'testData');
+
+    expect(() => validator.validate({ option: value })).toThrow(
+      expect.objectContaining({ violations: [{ field: 'option', message }] }),
+    );
+  });
+
+  test('describe an option that must be absent as expected to be absent', () => {
+    const rules = new RuleSet();
+    rules.shouldPass('option', Match.MISSING);
+    const validator = new ObjectValidator(rules, 'testData');
+
+    expect(() => validator.validate({ option: true })).toThrow(
+      expect.objectContaining({
+        violations: [{ field: 'option', message: 'Expected value to be absent, got true' }],
+      }),
+    );
+  });
+});
