@@ -131,4 +131,16 @@ describe('JSII8001 code-style/enum-members-must-use-all-caps', () => {
       { message: 'Enum members must be ALL_CAPS. Rename "testpkg.E.lower" to "LOWER"', line: 5, column: 3 },
     ]);
   });
+
+  test('is reported on a computed member name in a merged enum declaration', () => {
+    expect(locationsOf8001("export enum E {\n  A = 'a',\n}\nexport enum E {\n  ['lower'] = 'x',\n}")).toEqual([
+      { message: 'Enum members must be ALL_CAPS. Rename "testpkg.E.lower" to "LOWER"', line: 5, column: 3 },
+    ]);
+  });
+
+  test('is reported on an escaped member name in a merged enum declaration', () => {
+    expect(locationsOf8001('export enum E {\n  A = "a",\n}\nexport enum E {\n  l\\u006fwer = "x",\n}')).toEqual([
+      { message: 'Enum members must be ALL_CAPS. Rename "testpkg.E.lower" to "LOWER"', line: 5, column: 3 },
+    ]);
+  });
 });
