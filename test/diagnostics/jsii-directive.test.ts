@@ -1,0 +1,106 @@
+import { compileJsiiForTest } from '../../src';
+import { compileJsiiForDiagnostics } from '../compiler-helpers';
+
+describe('JSII2100 jsii-directive/struct-on-non-interface', () => {
+  // https://github.com/aws/jsii-compiler/issues/2942
+  test.each([
+    ['a class', '/** @jsii struct */ export class Klass {}'],
+    ['an enum', '/** @jsii struct */ export enum Enm { A }'],
+    ['a property', 'export class Klass {\n  /** @jsii struct */\n  public readonly a?: string;\n}'],
+  ])('is reported for "@jsii struct" on %s', (_, source) => {
+    const diagnostics = compileJsiiForDiagnostics(source);
+
+    expect(diagnostics.map((d) => d.jsiiCode)).toContain(2100);
+    expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(2999);
+  });
+
+  test('is not reported for the @struct hint, which reports JSII7001', () => {
+    const codes = compileJsiiForDiagnostics('/** @struct */ export class Klass {}').map((d) => d.jsiiCode);
+
+    expect(codes).toContain(7001);
+    expect(codes).not.toContain(2100);
+  });
+});
+
+describe('@jsii struct', () => {
+  test('on an interface works like the @struct hint', () => {
+    // Without the hint, an interface whose name starts with "I" is not a struct.
+    const compile = (tag: string) => {
+      const result = compileJsiiForTest(`/** ${tag} */ export interface IConfig { readonly a: string }`, {
+        captureDiagnostics: true,
+      });
+      if (result.type !== 'success') {
+        throw new Error(`Compilation with ${tag} failed`);
+      }
+      return result;
+    };
+    const hint = compile('@struct');
+    const directive = compile('@jsii struct');
+
+    expect(directive.assembly.types?.['testpkg.IConfig']).toMatchObject({ datatype: true });
+    expect(directive.assembly.types).toEqual(hint.assembly.types);
+    expect(directive.diagnostics.map((d) => d.code)).toEqual(hint.diagnostics.map((d) => d.code));
+  });
+
+  test('on an interface with a method reports JSII7001 at the directive', () => {
+    const [diag] = compileJsiiForDiagnostics('/** @jsii struct */ export interface IConfig { method(): void }').filter(
+      (d) => d.jsiiCode === 7001,
+    );
+
+    expect(diag).toBeDefined();
+    expect(diag.file?.text.slice(diag.start, diag.start! + diag.length!)).toContain('@jsii struct');
+  });
+});
+
+describe('@jsii with a list of directives', () => {
+  // Several directives can be given in one tag, separated by commas or new lines.
+  test('empty entries in the list are skipped', () => {
+    const source = '/** @jsii ignore,, */ export class Klass {}';
+
+    expect(compileJsiiForTest(source).assembly.types ?? {}).toEqual({});
+    const codes = compileJsiiForDiagnostics(source).map((d) => d.jsiiCode);
+    expect(codes).not.toContain(2000);
+    expect(codes).not.toContain(2999);
+  });
+
+  test('JSII2000 is reported when the list only has empty entries', () => {
+    const codes = compileJsiiForDiagnostics('/** @jsii , */ export class Klass {}').map((d) => d.jsiiCode);
+
+    expect(codes).toContain(2000);
+  });
+});
+
+describe('@jsii with inline {@link} tags in the comment', () => {
+  function compileWithDirective(directive: string) {
+    const diagnostics = compileJsiiForDiagnostics(`
+      ${directive}
+      export class Klass {}
+    `);
+    return diagnostics.filter((d) => d.jsiiCode === 2999).map((d) => `${d.messageText}`);
+  }
+
+  test('the text parts are still interpreted as directives', () => {
+    // The class is ignored, the link itself is not a valid directive
+    const result = compileJsiiForTest('/** @jsii ignore {@link Foo} */ export class Klass {}');
+    expect(result.assembly.types ?? {}).toEqual({});
+    expect(compileWithDirective('/** @jsii ignore {@link Foo} */')).toEqual([
+      expect.stringContaining('Unknown @jsii directive: "Foo:"'),
+    ]);
+  });
+
+  test('a link with a name is reported as an unknown directive, including the link text', () => {
+    expect(compileWithDirective('/** @jsii {@link Foo some text} */')).toEqual([
+      expect.stringContaining('Unknown @jsii directive: "Foo: some text"'),
+    ]);
+  });
+
+  test.each(['{@linkcode Foo some text}', '{@linkplain Foo some text}'])('%s is handled like {@link}', (link) => {
+    expect(compileWithDirective(`/** @jsii ${link} */`)).toEqual([
+      expect.stringContaining('Unknown @jsii directive: "Foo: some text"'),
+    ]);
+  });
+
+  test('an empty link and blank text are ignored', () => {
+    expect(compileWithDirective('/** @jsii {@link } ignore */')).toEqual([]);
+  });
+});
