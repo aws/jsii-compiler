@@ -461,17 +461,17 @@ function addHeritageInterface(walk: HeritageWalk, raw: UnstrippedHeritage | unde
   raw?.interfaces.add(fqn);
 }
 
-/** The flags of the symbols that can be exported as jsii types, or contain them. */
-function EXPORTABLE_TYPE_FLAGS(SymbolFlags: any): number {
-  return SymbolFlags.Class | SymbolFlags.Interface | SymbolFlags.Enum | SymbolFlags.Module;
-}
-
 /** Member trace lines of the constructor (parameters, then parameter properties) come after those of the other members. */
 const CONSTRUCTOR_TRACE_ORDER = 1e15;
 const PARAMETER_PROPERTY_TRACE_ORDER = 2e15;
 
 /** How many nodes or symbols go into one request when the assembler reads ahead for the whole project. */
 const PREFETCH_CHUNK = 5000;
+
+/** The flags of the symbols that can be exported as jsii types, or contain them. */
+function EXPORTABLE_TYPE_FLAGS(SymbolFlags: any): number {
+  return SymbolFlags.Class | SymbolFlags.Interface | SymbolFlags.Enum | SymbolFlags.Module;
+}
 
 export class Assembler {
   private readonly ts: TypeScriptApi;
