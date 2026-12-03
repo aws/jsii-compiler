@@ -1,5 +1,8 @@
 import * as ts from 'typescript';
 
+/** Parse errors about the source file selection, rather than the validity of the configuration. */
+export const NO_INPUT_ERROR_CODES = new Set([18002, 18003]);
+
 export interface TypeScriptConfig {
   files?: string[];
   extends?: string | string[];
