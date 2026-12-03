@@ -647,8 +647,7 @@ export class Compiler implements Emitter {
   }
   /**
    * The message logged when the diagnostics of a stage fail the build. When there is no error, the build fails because
-   * --fail-on-warnings treats the warnings as errors, and the message says so. It does not say that the assembly was
-   * not created: the assembler writes `.jsii` before its own warnings fail the build.
+   * --fail-on-warnings treats the warnings as errors, and the message says so.
    */
   private assemblyPreventedMessage(stage: string, diags: readonly ts.Diagnostic[]): string {
     const onlyWarnings =

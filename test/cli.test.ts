@@ -77,9 +77,7 @@ describe('jsii compile', () => {
     const result = await runCli(dir, '--fail-on-warnings');
 
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain(
-      'Type model warnings failed the build (--fail-on-warnings treats them as errors)',
-    );
+    expect(result.stderr).toContain('Type model warnings failed the build (--fail-on-warnings treats them as errors)');
     expect(result.stdout).toContain('JSII0003');
     expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(false);
   });
