@@ -2,7 +2,7 @@
  * ---------------------------------------------------------------------------
  * jsii runtime type information (rtti) in the emitted `.js`.
  *
- * The classic compiler added it with a TypeScript transformer (main:
+ * jsii on TypeScript 6 adds it with a TypeScript transformer (main:
  * src/transforms/runtime-info.ts, `RuntimeTypeInfoInjector`): a
  * `const JSII_RTTI_SYMBOL_1 = Symbol.for("jsii.rtti");` at the top of the file
  * and, as the first member of each jsii class,
@@ -61,107 +61,155 @@ export function rttiInsertions(
   version: string,
   compilerOptions: { target?: number; useDefineForClassFields?: boolean } = {},
 ): { readonly edits: Insertion[]; readonly prepend?: string } {
-  const { jsText, jsSource } = file;
   const form = rttiForm(compilerOptions);
   const symbol = uniqueName(file);
   // Only the forms that need a temporary look for the emit's own (a walk over the whole emitted file).
   let temporaries: Temporaries | undefined;
   const temps = () => (temporaries ??= new Temporaries(file));
   const edits: Insertion[] = [];
-  const annotated: Array<{ jsClass: any; offset: number; indent: string; info: string }> = [];
+  const withTemporary: RttiTarget[] = [];
   for (const { ts: tsClass, js: jsClass, qualifiedName } of file.classes) {
     const fqn = qualifiedName != null ? fqnByName.get(qualifiedName) : undefined;
     if (fqn == null || tsClass.kind !== file.k.ClassDeclaration) {
       continue;
     }
-    const members: any = jsClass.members;
-    const close = jsClass.end - 1;
-    const indent = `${indentationAt(jsText, jsClass.getStart(jsSource))}    `;
-    // The member list was replaced, so the printer lost the comments before the closing `}`.
-    // @TODO(NEXT): a TypeScript 6 side effect (see dropCommentsBeforeClose); keep them after 7.1's first release.
-    edits.push(...dropCommentsBeforeClose(jsText, members, members.pos, close, `\n${indentationAt(jsText, close)}`));
-    // The static was the first member when the TypeScript transforms ran, and they put their own members
-    // before it: the static blocks of ES decorators, then the fields of parameter properties.
-    const skip = addedLeadingMembers(tsClass, members, file.k);
-    const madeUp = members[0]?.kind === file.k.Constructor && !hasConstructor(tsClass, file.k) ? members[0] : undefined;
-    if (madeUp?.body != null) {
-      // The emit moves the comments before the class's `}` into the constructor it made up; they were lost too.
-      // @TODO(NEXT): a TypeScript 6 side effect; keep them after 7.1's first release.
-      const body = madeUp.body;
-      const replacement = `\n${indentationAt(jsText, madeUp.getStart(jsSource))}`;
-      edits.push(
-        ...dropCommentsBeforeClose(jsText, body.statements, body.getStart(jsSource) + 1, body.end - 1, replacement),
-      );
-    }
-    const offset = skip > 0 ? members[skip - 1].end : members.pos;
-    // shortcut: fqn and version are JSON-quoted; the TypeScript printer escapes the same for ASCII text.
-    const info = `{ fqn: ${JSON.stringify(fqn)}, version: ${JSON.stringify(version)} }`;
+    edits.push(...lostCommentEdits(file, tsClass, jsClass));
+    const target: RttiTarget = {
+      jsClass,
+      offset: rttiOffset(file, tsClass, jsClass),
+      indent: `${indentationAt(file.jsText, jsClass.getStart(file.jsSource))}    `,
+      // shortcut: fqn and version are JSON-quoted; the TypeScript printer escapes the same for ASCII text.
+      info: `{ fqn: ${JSON.stringify(fqn)}, version: ${JSON.stringify(version)} }`,
+    };
     if (form === 'field') {
-      edits.push({ offset, text: `\n${indent}static [${symbol}] = ${info};` });
+      edits.push({ offset: target.offset, text: `\n${target.indent}static [${symbol}] = ${target.info};` });
       continue;
     }
     temps().request(jsClass);
-    annotated.push({ jsClass, offset, indent, info });
+    withTemporary.push(target);
   }
-  if (edits.length === 0 && annotated.length === 0) {
+  if (edits.length === 0 && withTemporary.length === 0) {
     return { edits };
   }
 
   // The temporaries are named once all of them are known (the `var` statement is printed first).
-  if (annotated.length > 0) {
+  if (withTemporary.length > 0) {
     edits.push(...temps().plan());
   }
-  const k = file.k;
-  for (const { jsClass, offset, indent, info } of annotated) {
-    const temp = temps().nameOf(jsClass);
-    const first = `${temp} = ${symbol}`;
-    if (form === 'staticBlocks') {
-      // A static block the emit put first for the class's own temporaries (`static { _a = KEY; }`) is where
-      // TypeScript 6 also assigned the rtti temporary.
-      const next = jsClass.members.find((m: any) => m.pos >= offset);
-      const pending =
-        next?.kind === k.ClassStaticBlockDeclaration && next.body.statements.length === 1
-          ? temps().pendingAssignments(next.body.statements[0], jsClass)
-          : undefined;
-      if (pending != null) {
-        edits.push(pendingInsertion(pending, first, temps()));
-        edits.push({ offset: next.end, text: `\n${indent}static { this[${temp}] = ${info}; }` });
-      } else {
-        edits.push({
-          offset,
-          text: `\n${indent}static { ${first}; }\n${indent}static { this[${temp}] = ${info}; }`,
-        });
-      }
-      continue;
-    }
-
-    const at = indentationAt(jsText, jsClass.getStart(jsSource));
-    const name: string = jsClass.name.text;
-    const define =
-      form === 'assignments'
-        ? `${name}[${temp}] = ${info};`
-        : [
-            `Object.defineProperty(${name}, ${temp}, {`,
-            `${at}    enumerable: true,`,
-            `${at}    configurable: true,`,
-            `${at}    writable: true,`,
-            `${at}    value: ${info}`,
-            `${at}});`,
-          ].join('\n');
-    const after = afterClassStatement(jsClass, jsSource, k);
-    // The statement the emit put after the class for its own temporaries (`_a = KEY;`) is where TypeScript 6 also
-    // assigned the rtti temporary.
-    const statements: any[] = jsClass.parent?.statements ?? [];
-    const next = statements.find((st: any) => st.pos >= after);
-    const pending = next != null ? temps().pendingAssignments(next, jsClass) : undefined;
-    if (pending != null) {
-      edits.push(pendingInsertion(pending, first, temps()));
-      edits.push({ offset: next.end, text: `\n${at}${define}` });
-    } else {
-      edits.push({ offset: after, text: `\n${at}${first};\n${at}${define}` });
-    }
+  for (const target of withTemporary) {
+    edits.push(
+      ...(form === 'staticBlocks'
+        ? staticBlockEdits(file, target, symbol, temps())
+        : afterClassEdits(file, target, symbol, temps(), form)),
+    );
   }
   return { edits, prepend: `const ${symbol} = Symbol.for("jsii.rtti");` };
+}
+
+/** A jsii class of the emitted file, and the rtti to add to it. */
+interface RttiTarget {
+  readonly jsClass: any;
+  /** Where the rtti static goes among the members of the class. */
+  readonly offset: number;
+  /** The indentation of the members of the class. */
+  readonly indent: string;
+  /** The rtti object, `{ fqn: ..., version: ... }`. */
+  readonly info: string;
+}
+
+/**
+ * The edits that drop the comments before the class's closing `}`. The printer lost them when the transformer
+ * replaced the member list. The emit moves them into a constructor it made up, where they were lost too.
+ */
+function lostCommentEdits(file: EmittedFile, tsClass: any, jsClass: any): Insertion[] {
+  const { jsText, jsSource, k } = file;
+  const members: any = jsClass.members;
+  const close = jsClass.end - 1;
+  // @TODO(NEXT): a TypeScript 6 side effect (see dropCommentsBeforeClose); keep them after 7.1's first release.
+  const edits = dropCommentsBeforeClose(jsText, members, members.pos, close, `\n${indentationAt(jsText, close)}`);
+  const madeUp = members[0]?.kind === k.Constructor && !hasConstructor(tsClass, k) ? members[0] : undefined;
+  if (madeUp?.body != null) {
+    const body = madeUp.body;
+    const replacement = `\n${indentationAt(jsText, madeUp.getStart(jsSource))}`;
+    edits.push(
+      ...dropCommentsBeforeClose(jsText, body.statements, body.getStart(jsSource) + 1, body.end - 1, replacement),
+    );
+  }
+  return edits;
+}
+
+/**
+ * Where the rtti static goes among the members of the emitted class. It was the first member when the TypeScript
+ * transforms ran, and they put their own members before it: the static blocks of ES decorators, then the fields of
+ * parameter properties.
+ */
+function rttiOffset(file: EmittedFile, tsClass: any, jsClass: any): number {
+  const members: any = jsClass.members;
+  const skip = addedLeadingMembers(tsClass, members, file.k);
+  return skip > 0 ? members[skip - 1].end : members.pos;
+}
+
+/**
+ * The rtti in two static blocks: `static { _a = JSII_RTTI_SYMBOL_1; }` and `static { this[_a] = {...}; }`. A static
+ * block the emit put first for the class's own temporaries (`static { _a = KEY; }`) is where TypeScript 6 also
+ * assigned the rtti temporary.
+ */
+function staticBlockEdits(file: EmittedFile, target: RttiTarget, symbol: string, temps: Temporaries): Insertion[] {
+  const { jsClass, offset, indent, info } = target;
+  const temp = temps.nameOf(jsClass);
+  const first = `${temp} = ${symbol}`;
+  const next = jsClass.members.find((m: any) => m.pos >= offset);
+  const pending =
+    next?.kind === file.k.ClassStaticBlockDeclaration && next.body.statements.length === 1
+      ? temps.pendingAssignments(next.body.statements[0], jsClass)
+      : undefined;
+  if (pending != null) {
+    return [
+      pendingInsertion(pending, first, temps),
+      { offset: next.end, text: `\n${indent}static { this[${temp}] = ${info}; }` },
+    ];
+  }
+  return [{ offset, text: `\n${indent}static { ${first}; }\n${indent}static { this[${temp}] = ${info}; }` }];
+}
+
+/**
+ * The rtti in statements after the class: `_a = JSII_RTTI_SYMBOL_1;`, then `Foo[_a] = {...};` or
+ * `Object.defineProperty(Foo, _a, {...});`. The statement the emit put after the class for its own temporaries
+ * (`_a = KEY;`) is where TypeScript 6 also assigned the rtti temporary.
+ */
+function afterClassEdits(
+  file: EmittedFile,
+  target: RttiTarget,
+  symbol: string,
+  temps: Temporaries,
+  /** `assignments`, or else `defineProperty`. */
+  form: RttiForm,
+): Insertion[] {
+  const { jsText, jsSource, k } = file;
+  const { jsClass, info } = target;
+  const temp = temps.nameOf(jsClass);
+  const first = `${temp} = ${symbol}`;
+  const at = indentationAt(jsText, jsClass.getStart(jsSource));
+  const name: string = jsClass.name.text;
+  const define =
+    form === 'assignments'
+      ? `${name}[${temp}] = ${info};`
+      : [
+          `Object.defineProperty(${name}, ${temp}, {`,
+          `${at}    enumerable: true,`,
+          `${at}    configurable: true,`,
+          `${at}    writable: true,`,
+          `${at}    value: ${info}`,
+          `${at}});`,
+        ].join('\n');
+  const after = afterClassStatement(jsClass, jsSource, k);
+  const statements: any[] = jsClass.parent?.statements ?? [];
+  const next = statements.find((st: any) => st.pos >= after);
+  const pending = next != null ? temps.pendingAssignments(next, jsClass) : undefined;
+  if (pending != null) {
+    return [pendingInsertion(pending, first, temps), { offset: next.end, text: `\n${at}${define}` }];
+  }
+  return [{ offset: after, text: `\n${at}${first};\n${at}${define}` }];
 }
 
 /**
