@@ -1,6 +1,11 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
 import { TypeScriptConfig, TypeScriptConfigValidationRuleSet } from '.';
+import { getLineAndCharacterOfPosition } from '../diagnostic';
 import { convertForJson } from './compiler-options';
-import { readTypeScriptConfigFile, TsconfigErrors, TsconfigReadError } from './read';
+import { readTypeScriptConfigFile, TsconfigReadError } from './read';
 import generated from './rulesets/generated.public';
 import minimal from './rulesets/minimal.public';
 import strict from './rulesets/strict.public';
@@ -83,8 +88,8 @@ export function describeRuleSet(ruleSet: TypeScriptConfigValidationRuleSet): Rul
  * the compiler does, so validation behaves identically to a real compilation.
  *
  * @param configPath the path to the tsconfig file to read
- * @throws {@link JsiiError} if the file cannot be read or parsed, {@link TsconfigErrors}
- *         if TypeScript reports errors for it (such as an unknown option or a broken `extends`)
+ * @throws {@link JsiiError} if the file cannot be read or parsed, or if TypeScript reports errors for it (such as an
+ *         unknown option or a broken `extends`)
  * @returns the parsed TypeScript configuration
  */
 export function readTypeScriptConfig(configPath: string): TypeScriptConfig {
@@ -100,12 +105,42 @@ export function readTypeScriptConfig(configPath: string): TypeScriptConfig {
     }
     throw e;
   }
-  // When TypeScript found errors in the tsconfig, throw them instead of returning its options, as
-  // `tsc --showConfig` does on TypeScript 6.
   if (result.errors.length > 0) {
-    throw new TsconfigErrors(configPath, result.errors);
+    throw new JsiiError(
+      `Failed to read tsconfig at "${configPath}":\n${formatDiagnostics(
+        result.errors,
+        path.dirname(path.resolve(configPath)),
+      )}`,
+    );
   }
   return result.config;
+}
+
+/**
+ * Diagnostics of the TypeScript 7 API as TypeScript 6's `ts.formatDiagnostics` prints them, without color:
+ * `file(line,column): error TS1005: '}' expected.`, one per line, with the file relative to `basePath`.
+ */
+function formatDiagnostics(diagnostics: readonly any[], basePath: string): string {
+  const categories = ['warning', 'error', 'suggestion', 'message'];
+  return diagnostics
+    .map((d) => {
+      let where = '';
+      if (typeof d.fileName === 'string') {
+        const { line, character } = getLineAndCharacterOfPosition(readText(d.fileName), d.pos ?? 0);
+        where = `${path.relative(basePath, d.fileName)}(${line + 1},${character + 1}): `;
+      }
+      return `${where}${categories[d.category] ?? 'error'} TS${d.code}: ${d.text}${os.EOL}`;
+    })
+    .join('');
+}
+
+/** The text of a file, or an empty text when it cannot be read. */
+function readText(fileName: string): string {
+  try {
+    return fs.readFileSync(fileName, 'utf8');
+  } catch {
+    return '';
+  }
 }
 
 /**

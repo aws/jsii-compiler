@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import type { TypeScriptConfig } from './index';
@@ -102,20 +103,58 @@ export function readTypeScriptConfigFile(configPath: string): TsconfigReadResult
     const { configFilePath: _configFilePath, ...options } = parsed.options;
     return {
       config: { compilerOptions: inFileOrder(options, parsed.raw?.compilerOptions), include: parsed.fileNames },
-      errors: parsed.errors.filter((d: any) => !NO_INPUTS_ERRORS.has(d.code)),
+      errors: parsed.errors
+        .filter((d: any) => !NO_INPUTS_ERRORS.has(d.code))
+        .map((d: any) => withCircularityChain(d, absolutePath)),
     };
   } finally {
     api.close();
   }
 }
 
-/** A tsconfig with errors TypeScript reports for it (see {@link TsconfigReadResult.errors}). */
-export class TsconfigErrors extends JsiiError {
-  public constructor(public readonly configPath: string, public readonly diagnostics: readonly any[]) {
-    super(`The tsconfig at "${configPath}" has errors: ${diagnostics.map((d) => d.text).join('; ')}`);
-    // JsiiError sets its own prototype; restore this one so `instanceof TsconfigErrors` works.
-    Object.setPrototypeOf(this, TsconfigErrors.prototype);
+/**
+ * A TypeScript diagnostic for a tsconfig, with the chain of files in the text of a circular `extends` (TS18000). The
+ * TypeScript 7 text ends in a literal `{0}`; TypeScript 6 names the files there, as `a.json -> b.json -> a.json`.
+ */
+// @TODO(NEXT): works around a TypeScript 7.1.0-beta bug. Remove it once TypeScript 7 fills in the chain itself.
+export function withCircularityChain(diagnostic: any, configPath: string): any {
+  if (diagnostic?.code !== 18000 || typeof diagnostic.text !== 'string' || !diagnostic.text.includes('{0}')) {
+    return diagnostic;
   }
+  const chain = circularExtendsChain(path.resolve(configPath), []);
+  return chain != null ? { ...diagnostic, text: diagnostic.text.replace('{0}', chain.join(' -> ')) } : diagnostic;
+}
+
+/**
+ * The files of a circular `extends`, from `configPath` to the file that is extended again, as TypeScript 6 lists
+ * them. `stack` holds the files that extend `configPath`.
+ *
+ * shortcut: only relative and absolute `extends` paths are followed, not package names; follow those too if a
+ * circular `extends` through a package comes up.
+ */
+function circularExtendsChain(configPath: string, stack: readonly string[]): string[] | undefined {
+  const current = [...stack, configPath.split(path.sep).join('/')];
+  let config: any;
+  try {
+    config = parseTsconfigJson(fs.readFileSync(configPath, 'utf8'), configPath);
+  } catch {
+    return undefined;
+  }
+  const bases: unknown[] = Array.isArray(config?.extends) ? config.extends : [config?.extends];
+  for (const base of bases) {
+    if (typeof base !== 'string' || !(base.startsWith('.') || path.isAbsolute(base))) {
+      continue;
+    }
+    const resolved = path.resolve(path.dirname(configPath), base.endsWith('.json') ? base : `${base}.json`);
+    if (current.includes(resolved.split(path.sep).join('/'))) {
+      return [...current, resolved.split(path.sep).join('/')];
+    }
+    const chain = circularExtendsChain(resolved, current);
+    if (chain != null) {
+      return chain;
+    }
+  }
+  return undefined;
 }
 
 /**
