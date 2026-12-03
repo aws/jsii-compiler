@@ -401,6 +401,28 @@ function boxedPrimitive(name: string): spec.PrimitiveType | undefined {
   }
 }
 
+/** The diagnostics about the package itself: its name, description, homepage and README, in main's order. */
+function packageDiagnostics(
+  assemblyName: string,
+  projectInfo: ProjectInfo,
+  readme: spec.ReadMe | undefined,
+): JsiiDiagnostic[] {
+  const diagnostics: JsiiDiagnostic[] = [];
+  if (assemblyName.includes('.')) {
+    diagnostics.push(JsiiDiagnostic.JSII_0009_PACKAGE_NAME_CONTAINS_DOT.createDetached(assemblyName));
+  }
+  if (!projectInfo.description) {
+    diagnostics.push(JsiiDiagnostic.JSII_0001_PKG_MISSING_DESCRIPTION.createDetached());
+  }
+  if (!projectInfo.homepage) {
+    diagnostics.push(JsiiDiagnostic.JSII_0002_PKG_MISSING_HOMEPAGE.createDetached());
+  }
+  if (readme == null) {
+    diagnostics.push(JsiiDiagnostic.JSII_0003_MISSING_README.createDetached());
+  }
+  return diagnostics;
+}
+
 /** Member trace lines of the constructor (parameters, then parameter properties) come after those of the other members. */
 const CONSTRUCTOR_TRACE_ORDER = 1e15;
 const PARAMETER_PROPERTY_TRACE_ORDER = 2e15;
@@ -579,41 +601,61 @@ export class Assembler {
   }
 
   /**
-   * Build the assembly. Mirrors strada `Assembler.emit()`'s high-level flow:
-   * load dependency assemblies, walk module exports, register types, visit each.
+   * Build the assembly, in the steps of main's `Assembler.emit()`: check the package, load the dependency assemblies,
+   * walk the exports of the entry module, visit each type, and validate the finished assembly.
    */
   public assemble(): spec.Assembly {
-    if (this.assemblyName.includes('.')) {
-      this._diagnostics.push(JsiiDiagnostic.JSII_0009_PACKAGE_NAME_CONTAINS_DOT.createDetached(this.assemblyName));
-    }
-    // The package metadata checks of the classic `Assembler.emit`, in its order.
-    if (!this.options.projectInfo.description) {
-      this._diagnostics.push(JsiiDiagnostic.JSII_0001_PKG_MISSING_DESCRIPTION.createDetached());
-    }
-    if (!this.options.projectInfo.homepage) {
-      this._diagnostics.push(JsiiDiagnostic.JSII_0002_PKG_MISSING_HOMEPAGE.createDetached());
-    }
-    if (this.options.readme == null) {
-      this._diagnostics.push(JsiiDiagnostic.JSII_0003_MISSING_README.createDetached());
-    }
+    this._diagnostics.push(...packageDiagnostics(this.assemblyName, this.options.projectInfo, this.options.readme));
     this._loadDependencyAssemblies();
+    this._registerEntryModuleExports();
+    this._visitRegisteredTypes();
+    this._propagateDatatype();
+    for (const check of this.deferred) {
+      check();
+    }
+    this._resolveInheritedInitializers();
+    this._validateTypesAgainstPositions();
 
+    for (const fqn of this.strippedTypeDecls.keys()) {
+      delete this.types[fqn];
+    }
+    const assembly = this._buildAssembly();
+    if (this.stripDeprecated) {
+      // As on main, the `.d.ts` files are still rewritten, for their imports and exports, when nothing is stripped.
+      this.declarationsStripping = { declarations: [], transformations: [] };
+    }
+    // As on main, the validator runs on the finished assembly, and only when the assembler reported no error.
+    this.typeModelFailed = this._diagnostics.some((d) => d.category === DiagnosticCategory.Error);
+    if (this.typeModelFailed) {
+      LOG.debug('Skipping emit due to errors.');
+    } else {
+      this._validateAssembly(assembly);
+    }
+    return assembly;
+  }
+
+  /** Walk the exports of the entry module, and register the types they export. */
+  private _registerEntryModuleExports(): void {
     const entrySf = this.program.getSourceFile(this.entry);
     if (!entrySf) {
       throw new Error(`ts: entrypoint not found: ${this.entry}`);
     }
     const moduleSymbol = this.checker.getSymbolAtLocation(entrySf);
     const moduleExports = this._exportsOfModule(moduleSymbol);
-
     if (LOG.isTraceEnabled()) {
       LOG.trace(
         `Processing source file: ${chalk.blue(path.relative(this.options.projectInfo.projectRoot, this.entry))}`,
       );
     }
     this._registerModuleExports(moduleExports, moduleSymbol.declarations?.[0]?.path);
+  }
 
+  /**
+   * Visit the registered types, in the order their exports were seen. The trace lines of the walk over the exports
+   * that were made at a position come before the type visited at that position.
+   */
+  private _visitRegisteredTypes(): void {
     this._prefetchMembersOfTypes();
-    // The lines of the walk over the exports recorded at a position come before the type visited at that position.
     let walked = 0;
     const logWalkUpTo = (pos: number) => {
       for (; walked < this.walkTrace.length && this.walkTrace[walked].pos <= pos; walked++) {
@@ -625,62 +667,42 @@ export class Assembler {
       this._visitNode(entry.name, entry.sym, entry.decl, entry.fqn);
     }
     logWalkUpTo(Infinity);
+  }
 
-    this._propagateDatatype();
-
-    for (const check of this.deferred) {
-      check();
-    }
-
-    this._resolveInheritedInitializers();
-    this._validateTypesAgainstPositions();
-
-    for (const fqn of this.strippedTypeDecls.keys()) {
-      delete this.types[fqn];
-    }
-    const assembly = this._buildAssembly();
+  /**
+   * Check the assembly of a type model without errors: report the leftover uses of stripped types, plan the stripping
+   * of the `.d.ts` files, and run the validator. The validator's features are added to the assembly's.
+   */
+  private _validateAssembly(assembly: spec.Assembly): void {
+    const before = this._diagnostics.length;
+    this._reportLeftoverUsesOfStrippedTypes(assembly);
+    this.strippedTypeInUse = this._diagnostics.slice(before).some((d) => d.category === DiagnosticCategory.Error);
     if (this.stripDeprecated) {
-      // Classic: the `.d.ts` files are still rewritten (imports and exports) when the deprecated-remover did not run.
-      this.declarationsStripping = { declarations: [], transformations: [] };
+      this.declarationsStripping = {
+        declarations: this.strippedDeclarations.filter((d) => d != null),
+        transformations: this._heritageTransformations(assembly),
+      };
     }
-    // Classic: the validator runs on the finished assembly, and only when the
-    // assembler itself reported no error.
-    this.typeModelFailed = this._diagnostics.some((d) => d.category === DiagnosticCategory.Error);
-    if (this.typeModelFailed) {
-      LOG.debug('Skipping emit due to errors.');
-    } else {
-      const before = this._diagnostics.length;
-      this._reportLeftoverUsesOfStrippedTypes(assembly);
-      this.strippedTypeInUse = this._diagnostics.slice(before).some((d) => d.category === DiagnosticCategory.Error);
-      if (this.stripDeprecated) {
-        this.declarationsStripping = {
-          declarations: this.strippedDeclarations.filter((d) => d != null),
-          transformations: this._heritageTransformations(assembly),
-        };
-      }
-      const validator = new Validator(this.options.projectInfo, assembly, {
-        nodeOf: (element) => this.relatedNodes.get(element),
-        syntaxKind: this.ts.SyntaxKind,
-        create: (code, node, ...args) => this._createDiagnostic(code, node, ...args),
-        location: (node) => this._diagnosticLocation(node),
-      });
-      const validation = validator.emit();
-      this._diagnostics.push(...validation.diagnostics);
-      // Classic: the features the validator detected are added to the assembly's.
-      for (const feature of validation.usedFeatures ?? []) {
-        this.usedFeatures.add(feature);
-      }
-      assembly.usedFeatures = this.usedFeatures.size > 0 ? Array.from(this.usedFeatures).sort() : undefined;
-      // The compiler writes the assembly file right after this returns, unless the validator reported an error.
-      if (!validation.diagnostics.some((d) => d.category === DiagnosticCategory.Error)) {
-        LOG.trace(
-          `${this.options.compressAssembly ? 'Zipping' : 'Emitting'} assembly: ${chalk.blue(
-            path.join(this.options.projectInfo.projectRoot, spec.SPEC_FILE_NAME),
-          )}`,
-        );
-      }
+    const validator = new Validator(this.options.projectInfo, assembly, {
+      nodeOf: (element) => this.relatedNodes.get(element),
+      syntaxKind: this.ts.SyntaxKind,
+      create: (code, node, ...args) => this._createDiagnostic(code, node, ...args),
+      location: (node) => this._diagnosticLocation(node),
+    });
+    const validation = validator.emit();
+    this._diagnostics.push(...validation.diagnostics);
+    for (const feature of validation.usedFeatures ?? []) {
+      this.usedFeatures.add(feature);
     }
-    return assembly;
+    assembly.usedFeatures = this.usedFeatures.size > 0 ? Array.from(this.usedFeatures).sort() : undefined;
+    // The compiler writes the assembly file right after this returns, unless the validator reported an error.
+    if (!validation.diagnostics.some((d) => d.category === DiagnosticCategory.Error)) {
+      LOG.trace(
+        `${this.options.compressAssembly ? 'Zipping' : 'Emitting'} assembly: ${chalk.blue(
+          path.join(this.options.projectInfo.projectRoot, spec.SPEC_FILE_NAME),
+        )}`,
+      );
+    }
   }
 
   /**
