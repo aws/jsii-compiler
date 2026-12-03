@@ -546,7 +546,6 @@ describe(Compiler, () => {
       expect(result.emitSkipped).toBe(false);
     });
 
-<<<<<<< HEAD
     test('respect "lib" setting from user-provided config', () => {
       const tsconfig = tsconfigForNode18Strict();
       tsconfig.compilerOptions.lib = ['Decorators.Legacy']; // Something very nonstandard
@@ -587,7 +586,7 @@ describe(Compiler, () => {
         }),
       );
     });
-=======
+
     test.each([
       { description: 'inherited options', compilerOptions: {} },
       { description: 'unchanged options', compilerOptions: tsconfigForNode18Strict().compilerOptions },
@@ -670,7 +669,117 @@ describe(Compiler, () => {
       },
       25_000,
     );
->>>>>>> aba6ee59 (fix: resolve nested tsconfig paths correctly (#3302))
+
+    // https://github.com/aws/jsii-compiler/issues/2991
+    test('resolves "extends" of a tsconfig in a subdirectory against its own directory', () => {
+      mkdirSync(join(sourceDir, 'sub'));
+      const { declaration, ...compilerOptions } = tsconfigForNode18Strict().compilerOptions;
+      writeFileSync(
+        join(sourceDir, 'sub', 'tsconfig.json'),
+        JSON.stringify({ extends: './base.json', compilerOptions }),
+      );
+      // The strict rule set requires "declaration", which only the base sets
+      writeFileSync(join(sourceDir, 'sub', 'base.json'), JSON.stringify({ compilerOptions: { declaration: true } }));
+      writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+
+      expect(
+        () =>
+          new Compiler({
+            projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+            typeScriptConfig: join('sub', 'tsconfig.json'),
+            validateTypeScriptConfig: TypeScriptConfigValidationRuleSet.STRICT,
+          }),
+      ).not.toThrow();
+    });
+
+    test('resolves inherited paths at their origin and applies child overrides', () => {
+      mkdirSync(join(sourceDir, 'src'));
+      mkdirSync(join(sourceDir, 'sub'));
+      mkdirSync(join(sourceDir, 'shared'));
+      writeFileSync(join(sourceDir, 'src', 'index.ts'), 'export class Nested {}');
+      writeFileSync(join(sourceDir, 'src', 'excluded.ts'), 'export const invalid: number = "not a number";');
+      writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+      // Read instead of sub/base.json if "extends" is resolved against the project root, which includes excluded.ts
+      writeFileSync(join(sourceDir, 'base.json'), JSON.stringify(tsconfigForNode18Strict()));
+      writeFileSync(
+        join(sourceDir, 'sub', 'tsconfig.json'),
+        JSON.stringify({
+          extends: './base.json',
+          compilerOptions: { strict: true, outDir: '../lib', rootDir: '../src' },
+        }),
+      );
+      writeFileSync(join(sourceDir, 'sub', 'base.json'), JSON.stringify({ extends: '../shared/base.json' }));
+      const shared = tsconfigForNode18Strict();
+      writeFileSync(
+        join(sourceDir, 'shared', 'base.json'),
+        JSON.stringify({
+          compilerOptions: { ...shared.compilerOptions, strict: false },
+          include: ['../src/**/*.ts'],
+          exclude: ['../src/excluded.ts'],
+        }),
+      );
+
+      const result = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'lib/index.d.ts'),
+        typeScriptConfig: join('sub', 'tsconfig.json'),
+      }).emit();
+
+      expect(result.emitSkipped).toBe(false);
+      expect(existsSync(join(sourceDir, 'lib', 'index.js'))).toBe(true);
+      expect(existsSync(join(sourceDir, 'lib', 'index.d.ts'))).toBe(true);
+      expect(existsSync(join(sourceDir, 'lib', 'excluded.js'))).toBe(false);
+      expect(Object.keys(loadAssemblyFromPath(sourceDir).types ?? {})).toEqual(['jsii.Nested']);
+    });
+
+    describe.each([
+      ['validation on', TypeScriptConfigValidationRuleSet.STRICT],
+      ['validation off', TypeScriptConfigValidationRuleSet.NONE],
+    ])('with %s', (_, rules) => {
+      test.each([
+        ['missing base', null, 5083],
+        ['malformed base', '{', 1005],
+        ['circular inheritance', JSON.stringify({ extends: `./${tsconfigPath}` }), 18000],
+      ])('reports a %s', (_failure, base, code) => {
+        writeFileSync(
+          join(sourceDir, tsconfigPath),
+          JSON.stringify({ extends: './base.json', ...tsconfigForNode18Strict() }),
+        );
+        if (base != null) {
+          writeFileSync(join(sourceDir, 'base.json'), base);
+        }
+        writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+        writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+        const result = new Compiler({
+          projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+          typeScriptConfig: tsconfigPath,
+          validateTypeScriptConfig: rules,
+        }).emit();
+
+        expect(result.emitSkipped).toBe(true);
+        expect(result.diagnostics).toContainEqual(expect.objectContaining({ code }));
+        expect(result.diagnostics).not.toContainEqual(expect.objectContaining({ jsiiCode: 4000 }));
+      });
+    });
+
+    test('reports failed inheritance before validating incomplete compiler options', () => {
+      writeFileSync(
+        join(sourceDir, tsconfigPath),
+        JSON.stringify({ extends: './missing.json', compilerOptions: { skipLibCheck: true } }),
+      );
+      writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+      writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+      const result = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+        typeScriptConfig: tsconfigPath,
+        validateTypeScriptConfig: TypeScriptConfigValidationRuleSet.STRICT,
+      }).emit();
+
+      expect(result.emitSkipped).toBe(true);
+      expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 5083 }));
+      expect(result.diagnostics).not.toContainEqual(expect.objectContaining({ jsiiCode: 4000 }));
+    });
 
     test('"watch" mode', async () => {
       writeFileSync(join(sourceDir, tsconfigPath), JSON.stringify(tsconfigForNode18Strict(), null, 2));
