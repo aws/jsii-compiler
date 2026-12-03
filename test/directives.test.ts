@@ -1,6 +1,6 @@
 import * as ts from 'typescript';
 import { sourceToAssemblyHelper } from '../lib';
-import { JsiiDiagnostic } from '../src';
+import { JsiiDiagnostic, compileJsiiForTest } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
 import { Directives } from '../src/directives';
 import { formatDiagnostic, stripAnsi } from '../src/utils';
@@ -499,6 +499,61 @@ describe('@jsii ignore', () => {
     expect(assembly.types!['testpkg.Keep']).toBeDefined();
   });
 });
+
+describe('JSII2100 jsii-directive/struct-on-non-interface', () => {
+  // https://github.com/aws/jsii-compiler/issues/2942
+  test.each([
+    ['a class', '/** @jsii struct */ export class Klass {}'],
+    ['an enum', '/** @jsii struct */ export enum Enm { A }'],
+    ['a property', 'export class Klass {\n  /** @jsii struct */\n  public readonly a?: string;\n}'],
+  ])('is reported for "@jsii struct" on %s', (_, source) => {
+    const diagnostics = jsiiDiagnostics(source);
+
+    expect(diagnostics.map((d) => d.jsiiCode)).toContain(2100);
+    expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(2999);
+  });
+
+  test('is not reported for the @struct hint, which reports JSII7001', () => {
+    const codes = jsiiDiagnostics('/** @struct */ export class Klass {}').map((d) => d.jsiiCode);
+
+    expect(codes).toContain(7001);
+    expect(codes).not.toContain(2100);
+  });
+});
+
+describe('@jsii struct', () => {
+  test('on an interface works like the @struct hint', () => {
+    // Without the hint, an interface whose name starts with "I" is not a struct.
+    const compile = (tag: string) => {
+      const result = compileJsiiForTest(`/** ${tag} */ export interface IConfig { readonly a: string }`, {
+        captureDiagnostics: true,
+      });
+      if (result.type !== 'success') {
+        throw new Error(`Compilation with ${tag} failed`);
+      }
+      return result;
+    };
+    const hint = compile('@struct');
+    const directive = compile('@jsii struct');
+
+    expect(directive.assembly.types?.['testpkg.IConfig']).toMatchObject({ datatype: true });
+    expect(directive.assembly.types).toEqual(hint.assembly.types);
+    expect(directive.diagnostics.map((d) => d.code)).toEqual(hint.diagnostics.map((d) => d.code));
+  });
+
+  test('on an interface with a method reports JSII7001 at the directive', () => {
+    const [diag] = jsiiDiagnostics('/** @jsii struct */ export interface IConfig { method(): void }').filter(
+      (d) => d.jsiiCode === 7001,
+    );
+
+    expect(diag).toBeDefined();
+    expect(diag.file?.text.slice(diag.start, diag.start! + diag.length!)).toContain('@jsii struct');
+  });
+});
+
+function jsiiDiagnostics(source: string): JsiiDiagnostic[] {
+  return compileJsiiForTest(source, { captureDiagnostics: true }).diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic);
+}
 
 function unexpectedDiagnostic(diag: JsiiDiagnostic) {
   const formatted = formatDiagnostic(diag, __dirname);
