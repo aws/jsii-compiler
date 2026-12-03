@@ -29,7 +29,7 @@ import * as log4js from 'log4js';
 
 import * as Case from './case';
 import { findDependencyDirectory } from './common/find-utils';
-import { symbolIdentifier } from './common/symbol-id';
+import { SymbolIdChecker, symbolIdentifier } from './common/symbol-id';
 import { TypeScriptApi, TypeScriptProject } from './compiler-host';
 import { DiagnosticCategory } from './diagnostic';
 import { Directives } from './directives';
@@ -561,6 +561,11 @@ const PARAMETER_PROPERTY_TRACE_ORDER = 2e15;
 /** How many nodes or symbols go into one request when the assembler reads ahead for the whole project. */
 const PREFETCH_CHUNK = 5000;
 
+/** The flags of the symbols that can be exported as jsii types, or contain them. */
+function EXPORTABLE_TYPE_FLAGS(SymbolFlags: any): number {
+  return SymbolFlags.Class | SymbolFlags.Interface | SymbolFlags.Enum | SymbolFlags.Module;
+}
+
 export class Assembler {
   private readonly ts: TypeScriptApi;
   private readonly checker: any;
@@ -653,6 +658,13 @@ export class Assembler {
   // DeprecatedRemover deletes post-assembly WITHOUT folding its members into
   // subclasses — so member re-listing must not treat it as an erased base.
   private readonly strippedTypeSymIds = new Set<unknown>();
+  /**
+   * The ids of the symbols the entry point exports under their own name, including through `export { X }` and in
+   * submodules and namespaces. Such a type is public even if its declaration has no `export` modifier.
+   */
+  private readonly exportedUnderOwnName = new Set<unknown>();
+  /** The checker `symbolIdentifier` reads names from: TypeScript's, with `_fullyQualifiedName`. */
+  private readonly symbolIdChecker: SymbolIdChecker<any>;
   /** The declaration of each type dropped by --strip-deprecated, by fqn (for the JSII3999 of a leftover use). */
   private readonly strippedTypeDecls = new Map<string, any>();
   /**
@@ -709,6 +721,10 @@ export class Assembler {
     this.project = project;
     this.program = project.program;
     this.checker = project.checker;
+    this.symbolIdChecker = {
+      getAliasedSymbol: this.checker.getAliasedSymbol.bind(this.checker),
+      getFullyQualifiedName: this._fullyQualifiedName.bind(this),
+    };
     this.root = options.projectRoot;
     this.assemblyName = options.assemblyName;
     this.entry = options.entry;
@@ -1723,6 +1739,10 @@ export class Assembler {
       if (!declH) {
         continue;
       }
+      // Only types and namespaces: a class merged with a namespace also lists its static members here.
+      if (e.name === sym.name && (sym.flags & EXPORTABLE_TYPE_FLAGS(SymbolFlags)) !== 0) {
+        this.exportedUnderOwnName.add(sym.id);
+      }
       const kind = declH.kind;
       if ([SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration].includes(kind)) {
         this._collectTypeExport(walk, e, sym, declH, prefix, moduleDir, moduleFile);
@@ -2069,8 +2089,9 @@ export class Assembler {
    * Register a type to visit under `fqn`, and its nested types under `fqn` too. A type registered again under another
    * fqn, re-exported from another submodule, gets a second entry, but references resolve to its first fqn.
    *
-   * As on main, only a declaration with an `export` modifier is visited. A type exported only by `export { X }`, or
-   * declared in an ambient namespace without `export`, is left out.
+   * A declaration is visited when it has an `export` modifier, or when the entry point exports it under its own name
+   * (`class X {} export { X };`, or a member of an exported ambient namespace). A type exported only under another
+   * name (`export { X as Z }`) is left out.
    *
    * @param foreign whether the type belongs to a dependency. References to such a type do not resolve to this entry.
    */
@@ -2079,10 +2100,11 @@ export class Assembler {
     if (!isFirst && (this.typeFqnBySymbolId.get(sym.id) === fqn || this.exported.some((e) => e.fqn === fqn))) {
       return;
     }
-    // @TODO(NEXT): a type exported without an `export` modifier is missing from the assembly, as on main
-    // (https://github.com/aws/jsii-compiler/issues/3157). After 7.1's first release: visit every exported type.
     const decl = sym.declarations?.[0]?.resolve(this.project);
-    if (!decl || !(decl.modifiers ?? []).some((m: any) => m.kind === this.ts.SyntaxKind.ExportKeyword)) {
+    const exported =
+      (decl?.modifiers ?? []).some((m: any) => m.kind === this.ts.SyntaxKind.ExportKeyword) ||
+      this.exportedUnderOwnName.has(sym.id);
+    if (!decl || !exported) {
       return;
     }
     if (this._skipsInternalType(sym, fqn)) {
@@ -2459,7 +2481,43 @@ export class Assembler {
    * an assembly is given, its tscOutDir -> tscRootDir mapping applied.
    */
   private _symbolIdOf(sym: any, assembly?: spec.Assembly): string | undefined {
-    return symbolIdentifier(this.checker, sym, { assembly });
+    return symbolIdentifier(this.symbolIdChecker, sym, { assembly });
+  }
+
+  /**
+   * TypeScript's fully qualified name of a symbol, such as `"/path/to/file".Name.space.Class`, as main gives it.
+   * TypeScript leaves out the file when the declaration has no `export` modifier, as in `class X {} export { X };`.
+   * For a declaration at the top level of a module, or a member of one, the file is added then.
+   */
+  private _fullyQualifiedName(sym: any): string {
+    const tsName: string = this.checker.getFullyQualifiedName(sym);
+    if (tsName.startsWith('"')) {
+      return tsName;
+    }
+    const decl = sym.declarations?.[0]?.resolve(this.project);
+    const sourceFile = decl?.getSourceFile();
+    if (sourceFile?.externalModuleIndicator == null || !this._isInModuleScope(decl)) {
+      return tsName;
+    }
+    return `"${sourceFile.fileName.replace(/\.(d\.)?[cm]?tsx?$/, '')}".${tsName}`;
+  }
+
+  /** Whether a declaration is at the top level of its file, or only nested in types and namespaces declared there. */
+  private _isInModuleScope(decl: any): boolean {
+    const { SyntaxKind } = this.ts;
+    const scopes = [
+      SyntaxKind.ClassDeclaration,
+      SyntaxKind.InterfaceDeclaration,
+      SyntaxKind.EnumDeclaration,
+      SyntaxKind.ModuleBlock,
+      SyntaxKind.ModuleDeclaration,
+    ];
+    for (let node = decl.parent; node.kind !== SyntaxKind.SourceFile; node = node.parent) {
+      if (!scopes.includes(node.kind)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -4803,7 +4861,9 @@ export class Assembler {
       reportInternal();
       hasError = true;
     }
-    const tsName: string = this.checker.getFullyQualifiedName(sym);
+    const tsName: string = this.exportedUnderOwnName.has(sym.id)
+      ? this._fullyQualifiedName(sym)
+      : this.checker.getFullyQualifiedName(sym);
     const groups = /^"([^"]+)"\.(.*)$/.exec(tsName);
     if (!groups) {
       if (!hasError) {
@@ -4859,6 +4919,9 @@ export class Assembler {
     const { SyntaxKind } = this.ts;
     if (sym.name.startsWith('#')) {
       return true;
+    }
+    if (this.exportedUnderOwnName.has(sym.id)) {
+      return false;
     }
     const typeKinds = [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration];
     const hasModifier = (node: any, kind: number) => (node?.modifiers ?? []).some((m: any) => m.kind === kind);
