@@ -150,7 +150,15 @@ export function formatCompilationSummary(
     }
   }
 
-  const status = emitSkipped ? '❌ Failed with errors' : warnings > 0 ? '✨ Successful with warnings' : '✨ Successful';
+  let status: string;
+  if (!emitSkipped) {
+    status = warnings > 0 ? '✨ Successful with warnings' : '✨ Successful';
+  } else if (errors === 0 && warnings > 0) {
+    // Without errors, the build failed because --fail-on-warnings treats the warnings as errors.
+    status = '❌ Failed with warnings treated as errors';
+  } else {
+    status = '❌ Failed with errors';
+  }
 
   const parts = [`Errors: ${errors}`, `Warnings: ${warnings}${silenced > 0 ? ` (+${silenced} silenced)` : ''}`];
   parts.push(`Time: ${(elapsedMs / 1000).toFixed(2)}s`);
