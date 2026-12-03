@@ -156,6 +156,50 @@ describe('deprecated classes in the inheritance chain', () => {
     `);
   });
 
+  test('are replaced by their base class when the subclass also implements an interface', () => {
+    const result = strip(`
+      export class Base {}
+      export interface IThing {}
+      ${DEPRECATED}
+      export class Dep extends Base {}
+      export class C extends Dep implements IThing {}
+    `);
+
+    expect(result.assembly.types!['testpkg.C']).toHaveProperty('base', 'testpkg.Base');
+    expect(declarations(result)).toMatchInlineSnapshot(`
+      "export declare class Base {
+      }
+      export interface IThing {
+      }
+      export declare class C extends Base implements IThing {
+      }
+      "
+    `);
+  });
+
+  test('are replaced in a merged class and interface that extends them', () => {
+    const result = strip(`
+      export class Base {}
+      export interface IThing {}
+      ${DEPRECATED}
+      export class Dep extends Base {}
+      export class M {}
+      export interface M extends Dep, IThing {}
+    `);
+
+    expect(declarations(result)).toMatchInlineSnapshot(`
+      "export declare class Base {
+      }
+      export interface IThing {
+      }
+      export declare class M {
+      }
+      export interface M extends Base, IThing {
+      }
+      "
+    `);
+  });
+
   describe('that extend types from a dependency', () => {
     function compileWithDependency(callback: (consumer: ReturnType<typeof strip>) => void) {
       TestWorkspace.withWorkspace((ws) => {
