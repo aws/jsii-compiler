@@ -19,7 +19,7 @@ import { DeclarationsStripping } from './transforms/deprecated-remover';
 import { DeprecationWarningsInjector, WARNINGSCODE_FILE_NAME } from './transforms/deprecation-warnings';
 import { TypeScriptConfig, TypeScriptConfigValidationRuleSet } from './tsconfig';
 import { BASE_COMPILER_OPTIONS, convertForJson } from './tsconfig/compiler-options';
-import { parseTsconfigJson, readTypeScriptConfigFile, TsconfigReadError } from './tsconfig/read';
+import { parseTsconfigJson, readTypeScriptConfigFile, TsconfigReadError, withCircularityChain } from './tsconfig/read';
 import { TypeScriptConfigValidator } from './tsconfig/tsconfig-validator';
 import { ValidationError } from './tsconfig/validator';
 import * as utils from './utils';
@@ -381,10 +381,14 @@ export class Compiler {
     // The project root is watched first, so a change made during the first compilation is not missed.
     const watchers = new Map([[watcherKey(root, true), watchDirectory(root, true, onEvent)]]);
 
+    let firstBuild = true;
     const compile = () => {
       const startTime = Date.now();
       this.watching = true;
-      const emitResult = this.emit();
+      // The constructor validated the tsconfig before the first build.
+      const invalid = firstBuild ? undefined : this.revalidateUserTsconfig();
+      firstBuild = false;
+      const emitResult: EmitResult = invalid != null ? { emitSkipped: true, diagnostics: [invalid] } : this.emit();
       if (this.watchInputs != null) {
         updateWatchState(state, this.watchInputs, generatedTsconfig);
         updateWatchers(watchers, outsideDirectories(state, root), root, onEvent);
@@ -469,27 +473,10 @@ export class Compiler {
       // Validate the user tsconfig only when TypeScript found no errors in it. The build reports those errors, as tsc
       // does. Checking the rule set as well would report the same mistakes again as JSII4000.
       if (rules !== TypeScriptConfigValidationRuleSet.NONE && configErrors.length === 0) {
-        const configName = path.relative(this.projectRoot, this.configPath);
-        try {
-          const validator = new TypeScriptConfigValidator(rules);
-          validator.validate({
-            ...config,
-            // convert the internal format to the user format which is what the validator operates on
-            compilerOptions: convertForJson(config.compilerOptions),
-          });
-        } catch (error: unknown) {
-          if (error instanceof ValidationError) {
-            utils.logDiagnostic(
-              JsiiDiagnostic.JSII_4000_FAILED_TSCONFIG_VALIDATION.create(
-                undefined,
-                configName,
-                rules,
-                error.violations,
-              ),
-              this.projectRoot,
-            );
-          }
-
+        const diagnostic = this.validateTypeScriptConfig(config);
+        if (diagnostic != null) {
+          utils.logDiagnostic(diagnostic, this.projectRoot);
+          const configName = path.relative(this.projectRoot, this.configPath);
           throw new utils.JsiiError(
             `Failed validation of tsconfig "compilerOptions" in "${configName}" against rule set "${rules}"!`,
           );
@@ -501,6 +488,51 @@ export class Compiler {
 
     // generated config if none is provided by the user
     return this.buildTypeScriptConfig();
+  }
+
+  /** JSII4000 when the options of a tsconfig break the rule set, or `undefined` when they pass. */
+  private validateTypeScriptConfig(config: TypeScriptConfig): JsiiDiagnostic | undefined {
+    const rules = this.options.validateTypeScriptConfig ?? TypeScriptConfigValidationRuleSet.NONE;
+    try {
+      new TypeScriptConfigValidator(rules).validate({
+        ...config,
+        // convert the internal format to the user format which is what the validator operates on
+        compilerOptions: convertForJson(config.compilerOptions),
+      });
+      return undefined;
+    } catch (error: unknown) {
+      if (error instanceof ValidationError) {
+        const configName = path.relative(this.projectRoot, this.configPath);
+        return JsiiDiagnostic.JSII_4000_FAILED_TSCONFIG_VALIDATION.create(
+          undefined,
+          configName,
+          rules,
+          error.violations,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Validate the user tsconfig again before a rebuild in watch mode, as main does: it may have changed, or a base it
+   * `extends` may have come back. TypeScript's errors for the tsconfig are left to the build to report.
+   */
+  private revalidateUserTsconfig(): JsiiDiagnostic | undefined {
+    const rules = this.options.validateTypeScriptConfig ?? TypeScriptConfigValidationRuleSet.NONE;
+    if (!this.userProvidedTypeScriptConfig || rules === TypeScriptConfigValidationRuleSet.NONE) {
+      return undefined;
+    }
+    let read;
+    try {
+      read = readTypeScriptConfigFile(this.configPath);
+    } catch (e) {
+      if (e instanceof TsconfigReadError) {
+        return undefined;
+      }
+      throw e;
+    }
+    return read.errors.length === 0 ? this.validateTypeScriptConfig(read.config) : undefined;
   }
 
   /**
@@ -990,8 +1022,11 @@ class ProjectBuild {
     }
     this.tsSettled = true;
     const checked = this.check?.wait();
-    const tsDiagnostics =
-      checked != null ? toDiagnostics(checked.diagnostics) : collectTsDiagnostics(this.project.program);
+    const tsDiagnostics = toDiagnostics(
+      (checked?.diagnostics ?? tsDiagnosticsOf(this.project.program)).map((d: any) =>
+        withCircularityChain(d, this.host.tsconfigPath),
+      ),
+    );
     this.checkedEmit = checked?.emit;
     this.logFailure('Compilation', tsDiagnostics);
     this.tsHasErrors = tsDiagnostics.some(isError);
@@ -1182,7 +1217,7 @@ function isError(diagnostic: Diagnostic): boolean {
 }
 
 /** The text of a file a diagnostic points into, if it can be read. */
-export function readSourceFile(fileName: string): string | undefined {
+function readSourceFile(fileName: string): string | undefined {
   try {
     return fs.readFileSync(fileName, 'utf8');
   } catch {
@@ -1209,8 +1244,13 @@ const ALL_DIAGNOSTICS = [
  * standard reporting pipeline.
  */
 function collectTsDiagnostics(program: any, names = ALL_DIAGNOSTICS): Diagnostic[] {
+  return toDiagnostics(tsDiagnosticsOf(program, names));
+}
+
+/** The program's pre-emit diagnostics, in the shape of the API. */
+function tsDiagnosticsOf(program: any, names = ALL_DIAGNOSTICS): any[] {
   const call = (name: string): any[] => (typeof program[name] === 'function' ? program[name]() ?? [] : []);
-  return toDiagnostics(names.flatMap(call));
+  return names.flatMap(call);
 }
 
 /** The diagnostics of the API as jsii's, with the text of the files they point into. */

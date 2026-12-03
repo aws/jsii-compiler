@@ -509,16 +509,6 @@ describe('jsii validate-tsconfig', () => {
     expect(result.stderr).toContain('Failed to read tsconfig at');
   });
 
-  // TypeScript 7: TypeScript's errors for the tsconfig are reported, like tsc (main: ignored; see TYPESCRIPT-7.md)
-  test('fails with the TypeScript errors of the configuration', async () => {
-    const dir = project({ 'tsconfig.json': JSON.stringify(userTsconfig({ notAnOption: true })) });
-
-    const result = await runCli(dir, 'validate-tsconfig');
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain("error TS5023: Unknown compiler option 'notAnOption'.");
-  });
-
   // https://github.com/aws/jsii-compiler/issues/2987
   test.each([
     [{ target: 'es5' }, 'target: Expected value to be one of ["es2022","es2023","esnext"], got: "es5"'],
@@ -609,6 +599,15 @@ describe('colors', () => {
     expect(failed.stderr).toContain('[ERROR] Failed to load tsconfig at');
     expect(failed.stderr).not.toMatch(ANSI);
   });
+
+  test('are not used for config parse errors when the output is not a terminal', async () => {
+    const dir = project({ 'tsconfig.json': JSON.stringify({ extends: './missing.json' }) });
+    const result = await runCliOnTerminal(false, dir, 'validate-tsconfig');
+
+    expect(result.exitCode).toBe(-1);
+    expect(result.stderr).toContain('TS5083');
+    expect(result.stderr).not.toMatch(ANSI);
+  });
 });
 
 describe('jsii --version', () => {
@@ -661,7 +660,9 @@ describe('current behavior that is reported as an issue', () => {
       expect(compileResult.exitCode).toBeUndefined();
     });
   });
+});
 
+describe('user tsconfig inheritance', () => {
   describe('a tsconfig in a subdirectory with "extends"', () => {
     const files = () => ({
       'sub/tsconfig.json': JSON.stringify({ extends: './base.json', ...userTsconfig() }),
@@ -669,9 +670,8 @@ describe('current behavior that is reported as an issue', () => {
     });
 
     // https://github.com/aws/jsii-compiler/issues/2991
-    // TypeScript 7: resolved against its own directory, like tsc (main: against the project root; see TYPESCRIPT-7.md)
     test('is resolved against its own directory when compiling, so the base is read', async () => {
-      const result = await run(project(files()), '--tsconfig', 'sub/tsconfig.json', '--validate-tsconfig', 'strict');
+      const result = await runCli(project(files()), '--tsconfig', 'sub/tsconfig.json', '--validate-tsconfig', 'strict');
 
       expect(result.exitCode).toBe(-1);
       expect(result.stdout).toContain('baseUrl: Unexpected field');
@@ -679,22 +679,102 @@ describe('current behavior that is reported as an issue', () => {
 
     // https://github.com/aws/jsii-compiler/issues/2991
     test('is resolved against its own directory by validate-tsconfig, so the base is read', async () => {
-      const result = await run(project(files()), 'validate-tsconfig', 'sub/tsconfig.json');
+      const result = await runCli(project(files()), 'validate-tsconfig', 'sub/tsconfig.json');
 
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toContain('baseUrl: Unexpected field');
     });
+  });
 
-    // https://github.com/aws/jsii-compiler/issues/2991
-    // TypeScript 7: the build fails with TypeScript's error, like tsc (main: passes; see TYPESCRIPT-7.md)
-    test('fails the build when the base does not exist', async () => {
-      const dir = project({ 'tsconfig.json': JSON.stringify({ extends: './nope.json', ...userTsconfig() }) });
+  test('resolves inherited paths at their origin and applies child overrides', async () => {
+    const dir = project(
+      {
+        'index.ts': null,
+        'src/index.ts': 'export class Nested {}',
+        'src/excluded.ts': 'export const invalid: number = "not a number";',
+        'base.json': JSON.stringify(userTsconfig({ baseUrl: '.' })),
+        'sub/tsconfig.json': JSON.stringify({
+          extends: './base.json',
+          compilerOptions: { strict: true, outDir: '../lib', rootDir: '../src' },
+        }),
+        'sub/base.json': JSON.stringify({ extends: '../shared/base.json' }),
+        'shared/base.json': JSON.stringify({
+          ...userTsconfig({ strict: false }),
+          include: ['../src/**/*.ts'],
+          exclude: ['../src/excluded.ts'],
+        }),
+      },
+      { main: 'lib/index.js', types: 'lib/index.d.ts' },
+    );
 
-      const result = await run(dir, '--tsconfig', 'tsconfig.json', '--validate-tsconfig', 'strict');
+    const validated = await runCli(dir, 'validate-tsconfig', 'sub/tsconfig.json');
+    const compiled = await runCli(dir, '--tsconfig', 'sub/tsconfig.json');
 
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('error TS5083: Cannot read file');
+    expect(validated.exitCode).toBeUndefined();
+    expect(compiled.exitCode).toBeUndefined();
+    expect(fs.existsSync(path.join(dir, 'lib/index.js'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'lib/index.d.ts'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'lib/excluded.js'))).toBe(false);
+    const assembly = JSON.parse(fs.readFileSync(path.join(dir, SPEC_FILE_NAME), 'utf-8'));
+    expect(Object.keys(assembly.types)).toEqual(['cli-test-package.Nested']);
+  });
+
+  describe.each([
+    ['compile', ['--tsconfig', 'tsconfig.json'], 1],
+    ['compile with validation off', ['--tsconfig', 'tsconfig.json', '--validate-tsconfig', 'off'], 1],
+    ['validate-tsconfig', ['validate-tsconfig', 'tsconfig.json'], -1],
+  ] as const)('%s', (_name, args, exitCode) => {
+    test.each([
+      ['missing base', null, 5083],
+      ['malformed base', '{', 1005],
+      ['circular inheritance', JSON.stringify({ extends: './tsconfig.json' }), 18000],
+    ] as const)('reports %s', async (_failure, base, code) => {
+      const dir = project({
+        'tsconfig.json': JSON.stringify({ extends: './base.json', ...userTsconfig() }),
+        'base.json': base,
+      });
+
+      const result = await runCli(dir, ...args);
+      const output = result.stdout + result.stderr;
+
+      expect(result.exitCode).toBe(exitCode);
+      expect(output).toContain(`TS${code}`);
+      expect(output).toContain('base.json');
+      expect(output).not.toContain('JSII4000');
     });
+  });
+
+  test('reports failed inheritance before validating incomplete compiler options', async () => {
+    const dir = project({
+      'tsconfig.json': JSON.stringify({ extends: './missing.json', compilerOptions: { skipLibCheck: true } }),
+    });
+
+    const result = await runCli(dir, '--tsconfig', 'tsconfig.json');
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('TS5083');
+    expect(result.stdout + result.stderr).not.toContain('JSII4000');
+  });
+
+  test.each([{ include: ['missing/**/*.ts'] }, { files: [] }])(
+    'validates compiler options without requiring source files: %j',
+    async (inputs) => {
+      const dir = project({
+        'tsconfig.json': JSON.stringify({ compilerOptions: userTsconfig().compilerOptions, ...inputs }),
+      });
+
+      const result = await runCli(dir, 'validate-tsconfig');
+
+      expect(result.exitCode).toBeUndefined();
+      expect(result.stdout).toContain('is valid against rule set "strict"');
+    },
+  );
+
+  test('standalone validation remains disabled with the off rule set', async () => {
+    const result = await runCli(project(), 'validate-tsconfig', 'missing.json', '--rule-set', 'off');
+
+    expect(result.exitCode).toBeUndefined();
+    expect(result.stdout).toContain('is disabled');
   });
 });
 

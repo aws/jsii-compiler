@@ -12,7 +12,7 @@ import * as ts from 'typescript';
 import { compileJsiiForErrors } from './compiler-helpers';
 import { compile, Lock } from './fixtures';
 import { compileJsiiForTest } from '../src';
-import { Compiler } from '../src/compiler';
+import { Compiler, EmitResult } from '../src/compiler';
 import { JsiiDiagnostic } from '../src/jsii-diagnostic';
 import { ProjectInfo } from '../src/project-info';
 import { TypeScriptConfigValidationRuleSet } from '../src/tsconfig';
@@ -449,6 +449,89 @@ describe(Compiler, () => {
       ]);
       expect(result.emitSkipped).toBe(false);
     });
+
+    test.each([
+      { description: 'inherited options', compilerOptions: {} },
+      { description: 'unchanged options', compilerOptions: tsconfigForNode18Strict().compilerOptions },
+      { description: 'invalid declarations', compilerOptions: { declaration: false }, violation: 'declaration' },
+      { description: 'invalid noEmitOnError', compilerOptions: { noEmitOnError: false }, violation: 'noEmitOnError' },
+      { description: 'validation disabled', compilerOptions: { declaration: false }, validationOff: true },
+    ])(
+      'watch recovers from a missing base with $description',
+      async ({ compilerOptions, violation, validationOff }) => {
+        writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+        writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+        const configPath = join(sourceDir, tsconfigPath);
+        const config = {
+          extends: './base.json',
+          // Record the missing file synchronously so creating it immediately cannot race watcher initialization.
+          watchOptions: { watchFile: 'dynamicPriorityPolling' },
+        };
+        writeFileSync(
+          configPath,
+          JSON.stringify({ ...config, compilerOptions: { skipLibCheck: true, ...compilerOptions } }),
+        );
+        const compiler = new Compiler({
+          projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+          typeScriptConfig: tsconfigPath,
+          validateTypeScriptConfig: validationOff
+            ? TypeScriptConfigValidationRuleSet.NONE
+            : TypeScriptConfigValidationRuleSet.STRICT,
+        });
+
+        let result: EmitResult;
+        let onCompilation: (() => void) | undefined;
+        async function recompile(change: () => void): Promise<EmitResult> {
+          let timer: NodeJS.Timeout;
+          const completed = new Promise<void>((resolve, reject) => {
+            onCompilation = resolve;
+            timer = setTimeout(() => reject(new Error('Timed out waiting for compilation')), 10_000);
+          });
+          try {
+            change();
+            await completed;
+            return result;
+          } finally {
+            clearTimeout(timer!);
+            onCompilation = undefined;
+          }
+        }
+
+        const watch = await compiler.watch({
+          nonBlocking: true,
+          reportDiagnostics: () => undefined,
+          reportWatchStatus: () => undefined,
+          compilationComplete: (emitted) => {
+            result = emitted;
+            onCompilation?.();
+          },
+        });
+        try {
+          expect(result!.emitSkipped).toBe(true);
+          expect(result!.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 5083 })]));
+
+          let recovered = await recompile(() =>
+            writeFileSync(join(sourceDir, 'base.json'), JSON.stringify(tsconfigForNode18Strict())),
+          );
+          expect(recovered.diagnostics).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 5083 })]));
+          if (violation) {
+            expect(recovered.emitSkipped).toBe(true);
+            expect(recovered.diagnostics).toEqual([
+              expect.objectContaining({ jsiiCode: 4000, messageText: expect.stringContaining(violation) }),
+            ]);
+            recovered = await recompile(() => writeFileSync(configPath, JSON.stringify(config)));
+          }
+
+          expect(recovered.emitSkipped).toBe(false);
+          expect(recovered.diagnostics).toEqual(validationOff ? [expect.objectContaining({ jsiiCode: 4009 })] : []);
+          expect(loadAssemblyFromPath(sourceDir).types).toHaveProperty(['jsii.MarkerA']);
+          expect(existsSync(join(sourceDir, 'index.d.ts'))).toBe(!validationOff);
+        } finally {
+          watch.close();
+        }
+      },
+      25_000,
+    );
 
     test('"watch" mode', async () => {
       writeFileSync(join(sourceDir, tsconfigPath), JSON.stringify(tsconfigForNode18Strict(), null, 2));

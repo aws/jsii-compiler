@@ -94,36 +94,19 @@ only repeated that check with other words. The rule set stays, empty, for option
 **Who is affected:** tools that parse the JSII4000 text or the `jsii rules` output. The same configurations pass and
 fail as before.
 
-## tsconfig errors are reported
+## An option TypeScript 7 removed is unknown
 
-**What differs:** `jsii` reports TypeScript's errors for a user tsconfig (`--tsconfig`, or `jsii.tsconfig` in
-`package.json`) and for the files it `extends`, the way `tsc` does. The build fails (exit code 1) and the errors count in
-the summary. `jsii validate-tsconfig` prints the same errors and fails (exit code 1) instead of validating the options,
-as `tsc --showConfig` does on TypeScript 6.0. On `main`, `jsii` drops these errors, skips what they are about and builds.
+**What differs:** a user tsconfig with an option that TypeScript 6.0 deprecates and TypeScript 7 removed, such as
+`"charset": "utf8"`, fails in another way. On `main`, TypeScript 6.0 reports `error TS5102: Option 'charset' has
+been removed. Please remove it from your configuration.` and the build fails (exit code 1). On TypeScript 7 the option is
+unknown: `error TS5023: Unknown compiler option 'charset'.`, then `[ERROR] Invalid compiler options in <path>`
+(exit code -1), as for any other unknown option.
 
-| Case | `main` | TypeScript 7 |
-|---|---|---|
-| A removed option (`"charset": "utf8"`) | `error TS5102: Option 'charset' has been removed. Please remove it from your configuration.`, the build fails (exit code 1) | `error TS5023: Unknown compiler option 'charset'.`, then `[ERROR] Invalid compiler options in <path>` (exit code -1) |
-| `extends` a file that does not exist | ignored, `✨ Successful` | `error TS5083: Cannot read file '<dir>/missing.json'.` |
-| `extends` a file that cannot be parsed | ignored, `✨ Successful` | `base.json:1:29 - error TS1109: Expression expected.` (with TS1005, TS1328, ...) |
-| Circular `extends` | ignored, `✨ Successful` | `error TS18000: Circularity detected while resolving configuration: {0}` |
-| `--tsconfig sub/tsconfig.json` with a relative `extends` or relative paths | resolved against the project root, so the base is not found and skipped | resolved against `sub/`, like `tsc` |
+**Why it cannot match:** TypeScript 7 no longer knows these options, so it cannot say that they were removed. Matching
+the TypeScript 6.0 text would mean keeping a copy of its option table.
 
-Options TypeScript rejects (unknown options TS5023 and TS5025, values of the wrong type TS5024, values that are not
-allowed TS6046), in the tsconfig or in a file it `extends`, stop the build the same way on both: TypeScript's errors,
-then `[ERROR] Invalid compiler options in <path>` (exit code -1). For those, only `jsii validate-tsconfig` differs:
-`main` validates the options that are left, and TypeScript 7 prints the errors (exit code 1).
-
-With such errors, the rule set is not checked: the `JSII4000` violations for the options TypeScript could read come once
-the errors are fixed. The TS18000 text ends in a literal `{0}` in TypeScript 7.1.0-beta, where TypeScript 6.0 prints
-the chain of files; that is a TypeScript 7 bug.
-
-**Why it differs:** these are TypeScript's own errors. `jsii` on TypeScript 6.0 read the tsconfig itself and dropped
-them (aws/jsii-compiler#2982, #2991, #3029). Matching that on TypeScript 7 meant hiding the errors of the TypeScript 7
-program and keeping a copy of TypeScript 6.0's option table. `jsii` on TypeScript 7 follows `tsc` instead.
-
-**Who is affected:** projects with a user tsconfig that built before: one with an option TypeScript 7 removed, or a
-broken `extends`. They fix the tsconfig. Generated tsconfigs are not affected.
+**Who is affected:** projects with a user tsconfig that sets an option TypeScript 7 removed. They remove the option.
+Generated tsconfigs are not affected.
 
 ## Options from `extends` are listed after the file's own
 
