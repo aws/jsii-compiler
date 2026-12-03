@@ -164,6 +164,44 @@ describe('an intersection of dependency interfaces', () => {
   );
 });
 
+// https://github.com/aws/jsii-compiler/issues/3157
+describe('a dependency type exported with "export { X }", without an export modifier', () => {
+  // tsc emits these as `declare class X {} export { X };` into the dependency's .d.ts files
+  const dependency = () =>
+    compileJsiiForTest(
+      {
+        'index.ts': 'export * as sub from "./sub";\nclass X { public hello(): number { return 1; } }\nexport { X };',
+        'sub.ts': 'class S {}\nexport { S };',
+      },
+      { packageJson: { name: 'dependency' } },
+    );
+
+  test('can be used by the consuming package', () =>
+    TestWorkspace.withWorkspace((ws) => {
+      ws.addDependency(dependency());
+
+      const result = compileJsiiForTest(
+        `
+          import { X, sub } from 'dependency';
+          export class Klass {
+            public foreign(): X { return new X(); }
+            public fromSubmodule(): sub.S { return new sub.S(); }
+          }
+          export class Derived extends X {}
+        `,
+        { compilationDirectory: ws.rootDirectory, packageJson: DEPENDS_ON_IT },
+      );
+
+      expect(result.assembly.types!['testpkg.Klass']).toMatchObject({
+        methods: [
+          { name: 'foreign', returns: { type: { fqn: 'dependency.X' } } },
+          { name: 'fromSubmodule', returns: { type: { fqn: 'dependency.sub.S' } } },
+        ],
+      });
+      expect(result.assembly.types!['testpkg.Derived']).toMatchObject({ base: 'dependency.X' });
+    }));
+});
+
 function updateAssembly(packageDir: string, update: (assembly: spec.Assembly) => void) {
   const file = path.join(packageDir, spec.SPEC_FILE_NAME);
   const assembly: spec.Assembly = JSON.parse(fs.readFileSync(file, 'utf-8'));
