@@ -1,7 +1,8 @@
 import { DiagnosticCategory } from 'typescript';
 import { sourceToAssemblyHelper } from '../lib';
-<<<<<<< HEAD
 import { compileJsiiForTest } from '../src';
+import { TestWorkspace } from '../src/helpers';
+import { JsiiDiagnostic } from '../src/jsii-diagnostic';
 
 /** The errors, as "TS2307: message" or "JSII9997: message". */
 function errorsOf(source: string): string[] {
@@ -23,9 +24,6 @@ test('"export * as ns from" a module specifier that is not a string only reports
   expect(errors).toContain('TS1141: String literal expected.');
   expect(errors).not.toContainEqual(expect.stringMatching(/^JSII9997/));
 });
-=======
-import { compileJsiiForDiagnostics } from './compiler-helpers';
->>>>>>> a7f22e32 (fix: include types exported with "export { X }" and no export modifier (#3299))
 
 test('export { Foo } from "./foo"', () => {
   const assembly = sourceToAssemblyHelper({
@@ -98,6 +96,47 @@ describe('a type exported with "export { X }", without an export modifier', () =
       'export namespace P { export interface S { readonly f: number } }',
     ].join('\n');
 
-    expect(compileJsiiForDiagnostics(source).map((d) => d.jsiiCode)).not.toContain(9998);
+    const codes = compileJsiiForTest(source, { captureDiagnostics: true })
+      .diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic)
+      .map((d) => d.jsiiCode);
+    expect(codes).not.toContain(9998);
   });
+
+  test('of a dependency can be used by the consuming package', () =>
+    TestWorkspace.withWorkspace((ws) => {
+      // tsc emits these as `declare class X {} export { X };` into the dependency's .d.ts files
+      ws.addDependency(
+        compileJsiiForTest(
+          {
+            'index.ts':
+              'export * as sub from "./sub";\nclass X { public hello(): number { return 1; } }\nexport { X };',
+            'sub.ts': 'class S {}\nexport { S };',
+          },
+          { packageJson: { name: 'dependency' } },
+        ),
+      );
+
+      const result = compileJsiiForTest(
+        `
+          import { X, sub } from 'dependency';
+          export class Klass {
+            public foreign(): X { return new X(); }
+            public fromSubmodule(): sub.S { return new sub.S(); }
+          }
+          export class Derived extends X {}
+        `,
+        {
+          compilationDirectory: ws.rootDirectory,
+          packageJson: { dependencies: { dependency: '*' }, peerDependencies: { dependency: '*' } },
+        },
+      );
+
+      expect(result.assembly.types!['testpkg.Klass']).toMatchObject({
+        methods: [
+          { name: 'foreign', returns: { type: { fqn: 'dependency.X' } } },
+          { name: 'fromSubmodule', returns: { type: { fqn: 'dependency.sub.S' } } },
+        ],
+      });
+      expect(result.assembly.types!['testpkg.Derived']).toMatchObject({ base: 'dependency.X' });
+    }));
 });
