@@ -105,6 +105,145 @@ function defaultWatchStatusReporter(diagnostic: Diagnostic) {
   console.log(`[${new Date().toLocaleTimeString()}] ${flattenDiagnosticMessageText(diagnostic.messageText)}\n`);
 }
 
+/** Reports a watch status message, such as "Starting compilation in watch mode...". */
+type WatchStatus = (code: number, messageText: string) => void;
+
+function watchStatus(report: (diagnostic: Diagnostic) => void): WatchStatus {
+  return (code, messageText) =>
+    report({
+      category: DiagnosticCategory.Message,
+      code,
+      messageText,
+      file: undefined,
+      start: undefined,
+      length: undefined,
+    });
+}
+
+/** What watch mode knows from the last build: the inputs to watch, and the files the build wrote. */
+interface WatchState {
+  files: Set<string>;
+  directories: WatchInputs['directories'];
+  outputDirectories: readonly string[];
+  emitted: Set<string>;
+}
+
+/** Take the inputs of a build. jsii writes the generated tsconfig on every build, so a change of it does not count. */
+function updateWatchState(state: WatchState, inputs: WatchInputs, generatedTsconfig: string | undefined): void {
+  state.files = new Set(inputs.files.filter((f) => f !== generatedTsconfig));
+  state.directories = inputs.directories;
+  state.outputDirectories = inputs.outputDirectories;
+}
+
+/**
+ * Whether a file event starts a new build, as in the TypeScript 6 watch program: a change of a file of the program,
+ * of the tsconfig or of a file it extends, or a new or removed source file that the `include` patterns can match.
+ * Like TypeScript's wildcard directory watch, this skips the files the build itself writes.
+ */
+function isWatchedChange(state: WatchState, event: string, file: string): boolean {
+  if (state.files.has(file)) {
+    return true;
+  }
+  if (event !== 'rename' || !/\.(?:[cm]?ts|tsx)$/.test(file) || state.emitted.has(file)) {
+    return false;
+  }
+  if (state.outputDirectories.some((d) => isUnder(file, d))) {
+    return false;
+  }
+  const source = file.replace(/\.d(\.[cm]?ts)$/, '$1');
+  if (source !== file && (state.files.has(source) || state.files.has(`${source}x`))) {
+    return false;
+  }
+  return state.directories.some(
+    (d) =>
+      (d.recursive ? isUnder(file, d.path) : path.dirname(file) === d.path) &&
+      !path.relative(d.path, file).split(path.sep).includes('node_modules'),
+  );
+}
+
+/** Whether `file` is inside `dir`, and not `dir` itself. */
+function isUnder(file: string, dir: string): boolean {
+  const rel = path.relative(dir, file);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * The directories outside of the project root that hold inputs, and whether each is watched recursively. They are
+ * those of dependencies, or of an `include` or `extends` outside of the project.
+ */
+function outsideDirectories(state: WatchState, root: string): Map<string, boolean> {
+  const wanted = new Map<string, boolean>();
+  for (const d of state.directories) {
+    if (!isUnder(d.path, root) && d.path !== root) {
+      wanted.set(d.path, wanted.get(d.path) || d.recursive);
+    }
+  }
+  for (const file of state.files) {
+    const dir = path.dirname(file);
+    if (!isUnder(file, root) && !wanted.has(dir)) {
+      wanted.set(dir, false);
+    }
+  }
+  return wanted;
+}
+
+type WatchEventHandler = (dir: string) => (event: string, name: string | Buffer | null) => void;
+
+function watcherKey(dir: string, recursive: boolean): string {
+  return `${dir}\0${recursive}`;
+}
+
+/** Watch a directory. A watched directory that goes away ends its watcher; that is not an error of the build. */
+function watchDirectory(dir: string, recursive: boolean, onEvent: WatchEventHandler): fs.FSWatcher {
+  return fs.watch(dir, { recursive }, onEvent(dir)).on('error', () => undefined);
+}
+
+/** Start watching the `wanted` directories, and stop watching the others. The project root stays watched. */
+function updateWatchers(
+  watchers: Map<string, fs.FSWatcher>,
+  wanted: ReadonlyMap<string, boolean>,
+  root: string,
+  onEvent: WatchEventHandler,
+): void {
+  for (const [dir, recursive] of wanted) {
+    const key = watcherKey(dir, recursive);
+    if (!watchers.has(key) && fs.existsSync(dir)) {
+      watchers.set(key, watchDirectory(dir, recursive, onEvent));
+    }
+  }
+  for (const [key, watcher] of watchers) {
+    const [dir, recursive] = key.split('\0');
+    if (dir !== root && wanted.get(dir) !== (recursive === 'true')) {
+      watcher.close();
+      watchers.delete(key);
+    }
+  }
+}
+
+/** Log the diagnostics and the summary of a build in watch mode, then the "Found N errors" status. */
+function reportWatchBuild(
+  emitResult: EmitResult,
+  startTime: number,
+  projectRoot: string,
+  status: WatchStatus,
+  opts: NonBlockingWatchOptions | undefined,
+): void {
+  for (const diag of emitResult.diagnostics) {
+    if (diag.code === JSII_DIAGNOSTICS_CODE || opts?.reportDiagnostics == null) {
+      utils.logDiagnostic(diag, projectRoot);
+    } else {
+      opts.reportDiagnostics(diag);
+    }
+  }
+  console.log(utils.formatCompilationSummary(emitResult.diagnostics, emitResult.emitSkipped, Date.now() - startTime));
+  // Like main, where the TypeScript 6 watch program counts its own errors: not jsii's.
+  const errors = emitResult.diagnostics.filter(
+    (d) => d.category === DiagnosticCategory.Error && d.code !== JSII_DIAGNOSTICS_CODE,
+  ).length;
+  status(errors === 1 ? 6193 : 6194, `Found ${errors} error${errors === 1 ? '' : 's'}. Watching for file changes.`);
+  opts?.compilationComplete?.(emitResult);
+}
+
 /**
  * Compiles a jsii project with the TypeScript 7 programmatic API.
  *
@@ -211,143 +350,47 @@ export class Compiler {
    */
   public async watch(): Promise<never>;
   public async watch(opts?: NonBlockingWatchOptions): Promise<WatchHandle | never> {
-    const reportStatus = opts?.reportWatchStatus ?? defaultWatchStatusReporter;
-    const status = (code: number, messageText: string) =>
-      reportStatus({
-        category: DiagnosticCategory.Message,
-        code,
-        messageText,
-        file: undefined,
-        start: undefined,
-        length: undefined,
-      });
-
-    // A rebuild starts on the same changes as in the TypeScript 6 watch program. These are a change of a file of the
-    // program, of the tsconfig or of a file it extends, and a new source file in a directory of the `include`
-    // patterns. A change of the generated tsconfig does not count, because jsii writes that file on every build.
-    let files = new Set<string>();
-    let directories: WatchInputs['directories'] = [];
-    let outputDirectories: readonly string[] = [];
-    let emitted = new Set<string>();
-    const isUnder = (file: string, dir: string) => {
-      const rel = path.relative(dir, file);
-      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-    };
-    const isChange = (event: string, file: string) => {
-      if (files.has(file)) {
-        return true;
-      }
-      // A file that was added or removed counts when TypeScript could include it. TypeScript's wildcard directory
-      // watch does the same, and skips the files the build itself writes.
-      if (event !== 'rename' || !/\.(?:[cm]?ts|tsx)$/.test(file) || emitted.has(file)) {
-        return false;
-      }
-      if (outputDirectories.some((d) => isUnder(file, d))) {
-        return false;
-      }
-      const source = file.replace(/\.d(\.[cm]?ts)$/, '$1');
-      if (source !== file && (files.has(source) || files.has(`${source}x`))) {
-        return false;
-      }
-      return directories.some(
-        (d) =>
-          (d.recursive ? isUnder(file, d.path) : path.dirname(file) === d.path) &&
-          !path.relative(d.path, file).split(path.sep).includes('node_modules'),
-      );
-    };
+    const status = watchStatus(opts?.reportWatchStatus ?? defaultWatchStatusReporter);
+    const root = path.resolve(this.projectRoot);
+    const state: WatchState = { files: new Set(), directories: [], outputDirectories: [], emitted: new Set() };
+    const generatedTsconfig = this.userProvidedTypeScriptConfig ? undefined : path.resolve(this.configPath);
 
     let timer: NodeJS.Timeout | undefined;
-    const onEvent = (dir: string) => (event: string, name: string | Buffer | null) => {
-      if (name == null || !isChange(event, path.resolve(dir, name.toString()))) {
+    const rebuild = () => {
+      // The project directory was removed: there is nothing to build, and no place to write to.
+      if (!fs.existsSync(root)) {
         return;
       }
-      // Coalesce bursts of changes, like TypeScript does.
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        // The project directory was removed: there is nothing to build (and no place to write to).
-        if (!fs.existsSync(root)) {
-          return;
+      status(6032, 'File change detected. Starting incremental compilation...');
+      try {
+        compile();
+      } catch (e) {
+        if (!(e instanceof utils.JsiiError)) {
+          throw e;
         }
-        status(6032, 'File change detected. Starting incremental compilation...');
-        try {
-          compile();
-        } catch (e) {
-          if (!(e instanceof utils.JsiiError)) {
-            throw e;
-          }
-          LOG.error(e.message);
-        }
-      }, 250);
-    };
-
-    // The project root is watched first, so a change made during the first compilation is not missed. Directories
-    // outside of the project root, such as those of dependencies or of an `include` or `extends` there, are watched
-    // once the program is known.
-    const root = path.resolve(this.projectRoot);
-    // A watched directory that goes away ends its watcher; that is not an error of the build.
-    const watchDirectory = (dir: string, recursive: boolean) =>
-      fs.watch(dir, { recursive }, onEvent(dir)).on('error', () => undefined);
-    const watchers = new Map<string, fs.FSWatcher>([[`${root}\0true`, watchDirectory(root, true)]]);
-    const watchDirectories = () => {
-      const wanted = new Map<string, boolean>();
-      for (const d of directories) {
-        if (!isUnder(d.path, root) && d.path !== root) {
-          wanted.set(d.path, wanted.get(d.path) || d.recursive);
-        }
-      }
-      for (const file of files) {
-        const dir = path.dirname(file);
-        if (!isUnder(file, root) && !wanted.has(dir)) {
-          wanted.set(dir, false);
-        }
-      }
-      for (const [dir, recursive] of wanted) {
-        const key = `${dir}\0${recursive}`;
-        if (!watchers.has(key) && fs.existsSync(dir)) {
-          watchers.set(key, watchDirectory(dir, recursive));
-        }
-      }
-      for (const [key, watcher] of watchers) {
-        const [dir, recursive] = key.split('\0');
-        if (dir !== root && wanted.get(dir) !== (recursive === 'true')) {
-          watcher.close();
-          watchers.delete(key);
-        }
+        LOG.error(e.message);
       }
     };
+    const onEvent = (dir: string) => (event: string, name: string | Buffer | null) => {
+      if (name != null && isWatchedChange(state, event, path.resolve(dir, name.toString()))) {
+        // Coalesce bursts of changes, like TypeScript does.
+        clearTimeout(timer);
+        timer = setTimeout(rebuild, 250);
+      }
+    };
+    // The project root is watched first, so a change made during the first compilation is not missed.
+    const watchers = new Map([[watcherKey(root, true), watchDirectory(root, true, onEvent)]]);
 
     const compile = () => {
       const startTime = Date.now();
       this.watching = true;
       const emitResult = this.emit();
-      const inputs = this.watchInputs;
-      if (inputs != null) {
-        const generated = this.userProvidedTypeScriptConfig ? undefined : path.resolve(this.configPath);
-        files = new Set(inputs.files.filter((f) => f !== generated));
-        directories = inputs.directories;
-        outputDirectories = inputs.outputDirectories;
-        watchDirectories();
+      if (this.watchInputs != null) {
+        updateWatchState(state, this.watchInputs, generatedTsconfig);
+        updateWatchers(watchers, outsideDirectories(state, root), root, onEvent);
       }
-      emitted = new Set((emitResult.emittedFiles ?? []).map((f) => path.resolve(f)));
-
-      for (const diag of emitResult.diagnostics) {
-        if (diag.code === JSII_DIAGNOSTICS_CODE || opts?.reportDiagnostics == null) {
-          utils.logDiagnostic(diag, this.projectRoot);
-        } else {
-          opts.reportDiagnostics(diag);
-        }
-      }
-
-      console.log(
-        utils.formatCompilationSummary(emitResult.diagnostics, emitResult.emitSkipped, Date.now() - startTime),
-      );
-
-      // Like main, where the TypeScript 6 watch program counts its own errors: not jsii's.
-      const errors = emitResult.diagnostics.filter(
-        (d) => d.category === DiagnosticCategory.Error && d.code !== JSII_DIAGNOSTICS_CODE,
-      ).length;
-      status(errors === 1 ? 6193 : 6194, `Found ${errors} error${errors === 1 ? '' : 's'}. Watching for file changes.`);
-      opts?.compilationComplete?.(emitResult);
+      state.emitted = new Set((emitResult.emittedFiles ?? []).map((f) => path.resolve(f)));
+      reportWatchBuild(emitResult, startTime, this.projectRoot, status, opts);
     };
 
     const handle: WatchHandle = {
@@ -371,9 +414,8 @@ export class Compiler {
     if (opts?.nonBlocking) {
       return handle;
     }
-    // Stop when the process that started `jsii --watch` goes away (it is then given to another parent), so a
-    // watcher whose launcher was killed (as `tsx` is in tests) does not keep building. The classic compiler kept
-    // running.
+    // Stop when the process that started `jsii --watch` goes away and this one gets another parent, so a watcher whose
+    // launcher was killed, as `tsx` is in tests, does not keep building. jsii on TypeScript 6 kept running.
     const parent = process.ppid;
     setInterval(() => {
       if (process.ppid !== parent) {
