@@ -343,6 +343,24 @@ describe('jsii compile', () => {
         expect(result.exitCode).toBe(1);
       });
 
+      // https://github.com/aws/jsii-compiler/issues/3337
+      test('does not write the assembly with --fail-on-warnings', async () => {
+        const dir = project({ 'tsconfig.dev.json': JSON.stringify(userTsconfig()) });
+
+        const result = await runCli(
+          dir,
+          '--tsconfig',
+          'tsconfig.dev.json',
+          '--validate-tsconfig',
+          'off',
+          '--fail-on-warnings',
+        );
+
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toContain('warning JSII4009');
+        expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(false);
+      });
+
       test('is counted as silenced with --silence-warnings', async () => {
         const result = await compileWithValidationOff('--silence-warnings', 'JSII4009');
 

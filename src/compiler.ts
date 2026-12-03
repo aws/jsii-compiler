@@ -310,6 +310,13 @@ export class Compiler implements Emitter {
     });
 
     try {
+      // Config warnings (e.g. JSII4009) are known before emit — honor --fail-on-warnings so
+      // we never write `.jsii` when they would abort the build (https://github.com/aws/jsii-compiler/issues/3337).
+      const configAborts = diagsHaveAbortableErrors(this.configDiagnostics, this.options.failOnWarnings);
+      if (!hasErrors && configAborts) {
+        hasErrors = true;
+      }
+
       // Like the log line above says, no assembly is created when TypeScript reported errors.
       // Assembler also refuses to write when failOnWarnings turns its own warnings into abortable diagnostics.
       const assmEmit = assembler.emit({ writeAssembly: !hasErrors });
