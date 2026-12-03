@@ -169,7 +169,8 @@ function findRelevantLines(lines: string[]): string[] {
  */
 function stripCommonIndent(lines: string[]): string[] {
   const leadingWhitespace = /^(\s*)/;
-  const indents = lines.map((l) => leadingWhitespace.exec(l)![1].length);
+  // Blank lines have no indentation to strip, so they must not count towards the common indentation
+  const indents = lines.filter((l) => l.trim() !== '').map((l) => leadingWhitespace.exec(l)![1].length);
   const commonIndent = Math.min(...indents);
   return lines.map((l) => l.slice(commonIndent));
 }
