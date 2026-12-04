@@ -314,7 +314,7 @@ export class DeclarationsStripper {
       }
       seen.add(key);
       const node = handle.resolve(this.project);
-      // Classic: only a declaration with an `@deprecated` tag of its own is removed.
+      // Only a declaration with an `@deprecated` tag of its own is removed.
       if (node == null || !hasDeprecatedTag(node)) {
         continue;
       }
@@ -463,7 +463,7 @@ export class DeclarationsStripper {
     };
   }
 
-  /** Classic: the named imports of a removed type are removed; an import that names nothing is kept for its effects. */
+  /** The named imports of a removed type are removed; an import that names nothing is kept for its effects. */
   private imports(text: string, dts: any, tsSource: any, removedKeys: Set<string>): Insertion[] {
     const k = this.ts.SyntaxKind;
     const namedImports = (statements: readonly any[]): any[] =>
@@ -512,7 +512,7 @@ export class DeclarationsStripper {
   }
 
   /**
-   * Classic: an `export ... from` that exports nothing any more becomes an `import` (for its effects), and the names
+   * An `export ... from` that exports nothing any more becomes an `import` (for its effects), and the names
    * of a removed type are removed from an `export { ... } from`.
    */
   private reExports(text: string, dts: any, tsSource: any, removedKeys: Set<string>): Insertion[] {
@@ -570,7 +570,7 @@ function sameDeclaration(emitted: any, source: any, k: any): boolean {
   return isStatic(emitted) === isStatic(source);
 }
 
-/** Whether a declaration has a JSDoc block of its own with an `@deprecated` tag (classic `ts.getJSDocTags`). */
+/** Whether a declaration has a JSDoc block of its own with an `@deprecated` tag, as `ts.getJSDocTags` finds it. */
 function hasDeprecatedTag(node: any): boolean {
   const sf = node.getSourceFile();
   const text: string = typeof sf.text === 'string' ? sf.text : fs.readFileSync(sf.fileName, 'utf8');

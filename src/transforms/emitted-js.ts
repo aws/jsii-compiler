@@ -72,11 +72,9 @@ function classDeclarations(sourceFile: any, k: any, qualify: boolean): Array<{ n
   const result: Array<{ node: any; qualifiedName?: string }> = [];
   const isAmbient = (node: any) => (node.modifiers ?? []).some((m: any) => m.kind === k.DeclareKeyword);
 
-  // Most files only declare classes as statements of the file or of a namespace, which is quick to find. The
-  // file's text tells when that is all of them: every class has a `class` keyword, so as many `class` words (not
-  // in comments) as classes found leaves no other class to look for.
-  // shortcut: strings are not told from code, so a `/*` or `//` in one hides the words after it; a class it hides
-  // goes unpaired (the file is then paired by what the walk finds) instead of failing the pairing.
+  // Most files declare classes only at the top of the file or of a namespace. When the file has as many `class`
+  // words (outside comments) as classes found there, there is no other class to look for.
+  // shortcut: a `/*` or `//` inside a string hides the words after it; a class hidden that way goes unpaired.
   const statementClasses = (node: any, namespace: string[] | undefined): undefined => {
     if (node.kind === k.ClassDeclaration) {
       if (!isAmbient(node)) {
@@ -177,10 +175,10 @@ export function statementInsertion(
 }
 
 /**
- * With --add-deprecation-warnings, the classic transformer replaced the body of
- * each method, accessor and constructor it added a warning call to. The
- * TypeScript 6 printer then lost the comments before the closing `}` of such a
- * body. The edits that remove the same comments from the body of `member`.
+ * With --add-deprecation-warnings, main replaces the body of each method,
+ * accessor and constructor it adds a warning call to, and the TypeScript 6
+ * printer then loses the comments before the closing `}` of such a body. The
+ * edits that remove the same comments from the body of `member`.
  */
 // @TODO(NEXT): this deletes user comments only because TS6's printer lost them; TS7's emit keeps them. After 7.1's
 // first release: delete this function and its call.
