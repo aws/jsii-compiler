@@ -30,6 +30,7 @@ import { isBehavioralInterfaceType, visitType, visitTypeReference } from './type
 import { JsiiError, parentFqn } from './utils';
 import { Validator } from './validator';
 import { SHORT_VERSION, VERSION } from './version';
+import { diagsHaveAbortableErrors } from './warnings';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports
 const sortJson = require('sort-json');
@@ -54,6 +55,7 @@ export class Assembler implements Emitter {
   /** Set when package.json's `types` is outside of tsc's outDir, to explain a missing `mainFile`. */
   private readonly typesOutsideOutDir?: { readonly types: string; readonly suggestion?: string };
   private readonly compressAssembly?: boolean;
+  private readonly failOnWarnings?: boolean;
   private readonly usedFeatures = new Set<spec.JsiiFeature>();
 
   private readonly _typeChecker: ts.TypeChecker;
@@ -120,6 +122,7 @@ export class Assembler implements Emitter {
     }
 
     this.compressAssembly = options.compressAssembly;
+    this.failOnWarnings = options.failOnWarnings;
 
     const dts = projectInfo.types ?? 'index.d.ts';
     let mainFile = dts.replace(/\.d\.ts(x?)$/, '.ts$1');
@@ -174,7 +177,9 @@ export class Assembler implements Emitter {
    *
    * @param options.writeAssembly whether to write `.jsii` when the assembly is valid. The compiler passes `false`
    *        when TypeScript already reported errors, so that no assembly is written for a program that failed to
-   *        compile. The type model is still checked, and its diagnostics are still returned.
+   *        compile. The type model is still checked, and its diagnostics are still returned. Writing is also
+   *        skipped when assembler diagnostics include an error, or an unsilenced warning while `failOnWarnings`
+   *        is set (same rule as the compiler's abortable-diagnostic check).
    *
    * @return the result of the assembly emission.
    */
@@ -322,7 +327,12 @@ export class Assembler implements Emitter {
       assembly.usedFeatures = _assemblyFeatures(this.usedFeatures);
     }
 
-    if (!validationResult.emitSkipped && options.writeAssembly !== false) {
+    const assemblyDiagnostics = [...this._diagnostics, ...validationResult.diagnostics];
+    // Skip the write when failOnWarnings turns assembler warnings into abortable failures.
+    // Without this check, `.jsii` is written before the compiler sees those diagnostics
+    // (https://github.com/aws/jsii-compiler/issues/3337).
+    const skipWriteForAbortableDiagnostics = diagsHaveAbortableErrors(assemblyDiagnostics, this.failOnWarnings);
+    if (!validationResult.emitSkipped && options.writeAssembly !== false && !skipWriteForAbortableDiagnostics) {
       const zipped = writeAssembly(this.projectInfo.projectRoot, _fingerprint(assembly), {
         compress: this.compressAssembly ?? false,
       });
@@ -3075,6 +3085,13 @@ export interface AssemblerOptions {
    * @default false
    */
   readonly compressAssembly?: boolean;
+
+  /**
+   * Whether unsilenced warnings should prevent writing `.jsii` (same rule as the compiler).
+   *
+   * @default false
+   */
+  readonly failOnWarnings?: boolean;
 }
 
 interface SubmoduleSpec {

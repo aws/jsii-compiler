@@ -70,6 +70,18 @@ describe('jsii compile', () => {
     expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(false);
   });
 
+  // https://github.com/aws/jsii-compiler/issues/3337
+  test('does not write the assembly when --fail-on-warnings fails on warnings only', async () => {
+    const dir = project({ 'README.md': null });
+
+    const result = await runCli(dir, '--fail-on-warnings');
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('Type model warnings failed the build (--fail-on-warnings treats them as errors)');
+    expect(result.stdout).toContain('JSII0003');
+    expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(false);
+  });
+
   test('reports diagnostics from the project info', async () => {
     const dir = project({}, { peerDependencies: { 'does-not-matter': '*' }, dependencies: {} });
 
@@ -355,6 +367,24 @@ describe('jsii compile', () => {
         const result = await compileWithValidationOff('--fail-on-warnings');
 
         expect(result.exitCode).toBe(1);
+      });
+
+      // https://github.com/aws/jsii-compiler/issues/3337
+      test('does not write the assembly with --fail-on-warnings', async () => {
+        const dir = project({ 'tsconfig.dev.json': JSON.stringify(userTsconfig()) });
+
+        const result = await runCli(
+          dir,
+          '--tsconfig',
+          'tsconfig.dev.json',
+          '--validate-tsconfig',
+          'off',
+          '--fail-on-warnings',
+        );
+
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toContain('warning JSII4009');
+        expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(false);
       });
 
       test('is counted as silenced with --silence-warnings', async () => {
