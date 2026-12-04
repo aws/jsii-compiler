@@ -3928,8 +3928,8 @@ export class Assembler {
     return (sym.flags & this.ts.SymbolFlags.Method) !== 0;
   }
   /**
-   * The classic assembler visited the members of the erased bases too, and dropped those a closer type declared
-   * under the same name (an override): only the log lines are made here, the members themselves are not visited.
+   * Log the members of the erased bases that a closer type declares under the same name (an override), as main logs
+   * them. Only the log lines are made here; the members themselves are not visited.
    */
   private _traceDroppedRedeclarations(
     erasedBases: any[],
@@ -3988,8 +3988,7 @@ export class Assembler {
 
   /**
    * A member left out of the type model for being `@internal` or `_`-prefixed
-   * must be both (classic `_isPrivateOrInternal` with a declaration). Like the
-   * classic assembler, this looks at the members declared by the type and by
+   * must be both. This looks at the members declared by the type and by
    * its erased bases, overridden ones included: for a class at each member
    * declaration (a getter and its setter both count), for an interface at each
    * member of the type and of each erased base interface.
@@ -4025,7 +4024,7 @@ export class Assembler {
       }
       return;
     }
-    // Classic: the erased bases of a class are its erased base classes, not the erased interfaces it implements.
+    // The erased bases of a class are its erased base classes, not the erased interfaces it implements.
     const erasedClasses = baseSyms.filter((s) => s.declarations?.[0]?.kind === SyntaxKind.ClassDeclaration);
     const typeHandles: any[] = [sym, ...erasedClasses].flatMap((s) => s.declarations ?? []);
     const typeDecls: any[] = typeHandles.map((h: any) => h.resolve(this.project)).filter((d: any) => d != null);
@@ -4088,7 +4087,7 @@ export class Assembler {
   }
 
   /**
-   * Documentation of a class/interface member, inherited like the classic
+   * Documentation of a class/interface member, inherited as TypeScript 6
    * services did it (`findBaseOfDeclaration`): a member without JSDoc of its own
    * takes the documentation of the same-named member of the first super type
    * (`extends` then `implements`, recursively) that documents it. The TypeScript 7
@@ -4132,8 +4131,7 @@ export class Assembler {
       }
       return undefined;
     };
-    // The classic compiler read the comment with inheritance (getDocumentationComment)
-    // but the tags without (getJsDocTags()), so only summary/remarks are taken over.
+    // Only the summary and remarks are inherited, not the tags.
     // A parameter property is declared in the constructor; its type is the class.
     const base = inherited(decl?.kind === SyntaxKind.Parameter ? decl.parent?.parent : decl?.parent);
     const result = {
@@ -4145,7 +4143,7 @@ export class Assembler {
   }
 
   /**
-   * A member named like its declaring type (classic `_visitMethod` / `_visitProperty`).
+   * A member named like its declaring type.
    * @returns `false` when the member has a prohibited name and is left out of the type model.
    */
   private _validateMemberName(
@@ -4168,7 +4166,7 @@ export class Assembler {
       );
     }
     if (isProhibitedMemberName(msym.name)) {
-      // Classic: the name of a method, the whole declaration of a property.
+      // Reported at the name of a method, at the whole declaration of a property.
       this._report(JsiiDiagnostic.JSII_5016_PROHIBITED_MEMBER_NAME, kind === 'method' ? decl.name : decl, msym.name);
       return false;
     }
@@ -4238,8 +4236,7 @@ export class Assembler {
 
   /**
    * When the last parameter is a struct, no other parameter may be named like one
-   * of its properties, so that it can be turned into keyword arguments
-   * (classic `_visitMethod`).
+   * of its properties, so that it can be turned into keyword arguments.
    */
   private _validatePositionalKeywordConflicts(decl: any, parameters: any[]): void {
     const lastParamType = parameters[parameters.length - 1]?.type;
@@ -4250,7 +4247,7 @@ export class Assembler {
       this._checkPeerDependency(lastParamType.fqn, () => this.relatedNodes.get(parameters[parameters.length - 1]));
       const struct = this._dereferenceType(lastParamType.fqn);
       if (struct == null) {
-        // Classic: the type of the last parameter is looked up "used in syntax".
+        // A last parameter type that is not found is reported here too, as on main.
         this._report(
           JsiiDiagnostic.JSII_9002_UNRESOLVEABLE_TYPE,
           this.relatedNodes.get(parameters[parameters.length - 1]),
@@ -4287,9 +4284,9 @@ export class Assembler {
   }
 
   /**
-   * The classic `_dereference` check: a type of a dependency that the public API uses must come from a peer
-   * dependency (JSII0005). The classic assembler made it each time it looked such a type up, at the node of that
-   * look-up (`nodeOf`; none means no location). Duplicates collapse when the diagnostics are de-duplicated.
+   * A type of a dependency that the public API uses must come from a peer dependency (JSII0005). This is checked
+   * each time such a type is looked up, at the node of that look-up (`nodeOf`; none means no location). Duplicates
+   * collapse when the diagnostics are de-duplicated.
    */
   private _checkPeerDependency(fqn: string, nodeOf?: () => any): void {
     const [assm] = fqn.split('.');
@@ -4362,15 +4359,14 @@ export class Assembler {
     }
     const d = this._visitMemberDocumentation(psym, decl) ?? {};
     if (decl.kind === SyntaxKind.Parameter) {
-      // Classic: the documentation comment of a parameter property is its own
-      // JSDoc followed by the constructor's `@param <name>` text (when present).
+      // The documentation comment of a parameter property is its own JSDoc,
+      // followed by the constructor's `@param <name>` text when there is one.
       const paramText = this._paramDocComment(psym, decl);
       const own = this._docCommentWithLinks(psym);
       const ownText = typeof own === 'string' ? own.trim() : '';
-      // The TypeScript 7 checker already uses the `@param` text when the
-      // parameter has no JSDoc of its own; the combination with an own comment,
-      // and the fallback when the own JSDoc block only holds tags, are missing.
-      // Without a JSDoc of its own, that text has its `{@link}` rendered as plain text: use the `@param` text itself.
+      // TypeScript 7 gives the `@param` text only when the parameter has no JSDoc of its own, with `{@link}` as plain
+      // text. So the `@param` text is added here: after an own comment, after a block of only tags, or on its own
+      // when it has a `{@link}`.
       const paramOnly = paramText != null && /\{@link/.test(paramText) && this._leadingJsDocBlock(decl) == null;
       if (paramText && (paramOnly || !ownText.includes(paramText.trim()))) {
         const combined = [paramOnly ? '' : ownText, paramText.trim()].filter(Boolean).join('\n');
@@ -4389,7 +4385,7 @@ export class Assembler {
   }
 
   /**
-   * Classic: JSII_1005 when a setter's value type (or optionality) differs from the type of its getter. The setter
+   * Report JSII_1005 when a setter's value type (or optionality) differs from the type of its getter. The setter
    * type is converted like any other type reference, so it reports its own diagnostics too.
    */
   private _checkSeparateWriteType(psym: any, getterDecl: any, getterType: any, getterOptional?: boolean): void {
@@ -4436,23 +4432,11 @@ export class Assembler {
     } else if (decl?.questionToken != null || decl?.initializer != null || opt.optional) {
       p.optional = true;
     }
-    // Parameter docs mirror TS5's services semantics that strada relies on:
-    // 1. the `@param` tag from the JSDoc of the function declaration that OWNS
-    //    the parameter (never the base/overridden signature's @param — method
-    //    params do NOT inherit docs);
-    // 2. when a CONSTRUCTOR parameter has no own @param, TS5's
-    //    findBaseOfDeclaration falls back to the documentation of a PROPERTY
-    //    with the parameter's name on the first super type that has one (this
-    //    is how e.g. RemoveTag's ctor param `key` gets TagBase.key's doc).
-    // The tsgo checker's doc APIs implement different inheritance (methods
-    // over-inherit, some @param tags are missed), so the @param text is read
-    // straight from the owning declaration's JSDoc source text.
-    // TS collects parameter docs from BOTH an inline JSDoc block directly on
-    // the parameter declaration (common for documented parameter properties)
-    // and the `@param` tag of the owning function's JSDoc; when both exist
-    // they are concatenated (inline first), as strada's output shows.
+    // A parameter's docs are its own JSDoc, then the `@param` text of the function that declares it. A constructor
+    // parameter with neither takes the docs of a same-named property of a super type. TypeScript 7's doc APIs
+    // inherit docs another way, so the JSDoc source text is read directly.
     if (decl != null && this._leadingJsDocBlock(decl)?.includes('@')) {
-      // Classic: a parameter's own doc tags are checked too (JSII7999, JSII7001); only read when it has a tag.
+      // A parameter's own doc tags are checked too (JSII7999, JSII7001); only read when it has a tag.
       this._visitDocumentation(prm);
     }
     const inline = this._inlineJsDocText(decl);
@@ -4515,10 +4499,8 @@ export class Assembler {
         done = cut;
         continue;
       }
-      // Keep the text verbatim after the parameter name (including a leading
-      // `- ` separator — strada keeps it in the summary).
-      // Accept `@param name`, `@param [name]` and `@param [name=default]`
-      // (JSDoc optional-parameter syntax), with an optional `{type}` prefix.
+      // Accepts `@param name`, `@param [name]` and `@param [name=default]`, with an optional `{type}` prefix. The text
+      // after the name is kept as written, a leading `- ` included, since main keeps it in the summary.
       const m = /^@param\s+(?:\{[^}]*\}\s+)?(?:\[([\w$]+)(?:=[^\]]*)?\]|([\w$]+))\s*(.*)$/.exec(line);
       if (m && (m[1] ?? m[2]) === prm.name) {
         capturing = true;
@@ -4876,7 +4858,7 @@ export class Assembler {
   }
 
   /**
-   * Classic `_getFQN` for a named type that is not a jsii type of this assembly or of a dependency: reports why
+   * The fqn of a named type that is not a jsii type of this assembly or of a dependency. This reports why
    * (JSII3001 hidden or global type, JSII9003 no package, JSII9000 undeclared dependency, JSII3002/JSII9002 not in the
    * dependency's assembly) and returns the fqn main writes. Only reached for such types, so the requests it makes
    * (the type's fully qualified name) are not made for valid code.
@@ -4943,13 +4925,13 @@ export class Assembler {
     return fallbackFqn;
   }
 
-  /** Classic `_isPrivateOrInternal`: private (see `_isPrivateType`), `@internal`, underscored or `@jsii ignore`d. */
+  /** Whether a type is hidden: private (see `_isPrivateType`), `@internal`, underscored or `@jsii ignore`d. */
   private _isHiddenType(sym: any): boolean {
     return this._isPrivateType(sym) || this._isInternal(sym);
   }
 
   /**
-   * Classic `_isPrivate`: a `#name`, a type declaration without an `export` modifier (or in an exported ambient
+   * Whether a symbol is private: a `#name`, a type declaration without an `export` modifier (or in an exported ambient
    * module), or a `private` member.
    */
   private _isPrivateType(sym: any): boolean {
@@ -4978,7 +4960,7 @@ export class Assembler {
     return hasModifier(decl, SyntaxKind.PrivateKeyword);
   }
 
-  /** The package.json of the package that contains `dir` (classic `findPackageInfo`). */
+  /** The package.json of the package that contains `dir`. */
   private _findPackageInfo(dir: string): any {
     if (!this.packageInfoCache.has(dir)) {
       const file = path.join(dir, 'package.json');
@@ -4996,7 +4978,7 @@ export class Assembler {
   }
 
   /**
-   * Classic `_typeReference`: a type where jsii expects a plain type reference (array and map elements, the type of a
+   * The jsii type reference for a type where jsii expects a plain one (array and map elements, the type of a
    * promise), so `undefined` in it is a JSII_3999 error rather than an optional value.
    */
   private _plainTypeReference(type: any, declaration: any, typeNode?: any): any {
@@ -5013,7 +4995,7 @@ export class Assembler {
   }
 
   /**
-   * The element type of an anonymous object type modeled as a map (classic `_mapType`): its string index type, or
+   * The element type of an anonymous object type modeled as a map: its string index type, or
    * the value type of a lone template-literal index signature. Anything else is a JSII_1003 error.
    */
   private _mapElementType(type: any, sym: any, declaration: any): any {
@@ -5104,7 +5086,7 @@ export class Assembler {
   private _intersectionTypeReference(type: any, declaration?: any): any {
     const refs: any[] = [];
     const seen = new Set<string>();
-    // Classic: the apparent type of the intersection, whose members carry the intersection as `this` type argument.
+    // The types of the apparent type of the intersection, which carry the intersection as `this` type argument.
     for (const t of this.checker.getApparentType(type).getTypes()) {
       const r = this._typeReference(t, undefined, undefined, declaration);
       if (!r) {
@@ -5126,7 +5108,7 @@ export class Assembler {
   }
 
   /**
-   * Classic `validateIntersectionType`, once all types are known: an intersection may only combine behavioral
+   * Checked once all types are known: an intersection may only combine behavioral
    * interfaces (JSII1008), and members they share must be declared the same way (JSII1011).
    */
   private _validateIntersectionType(ref: spec.IntersectionTypeReference, declaration: any): void {
@@ -5135,7 +5117,7 @@ export class Assembler {
         .filter(spec.isNamedTypeReference)
         .map((t) => this._dereferenceType(t.fqn))
         .filter((t): t is spec.Type => t != null);
-      // Classic: nothing is checked when no element is a known named type.
+      // Nothing is checked when no element is a known named type.
       if (elementTypes.length === 0) {
         return;
       }
@@ -5199,7 +5181,7 @@ export class Assembler {
     });
   }
 
-  /** The names of the properties or methods of an interface and its base interfaces (classic `allProperties`). */
+  /** The names of the properties or methods of an interface and its base interfaces. */
   private _allInterfaceMembers(root: spec.InterfaceType, kind: 'properties' | 'methods'): Set<string> {
     const names = new Set<string>();
     const recurse = (int: spec.InterfaceType) => {
@@ -5218,7 +5200,7 @@ export class Assembler {
   }
 
   /**
-   * Classic `validateTypesAgainstPositions`: intersection types may only be used as inputs (JSII1009). Constructor
+   * Intersection types may only be used as inputs (JSII1009). Constructor
    * and method parameters are inputs; properties and method return types are outputs, and so are the properties of
    * the structs they reference.
    */
@@ -5285,7 +5267,7 @@ export class Assembler {
   // -------------------------------------------------------------------------
 
   /**
-   * Classic `_validateReferencedDocParams`: every `@param` of a method's docs names one of its parameters (JSII7000).
+   * Every `@param` of a method's docs must name one of its parameters (JSII7000).
    */
   private _validateReferencedDocParams(msym: any, decl: any, method: spec.Method): void {
     const actualNames = new Set((method.parameters ?? []).map((p) => p.name));
@@ -5303,7 +5285,7 @@ export class Assembler {
 
   /**
    * The JSDoc tag `@<name>` of a declaration, as a node for a diagnostic: from its `@` to the next tag or the end of
-   * the comment, like TypeScript's tag nodes (classic `_findHint`). Read from the source text; no request.
+   * the comment, like TypeScript's tag nodes. Read from the source text; no request.
    */
   private _jsDocTagNode(decl: any, name: string): any {
     const sf = decl?.getSourceFile?.();
@@ -5330,7 +5312,7 @@ export class Assembler {
   }
 
   /**
-   * Classic `reabsorbExampleTags`: the tags after an `@example` that jsii does not know (a decorator in the example
+   * The tags after an `@example` that jsii does not know (a decorator in the example
    * code, such as `@decorator`) are put back in the example, on a line of their own, as written in the source.
    */
   private _reabsorbExampleTags(tags: any[], sym: any): any[] {
@@ -5504,12 +5486,8 @@ export class Assembler {
 
   /**
    * Report a jsii diagnostic, pointing at `node` (or at no location when
-   * `node` is undefined). Pass the name node where one exists, like the
-   * classic assembler did. Returns the diagnostic so that related information
-   * can be added to it.
-   *
-   * To port a diagnostic: call `this._report(JsiiDiagnostic.JSII_xxxx_NAME, node, ...args)`
-   * where the classic assembler pushed `JsiiDiagnostic.JSII_xxxx_NAME.create(node, ...args)`.
+   * `node` is undefined). Pass the name node where one exists. Returns the
+   * diagnostic so that related information can be added to it.
    */
   private _report<T extends DiagnosticMessageFormatter>(
     code: Code<T>,
@@ -5552,8 +5530,8 @@ export class Assembler {
   private _warnAboutReservedWords(name: string, decl: any) {
     const reservingLanguages = isReservedName(name);
     if (reservingLanguages) {
-      // A parameter property is visited as a parameter and as a property, at the same node. The classic
-      // compiler dropped the duplicate (identical node and message), so it is reported once here.
+      // A parameter property is visited as a parameter and as a property, at the same node. The warning is
+      // reported once, as the compiler drops a duplicate diagnostic (same node and message).
       const node = this._nameOrDeclaration(decl);
       const location = this._diagnosticLocation(node);
       const key = location && `${location.file.fileName}:${location.start}:${name}`;
@@ -5573,7 +5551,7 @@ export class Assembler {
 
   private _buildAssembly(): spec.Assembly {
     const info = this.options.projectInfo;
-    // Same header the classic Assembler produces (its emit() tail), sourced from
+    // The assembly's header fields come from the project info.
     const jsiiVersion = info.jsiiVersionFormat === 'short' ? SHORT_VERSION : VERSION;
 
     const docs =
@@ -5604,11 +5582,8 @@ export class Assembler {
       targets: info.targets as spec.Assembly['targets'],
       metadata: {
         ...info.metadata,
-        // Downstream consumers need these to map a symbolId in the outDir to a
-        // symbolId in the rootDir (same as the classic backend records).
-        // rootDir/outDir may be absolute (just like for tsc); they are normalized
-        // to be relative to the package root so no absolute path leaks into the
-        // assembly and breaks the reproducibility check of downstream consumers.
+        // Consumers use these to map a symbolId in the outDir to one in the rootDir. They are made relative to the
+        // package root, so no absolute path gets into the assembly and breaks consumers' reproducibility checks.
         ...(this.options.tscRootDir != null
           ? { tscRootDir: normalizeConfigPath(this.options.projectRoot, this.options.tscRootDir) }
           : {}),
@@ -5625,7 +5600,7 @@ export class Assembler {
   }
 }
 
-/** The values of TypeScript's `InternalSymbolName` (classic `isInternalSymbol`). */
+/** The values of TypeScript's `InternalSymbolName`. */
 const TS_INTERNAL_SYMBOL_NAMES = new Set([
   '__call',
   '__constructor',
@@ -5648,16 +5623,15 @@ const TS_INTERNAL_SYMBOL_NAMES = new Set([
   '__importAttributes',
 ]);
 
-/** Member names that conflict with synthetic declarations in some languages (classic `PROHIBITED_MEMBER_NAMES`). */
+/** Member names that conflict with synthetic declarations in some languages. */
 const PROHIBITED_MEMBER_NAMES = ['build', 'equals', 'hashcode'];
 
-/** Port of the classic Assembler's `isProhibitedMemberName`. */
+/** Whether a member name is one of `PROHIBITED_MEMBER_NAMES`, in any casing. */
 function isProhibitedMemberName(name: string) {
   return PROHIBITED_MEMBER_NAMES.includes(name.toLowerCase());
 }
 
-/** Port of the classic Assembler's `noEmptyDict`. */
-/** The members of a type by name; a method wins over a property of the same name (classic `typeMembers`). */
+/** The members of a type by name; a method wins over a property of the same name. */
 function typeMembers(jsiiType: spec.InterfaceType | spec.ClassType): Record<string, spec.Property | spec.Method> {
   const ret: Record<string, spec.Property | spec.Method> = {};
   for (const prop of jsiiType.properties ?? []) {
@@ -5669,7 +5643,7 @@ function typeMembers(jsiiType: spec.InterfaceType | spec.ClassType): Record<stri
   return ret;
 }
 
-/** Whether an interface member re-declares a base member with exactly the same shape (classic). */
+/** Whether an interface member re-declares a base member with exactly the same shape. */
 function isIdenticalRedeclaration(
   member: spec.Property | spec.Method,
   baseMember: spec.Property | spec.Method,
@@ -5783,14 +5757,14 @@ function cmpDesc<T>(a: T, b: T, desc: (x: T) => string): [string, string] | unde
   return desc1 !== desc2 ? [desc1, desc2] : undefined;
 }
 
+/** The record, or `undefined` when it is empty, so that an empty record is left out of the assembly. */
 function noEmptyDict<T extends Record<string, unknown>>(xs: T): T | undefined {
   return Object.keys(xs).length === 0 ? undefined : xs;
 }
 
 /**
- * Port of the classic Assembler's `toDependencyClosure`: keep only `targets`
- * and slimmed-down `submodules` (readme / locationInModule stripped) for each
- * assembly in the closure.
+ * The `dependencyClosure` of the assembly: for each assembly in the closure,
+ * only its `targets` and its `submodules` without readme and locationInModule.
  */
 function toDependencyClosure(assemblies: readonly spec.Assembly[]): Record<string, spec.DependencyConfiguration> {
   const result: Record<string, spec.DependencyConfiguration> = {};
@@ -5811,7 +5785,7 @@ function toDependencyClosure(assemblies: readonly spec.Assembly[]): Record<strin
 // ---------------------------------------------------------------------------
 
 /**
- * Port of the classic Assembler's `isInterfaceName`: a name denotes a
+ * Whether a name denotes a
  * behavioral interface when it starts with `I` and the second character is
  * uppercase (so `IonicColumnProps` is not treated as one).
  */
@@ -5824,10 +5798,8 @@ export function isStdlibDeclPath(declPath: string): boolean {
   return /(^|\/)lib\.[^/]+\.d\.ts$/.test(declPath);
 }
 
-// Exact port of jsii's summary/remarks split (src/docs.ts splitSummary /
-// summaryLine / endWithPeriod): the sentence regex requires whitespace after
-// the punctuation, and ';' counts as terminal punctuation, so
-// "the resource type;\nex: ..." splits into summary + remarks.
+// The summary is the first sentence of a comment, the rest is the remarks. A sentence ends with punctuation and
+// whitespace, and ';' counts as punctuation, so "the resource type;\nex: ..." splits into summary and remarks.
 const PUNCTUATION = ['!', '?', '.', ';'].map((s) => `\\${s}`).join('');
 const ENDS_WITH_PUNCTUATION_REGEX = new RegExp(`[${PUNCTUATION}]$`);
 const FIRST_SENTENCE_REGEX = new RegExp(`^([^${PUNCTUATION}]+[${PUNCTUATION}][ \\n\\r])`);
