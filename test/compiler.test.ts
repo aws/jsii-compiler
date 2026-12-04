@@ -175,8 +175,9 @@ describe(Compiler, () => {
 
       try {
         writeFileSync(join(sourceDir, rootDir, 'index.ts'), 'export class MarkerA {}');
-        // Intentionally using lower case name - it should be case-insensitive
-        writeFileSync(join(sourceDir, rootDir, 'readme.md'), '# Test Package');
+        // README must live at the package root (case-insensitive). Under failOnWarnings,
+        // a missing root README would skip writing `.jsii`.
+        writeFileSync(join(sourceDir, 'readme.md'), '# Test Package');
 
         const compiler = new Compiler({
           projectInfo: {
@@ -212,7 +213,9 @@ describe(Compiler, () => {
 
       try {
         writeFileSync(join(sourceDir, rootDir, 'index.ts'), 'export class MarkerA {}');
-        writeFileSync(join(sourceDir, rootDir, 'README.md'), '# Test Package');
+        // README must live at the package root. Under failOnWarnings, a missing
+        // root README would skip writing `.jsii`.
+        writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
 
         const compiler = new Compiler({
           projectInfo: {
