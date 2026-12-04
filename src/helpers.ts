@@ -27,7 +27,7 @@ export type MultipleSourceFiles = {
 
 /**
  * A diagnostic as returned by the helpers. Same as `Diagnostic`, except `file`
- * is typed loosely so results stay assignable to the classic `ts.Diagnostic`
+ * is typed loosely so results stay assignable to TypeScript 6's `ts.Diagnostic`
  * that callers of these helpers used before TypeScript 7.
  */
 export interface HelperDiagnostic extends Diagnostic {

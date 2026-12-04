@@ -59,7 +59,7 @@ export function convertLibForJson(input: string[]): string[] {
 
 /**
  * Map the "compiler API version" of the new line setting (the numeric value of
- * the classic `ts.NewLineKind`) to the "tsconfig.json version".
+ * TypeScript 6's `ts.NewLineKind`) to the "tsconfig.json version".
  *
  * @param newLine the compiler form of the new line configuration
  *
@@ -105,7 +105,7 @@ export function convertForJson(opt: CompilerOptionsJson): CompilerOptionsJson {
   };
 }
 
-/** Converts the value of one option. Like the classic compiler, it keeps a falsy value, such as `module: 0`, as it is. */
+/** Converts the value of one option. A falsy value, such as `module: 0`, is kept as it is. */
 function convertHelper(name: string, value: unknown, converter: (value: unknown) => unknown): CompilerOptionsJson {
   if (!value) {
     return {};

@@ -21,7 +21,7 @@ export interface SymbolIdOptions {
 /**
  * The part of a TypeScript symbol `symbolIdentifier` needs.
  *
- * This is a structural type so that both the classic in-process `ts.Symbol`
+ * This is a structural type so that both the TypeScript 6 `ts.Symbol`
  * (as used by jsii-rosetta) and the symbol handles of the TypeScript 7
  * programmatic API satisfy it.
  */
@@ -33,7 +33,7 @@ export interface SymbolIdSymbol {
 /**
  * The part of a TypeScript type checker `symbolIdentifier` needs.
  *
- * Structurally satisfied by the classic `ts.TypeChecker` and by the TypeScript 7
+ * Structurally satisfied by the TypeScript 6 `ts.TypeChecker` and by the TypeScript 7
  * `Checker`, so callers can keep passing whichever checker they drive.
  */
 export interface SymbolIdChecker<S extends SymbolIdSymbol = SymbolIdSymbol> {
@@ -43,7 +43,7 @@ export interface SymbolIdChecker<S extends SymbolIdSymbol = SymbolIdSymbol> {
 
 /**
  * The `SymbolFlags` values `symbolIdentifier` tests for. They are identical in
- * the classic compiler and in the TypeScript 7 `typescript/ast` module, which
+ * TypeScript 6 and in the TypeScript 7 `typescript/ast` module, which
  * lets this function stay independent from either package.
  */
 const SYMBOL_FLAGS = {

@@ -98,7 +98,7 @@ export function readTypeScriptConfig(configPath: string): TypeScriptConfig {
     result = readTypeScriptConfigFile(configPath);
   } catch (e) {
     if (e instanceof TsconfigReadError) {
-      // The classic wording names the path as given.
+      // The message names the path as given.
       throw new JsiiError(
         `Failed to read tsconfig at "${configPath}": ${e.diagnostic.text ?? e.diagnostic.messageText}`,
       );

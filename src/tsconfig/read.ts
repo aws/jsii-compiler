@@ -8,7 +8,7 @@ import { JsiiError } from '../utils';
 /**
  * A requested tsconfig file that TypeScript cannot read or parse, with
  * TypeScript's error (a diagnostic of the TypeScript 7 API, such as TS1005 or
- * TS5083), as the classic compiler got it from `ts.readConfigFile`.
+ * TS5083), as TypeScript 6's `ts.readConfigFile` reports it.
  */
 export class TsconfigReadError extends JsiiError {
   public constructor(public readonly configPath: string, public readonly diagnostic: any) {
@@ -92,7 +92,7 @@ export function readTypeScriptConfigFile(configPath: string): TsconfigReadResult
   const absolutePath = path.resolve(configPath);
   const api = new (loadTypeScriptApi().API)({ cwd: path.dirname(absolutePath) });
   try {
-    // `parseConfigFile` fails for a file it cannot read; `readConfigFile` reports why, like the classic compiler.
+    // `parseConfigFile` fails for a file it cannot read; `readConfigFile` reports why.
     const { error } = api.readConfigFile(absolutePath);
     if (error != null) {
       throw new TsconfigReadError(absolutePath, error);
@@ -161,8 +161,8 @@ function circularExtendsChain(configPath: string, stack: readonly string[]): str
  * Puts the options in the order the requested file lists them. The options that
  * come from `extends`, or that the parser adds, follow in the order they arrive.
  * The TypeScript 7 parser returns the options sorted by name. The rule sets report
- * unexpected fields in the order of the options, and the classic compiler kept the
- * order of the file.
+ * unexpected fields in the order of the options, and TypeScript 6 kept the order
+ * of the file.
  */
 // shortcut: TypeScript 6 put the options of an `extends` base first, in the base's order; here they come last. This
 // only changes the order of several violations from different files. Upgrade if a user reports it.
