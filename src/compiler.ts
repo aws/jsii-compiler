@@ -714,7 +714,7 @@ export interface BuildProjectOptions {
   /** Whether to write `.warnings.jsii.js` (`--add-deprecation-warnings`). */
   readonly addDeprecationWarnings?: boolean;
   readonly compressAssembly?: boolean;
-  /** Treat warnings as errors when deciding whether to log the "prevented the JSII assembly" error. */
+  /** Treat warnings as errors when deciding whether to log the line that says the build failed. */
   readonly failOnWarnings?: boolean;
   /** Whether to return the {@link WatchInputs} of the program (for watch mode). */
   readonly listWatchInputs?: boolean;
@@ -1001,17 +1001,17 @@ class ProjectBuild {
 
   /** Log the error line for the first step that fails, `undefined` diagnostics meaning a failure with no diagnostic. */
   private logFailure(stage: 'Compilation' | 'Type model', diagnostics: readonly Diagnostic[] | undefined) {
-    // @TODO(NEXT): with --fail-on-warnings, assembler warnings log "Type model errors" though there are none
-    // (aws/jsii-compiler#2981). After 7.1's first release: log a warnings-specific line when no error is present.
-    const abortable =
-      diagnostics == null ||
-      diagnostics.some(
-        (d) =>
-          isError(d) || (this.options.failOnWarnings && d.category === DiagnosticCategory.Warning && !isSilenced(d)),
-      );
-    if (!this.failureLogged && abortable) {
+    const hasError = diagnostics == null || diagnostics.some(isError);
+    const failingWarnings =
+      this.options.failOnWarnings &&
+      diagnostics?.some((d) => d.category === DiagnosticCategory.Warning && !isSilenced(d));
+    if (!this.failureLogged && (hasError || failingWarnings)) {
       this.failureLogged = true;
-      LOG.error(`${stage} errors prevented the JSII assembly from being created`);
+      LOG.error(
+        hasError
+          ? `${stage} errors prevented the JSII assembly from being created`
+          : `${stage} warnings failed the build (--fail-on-warnings treats them as errors)`,
+      );
     }
   }
 
