@@ -220,6 +220,25 @@ function updateWatchers(
   }
 }
 
+/**
+ * Build again after a file change in watch mode. Nothing is built when the project directory was removed, since there
+ * is nothing to build and no place to write to. A `JsiiError` is logged, and watching goes on.
+ */
+function rebuildAfterChange(root: string, status: WatchStatus, compile: () => void): void {
+  if (!fs.existsSync(root)) {
+    return;
+  }
+  status(6032, 'File change detected. Starting incremental compilation...');
+  try {
+    compile();
+  } catch (e) {
+    if (!(e instanceof utils.JsiiError)) {
+      throw e;
+    }
+    LOG.error(e.message);
+  }
+}
+
 /** Log the diagnostics and the summary of a build in watch mode, then the "Found N errors" status. */
 function reportWatchBuild(
   emitResult: EmitResult,
@@ -356,21 +375,7 @@ export class Compiler {
     const generatedTsconfig = this.userProvidedTypeScriptConfig ? undefined : path.resolve(this.configPath);
 
     let timer: NodeJS.Timeout | undefined;
-    const rebuild = () => {
-      // The project directory was removed: there is nothing to build, and no place to write to.
-      if (!fs.existsSync(root)) {
-        return;
-      }
-      status(6032, 'File change detected. Starting incremental compilation...');
-      try {
-        compile();
-      } catch (e) {
-        if (!(e instanceof utils.JsiiError)) {
-          throw e;
-        }
-        LOG.error(e.message);
-      }
-    };
+    const rebuild = () => rebuildAfterChange(root, status, compile);
     const onEvent = (dir: string) => (event: string, name: string | Buffer | null) => {
       if (name != null && isWatchedChange(state, event, path.resolve(dir, name.toString()))) {
         // Coalesce bursts of changes, like TypeScript does.
