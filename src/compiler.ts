@@ -19,7 +19,7 @@ import { DeclarationsStripping } from './transforms/deprecated-remover';
 import { DeprecationWarningsInjector, WARNINGSCODE_FILE_NAME } from './transforms/deprecation-warnings';
 import { TypeScriptConfig, TypeScriptConfigValidationRuleSet } from './tsconfig';
 import { BASE_COMPILER_OPTIONS, convertForJson } from './tsconfig/compiler-options';
-import { parseTsconfigJson, readTypeScriptConfigFile, TsconfigReadError, withCircularityChain } from './tsconfig/read';
+import { parseTsconfigJson, readTypeScriptConfigFile, TsconfigReadError } from './tsconfig/read';
 import { TypeScriptConfigValidator } from './tsconfig/tsconfig-validator';
 import { ValidationError } from './tsconfig/validator';
 import * as utils from './utils';
@@ -1022,11 +1022,7 @@ class ProjectBuild {
     }
     this.tsSettled = true;
     const checked = this.check?.wait();
-    const tsDiagnostics = toDiagnostics(
-      (checked?.diagnostics ?? tsDiagnosticsOf(this.project.program)).map((d: any) =>
-        withCircularityChain(d, this.host.tsconfigPath),
-      ),
-    );
+    const tsDiagnostics = toDiagnostics(checked?.diagnostics ?? tsDiagnosticsOf(this.project.program));
     this.checkedEmit = checked?.emit;
     this.logFailure('Compilation', tsDiagnostics);
     this.tsHasErrors = tsDiagnostics.some(isError);
