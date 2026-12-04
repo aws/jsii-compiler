@@ -39,6 +39,47 @@ describe('JSII3002 type-model/unexported-foreign-type', () => {
     }));
 });
 
+describe('JSII3004 type-model/invalid-supertype', () => {
+  // https://github.com/aws/jsii-compiler/issues/3265
+  test.each([
+    [
+      'the interface has no constructor parameters',
+      'interface IHidden { readonly x: string }\ndeclare const Base: { new (): IHidden };',
+    ],
+    [
+      'the constructor has parameters',
+      'interface IHidden { readonly x: string }\ndeclare const Base: { new (x: string): IHidden };',
+    ],
+    [
+      'the interface extends an exported interface',
+      'export interface IPub { readonly y: string }\ninterface IOther { readonly z: string }\n' +
+        'interface IHidden extends IOther, IPub { readonly x: string }\ndeclare const Base: { new (): IHidden };',
+    ],
+  ])('is reported when a class extends a constructor-typed value of a non-exported interface (%s)', (_, base) => {
+    const diagnostics = compileJsiiForDiagnostics(`${base}\nexport class Klass extends Base {}`);
+
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        jsiiCode: 3004,
+        messageText: 'Illegal extends clause for an exported API: InterfaceDeclaration',
+      }),
+    );
+    expect(diagnostics).not.toContainEqual(expect.objectContaining({ jsiiCode: 9997 }));
+  });
+
+  test('is not reported for a non-exported base class, which is erased', () => {
+    const result = compileJsiiForTest(`
+      class Hidden<T> { public constructor(public readonly value: T) {} }
+      export class Klass extends Hidden<string> {}
+    `);
+
+    expect(result.assembly.types!['testpkg.Klass']).toMatchObject({
+      initializer: { parameters: [{ name: 'value' }] },
+      properties: [{ name: 'value' }],
+    });
+  });
+});
+
 describe('JSII3006 type-model/type-used-as-class', () => {
   test('is reported when a class extends a non-class type', () => {
     const diagnostics = compileJsiiForDiagnostics('export class Klass extends Array<string> {}');
@@ -66,17 +107,6 @@ describe('JSII3006 type-model/type-used-as-class', () => {
         file: expect.anything(),
       }),
     );
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({ jsiiCode: 9997 }));
-  });
-
-  // https://github.com/aws/jsii-compiler/issues/3265
-  test('does not crash when a class extends a constructor-typed non-exported interface value', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
-      interface IHidden { readonly x: string }
-      declare const Base: { new (): IHidden };
-      export class Klass extends Base {}
-    `);
-
     expect(diagnostics).not.toContainEqual(expect.objectContaining({ jsiiCode: 9997 }));
   });
 

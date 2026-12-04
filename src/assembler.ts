@@ -1216,6 +1216,25 @@ export class Assembler implements Emitter {
       // Crawl up the inheritance tree if the current base type is not exported, so we identify the type(s) to be
       // erased, and identify the closest exported base class, should there be one.
       while (base?.symbol && (this._isPrivateOrInternal(base.symbol) || this._isUnexportedLocalType(base.symbol))) {
+        // Erasure only works for classes: an interface (returned by a constructor-typed value) has no constructor
+        // and its bases would be lost, so the class would not match its assembly.
+        // See https://github.com/aws/jsii-compiler/issues/3265
+        if ((base.symbol.flags & ts.SymbolFlags.Class) === 0) {
+          const extendsClause = classDeclaration.heritageClauses?.find(
+            (clause) => clause.token === ts.SyntaxKind.ExtendsKeyword,
+          );
+          const baseDecl = base.symbol.declarations?.[0];
+          if (extendsClause) {
+            this._diagnostics.push(
+              JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE.create(
+                extendsClause.types[0],
+                extendsClause,
+                baseDecl,
+              ).addRelatedInformationIf(baseDecl, 'The invalid super type is declared here.'),
+            );
+          }
+          return undefined;
+        }
         LOG.debug(
           `Base class of ${chalk.green(jsiiType.fqn)} named ${chalk.green(
             base.symbol.name,
@@ -1276,7 +1295,7 @@ export class Assembler implements Emitter {
     // erased base types (because otherwise we lose them, see jsii#487)
     const implementsClauses = new Array<ts.HeritageClause>();
     for (const heritage of [type, ...erasedBases].map(
-      (t) => (t.symbol.valueDeclaration as ts.ClassDeclaration | undefined)?.heritageClauses ?? [],
+      (t) => (t.symbol.valueDeclaration as ts.ClassDeclaration).heritageClauses ?? [],
     )) {
       for (const clause of heritage) {
         if (clause.token === ts.SyntaxKind.ExtendsKeyword) {
