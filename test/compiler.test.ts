@@ -360,6 +360,55 @@ describe(Compiler, () => {
       expect(result.emitSkipped).toBe(false);
     });
 
+    test('derives the build info path from an incremental user config', () => {
+      const config = tsconfigForNode18Strict();
+      writeFileSync(
+        join(sourceDir, tsconfigPath),
+        JSON.stringify({ ...config, compilerOptions: { ...config.compilerOptions, incremental: true } }),
+      );
+      writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+      writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+      const compiler = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+        typeScriptConfig: tsconfigPath,
+      });
+
+      const result = compiler.emit();
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({ jsiiCode: 4009, category: ts.DiagnosticCategory.Warning }),
+      ]);
+      expect(result.emitSkipped).toBe(false);
+      expect(existsSync(join(sourceDir, 'tsconfig.dev.tsbuildinfo'))).toBe(true);
+    });
+
+    test('builds a user config with an outDir and no rootDir', () => {
+      const config = tsconfigForNode18Strict();
+      writeFileSync(
+        join(sourceDir, tsconfigPath),
+        JSON.stringify({
+          ...config,
+          compilerOptions: { ...config.compilerOptions, outDir: 'lib' },
+          include: ['src/**/*.ts'],
+        }),
+      );
+      mkdirSync(join(sourceDir, 'src'));
+      writeFileSync(join(sourceDir, 'src', 'index.ts'), 'export class MarkerA {}');
+      writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+
+      const compiler = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'lib/index.d.ts'),
+        typeScriptConfig: tsconfigPath,
+      });
+
+      const result = compiler.emit();
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({ jsiiCode: 4009, category: ts.DiagnosticCategory.Warning }),
+      ]);
+      expect(result.emitSkipped).toBe(false);
+      expect(existsSync(join(sourceDir, 'lib', 'index.js'))).toBe(true);
+    });
+
     test('use user-provided config uses include and exclude', () => {
       mkdirSync(join(sourceDir, 'sub'));
       writeFileSync(
@@ -398,6 +447,89 @@ describe(Compiler, () => {
       ]);
       expect(result.emitSkipped).toBe(false);
     });
+
+    test.each([
+      { description: 'inherited options', compilerOptions: {} },
+      { description: 'unchanged options', compilerOptions: tsconfigForNode18Strict().compilerOptions },
+      { description: 'invalid declarations', compilerOptions: { declaration: false }, violation: 'declaration' },
+      { description: 'invalid noEmitOnError', compilerOptions: { noEmitOnError: false }, violation: 'noEmitOnError' },
+      { description: 'validation disabled', compilerOptions: { declaration: false }, validationOff: true },
+    ])(
+      'watch recovers from a missing base with $description',
+      async ({ compilerOptions, violation, validationOff }) => {
+        writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+        writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
+        const configPath = join(sourceDir, tsconfigPath);
+        const config = {
+          extends: './base.json',
+          // Record the missing file synchronously so creating it immediately cannot race watcher initialization.
+          watchOptions: { watchFile: 'dynamicPriorityPolling' },
+        };
+        writeFileSync(
+          configPath,
+          JSON.stringify({ ...config, compilerOptions: { skipLibCheck: true, ...compilerOptions } }),
+        );
+        const compiler = new Compiler({
+          projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+          typeScriptConfig: tsconfigPath,
+          validateTypeScriptConfig: validationOff
+            ? TypeScriptConfigValidationRuleSet.NONE
+            : TypeScriptConfigValidationRuleSet.STRICT,
+        });
+
+        let result: ts.EmitResult;
+        let onCompilation: (() => void) | undefined;
+        async function recompile(change: () => void): Promise<ts.EmitResult> {
+          let timer: NodeJS.Timeout;
+          const completed = new Promise<void>((resolve, reject) => {
+            onCompilation = resolve;
+            timer = setTimeout(() => reject(new Error('Timed out waiting for compilation')), 10_000);
+          });
+          try {
+            change();
+            await completed;
+            return result;
+          } finally {
+            clearTimeout(timer!);
+            onCompilation = undefined;
+          }
+        }
+
+        const watch = await compiler.watch({
+          nonBlocking: true,
+          reportDiagnostics: () => undefined,
+          reportWatchStatus: () => undefined,
+          compilationComplete: (emitted) => {
+            result = emitted;
+            onCompilation?.();
+          },
+        });
+        try {
+          expect(result!.emitSkipped).toBe(true);
+          expect(result!.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 5083 })]));
+
+          let recovered = await recompile(() =>
+            writeFileSync(join(sourceDir, 'base.json'), JSON.stringify(tsconfigForNode18Strict())),
+          );
+          expect(recovered.diagnostics).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 5083 })]));
+          if (violation) {
+            expect(recovered.emitSkipped).toBe(true);
+            expect(recovered.diagnostics).toEqual([
+              expect.objectContaining({ jsiiCode: 4000, messageText: expect.stringContaining(violation) }),
+            ]);
+            recovered = await recompile(() => writeFileSync(configPath, JSON.stringify(config)));
+          }
+
+          expect(recovered.emitSkipped).toBe(false);
+          expect(recovered.diagnostics).toEqual(validationOff ? [expect.objectContaining({ jsiiCode: 4009 })] : []);
+          expect(loadAssemblyFromPath(sourceDir).types).toHaveProperty(['jsii.MarkerA']);
+          expect(existsSync(join(sourceDir, 'index.d.ts'))).toBe(!validationOff);
+        } finally {
+          watch.close();
+        }
+      },
+      25_000,
+    );
 
     test('"watch" mode', async () => {
       writeFileSync(join(sourceDir, tsconfigPath), JSON.stringify(tsconfigForNode18Strict(), null, 2));

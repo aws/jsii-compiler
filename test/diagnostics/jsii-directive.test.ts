@@ -1,19 +1,84 @@
-import { Code, compileJsiiForTest } from '../../src';
+import { compileJsiiForTest } from '../../src';
 import { compileJsiiForDiagnostics } from '../compiler-helpers';
 
 describe('JSII2100 jsii-directive/struct-on-non-interface', () => {
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2942
-  // The diagnostic is registered but nothing emits it: `@struct` on a class is reported as JSII7001 instead.
-  test('is registered, but is not emitted for "@struct" on a class (JSII7001 is)', () => {
-    expect(Code.lookup('jsii-directive/struct-on-non-interface')).toBe(Code.lookup(2100));
+  // https://github.com/aws/jsii-compiler/issues/2942
+  test.each([
+    ['a class', '/** @jsii struct */ export class Klass {}'],
+    ['an enum', '/** @jsii struct */ export enum Enm { A }'],
+    ['a property', 'export class Klass {\n  /** @jsii struct */\n  public readonly a?: string;\n}'],
+  ])('is reported for "@jsii struct" on %s', (_, source) => {
+    const diagnostics = compileJsiiForDiagnostics(source);
 
-    const codes = compileJsiiForDiagnostics(`
-      /** @struct */
-      export class Klass {}
-    `).map((d) => d.jsiiCode);
+    expect(diagnostics.map((d) => d.jsiiCode)).toContain(2100);
+    expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(2999);
+  });
+
+  // A constructor has no name, so the related note covers the whole declaration. A parameter property has one.
+  test.each([
+    [
+      'a constructor',
+      'export class Klass {\n  /** @jsii struct */\n  public constructor() {}\n}',
+      'public constructor() {}',
+    ],
+    [
+      'a constructor overload',
+      'export class Klass {\n  /** @jsii struct */\n  public constructor();\n  public constructor(a: string);\n  public constructor(_a?: string) {}\n}',
+      'public constructor();',
+    ],
+    [
+      'a parameter property',
+      'export class Klass {\n  public constructor(\n    /** @jsii struct */\n    public readonly a: string,\n  ) {}\n}',
+      'a',
+    ],
+  ])('is reported for "@jsii struct" on %s', (_, source, annotated) => {
+    const diagnostics = compileJsiiForDiagnostics(source).filter((d) => d.jsiiCode === 2100);
+
+    expect(diagnostics).toHaveLength(1);
+    const [diag] = diagnostics;
+    expect(diag.messageText).toBe('The "@jsii struct" directive is only applicable to interface declarations.');
+    expect(diag.file?.text.slice(diag.start, diag.start! + diag.length!).trim()).toBe('@jsii struct');
+    expect(diag.relatedInformation).toHaveLength(1);
+    const [related] = diag.relatedInformation!;
+    expect(related.messageText).toBe('The annotated declaration is here');
+    expect(related.file?.text.slice(related.start, related.start! + related.length!)).toBe(annotated);
+  });
+
+  test('is not reported for the @struct hint, which reports JSII7001', () => {
+    const codes = compileJsiiForDiagnostics('/** @struct */ export class Klass {}').map((d) => d.jsiiCode);
 
     expect(codes).toContain(7001);
     expect(codes).not.toContain(2100);
+  });
+});
+
+describe('@jsii struct', () => {
+  test('on an interface works like the @struct hint', () => {
+    // Without the hint, an interface whose name starts with "I" is not a struct.
+    const compile = (tag: string) => {
+      const result = compileJsiiForTest(`/** ${tag} */ export interface IConfig { readonly a: string }`, {
+        captureDiagnostics: true,
+      });
+      if (result.type !== 'success') {
+        throw new Error(`Compilation with ${tag} failed`);
+      }
+      return result;
+    };
+    const hint = compile('@struct');
+    const directive = compile('@jsii struct');
+
+    expect(directive.assembly.types?.['testpkg.IConfig']).toMatchObject({ datatype: true });
+    expect(directive.assembly.types).toEqual(hint.assembly.types);
+    expect(directive.diagnostics.map((d) => d.code)).toEqual(hint.diagnostics.map((d) => d.code));
+  });
+
+  test('on an interface with a method reports JSII7001 at the directive', () => {
+    const [diag] = compileJsiiForDiagnostics('/** @jsii struct */ export interface IConfig { method(): void }').filter(
+      (d) => d.jsiiCode === 7001,
+    );
+
+    expect(diag).toBeDefined();
+    expect(diag.file?.text.slice(diag.start, diag.start! + diag.length!)).toContain('@jsii struct');
   });
 });
 

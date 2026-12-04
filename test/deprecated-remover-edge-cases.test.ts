@@ -156,8 +156,52 @@ describe('deprecated classes in the inheritance chain', () => {
     `);
   });
 
+  test('are replaced by their base class when the subclass also implements an interface', () => {
+    const result = strip(`
+      export class Base {}
+      export interface IThing {}
+      ${DEPRECATED}
+      export class Dep extends Base {}
+      export class C extends Dep implements IThing {}
+    `);
+
+    expect(result.assembly.types!['testpkg.C']).toHaveProperty('base', 'testpkg.Base');
+    expect(declarations(result)).toMatchInlineSnapshot(`
+      "export declare class Base {
+      }
+      export interface IThing {
+      }
+      export declare class C extends Base implements IThing {
+      }
+      "
+    `);
+  });
+
+  test('are replaced in a merged class and interface that extends them', () => {
+    const result = strip(`
+      export class Base {}
+      export interface IThing {}
+      ${DEPRECATED}
+      export class Dep extends Base {}
+      export class M {}
+      export interface M extends Dep, IThing {}
+    `);
+
+    expect(declarations(result)).toMatchInlineSnapshot(`
+      "export declare class Base {
+      }
+      export interface IThing {
+      }
+      export declare class M {
+      }
+      export interface M extends Base, IThing {
+      }
+      "
+    `);
+  });
+
   describe('that extend types from a dependency', () => {
-    function compileWithDependency(callback: (consumer: ReturnType<typeof strip>) => void) {
+    function compileWithDependency(callback: (consumer: ReturnType<typeof strip>) => void, dependencyName = 'foreign') {
       TestWorkspace.withWorkspace((ws) => {
         ws.addDependency(
           compileJsiiForTest(
@@ -165,18 +209,21 @@ describe('deprecated classes in the inheritance chain', () => {
               export class ForeignBase {}
               export interface IForeign {}
             `,
-            { packageJson: { name: 'foreign' } },
+            { packageJson: { name: dependencyName } },
           ),
         );
         const consumer = compileJsiiForTest(
           `
-            import { ForeignBase, IForeign } from 'foreign';
+            import { ForeignBase, IForeign } from '${dependencyName}';
             ${DEPRECATED}
             export class Old extends ForeignBase implements IForeign {}
             export class Leaf extends Old {}
             export class OnlyInterface implements IForeign {}
           `,
-          { compilationDirectory: ws.rootDirectory, packageJson: { dependencies: { foreign: '0.0.1' } } },
+          {
+            compilationDirectory: ws.rootDirectory,
+            packageJson: { dependencies: { [dependencyName]: '0.0.1' } },
+          },
           { stripDeprecated: true },
         );
         callback(consumer);
@@ -202,6 +249,31 @@ describe('deprecated classes in the inheritance chain', () => {
         expect(dts).toContain(`import * as ${namespace} from "foreign";`);
       });
     });
+
+    test('get a valid namespace name for a scoped package', () => {
+      compileWithDependency((consumer) => {
+        const dts = declarations(consumer);
+        expect(dts).toContain('import * as scope_foreign_1 from "@scope/foreign";');
+        expect(dts).toContain('export declare class Leaf extends scope_foreign_1.ForeignBase');
+      }, '@scope/foreign');
+    });
+  });
+
+  test('get a valid namespace name for a base class from a file whose name is not an identifier', () => {
+    const result = strip({
+      'index.ts': `
+        import { Base } from './my-base';
+        export * from './my-base';
+        ${DEPRECATED}
+        export class Old extends Base {}
+        export class Leaf extends Old {}
+      `,
+      'my-base.ts': 'export class Base {}',
+    });
+
+    const dts = declarations(result);
+    expect(dts).toContain('import * as my_base_1 from "./my-base";');
+    expect(dts).toContain('export declare class Leaf extends my_base_1.Base');
   });
 });
 
@@ -285,16 +357,18 @@ describe('leftover usage of deprecated types', () => {
 });
 
 describe('a class merged with an interface', () => {
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3012
   test.each([
     [
       'a deprecated base class of the class',
       `
         ${DEPRECATED}
         export class Base {}
+        export interface IRetained {}
         export class Klass extends Base {}
-        export interface Klass { readonly extra: string }
+        export interface Klass extends IRetained { readonly extra: string }
       `,
+      'class Klass {',
+      'interface Klass extends IRetained {',
     ],
     [
       'a deprecated base class that is replaced by its own base class',
@@ -305,6 +379,8 @@ describe('a class merged with an interface', () => {
         export class Klass extends Base {}
         export interface Klass { readonly extra: string }
       `,
+      'class Klass extends Root {',
+      'interface Klass {',
     ],
     [
       'a deprecated class that the interface extends',
@@ -314,9 +390,14 @@ describe('a class merged with an interface', () => {
         export class Klass {}
         export interface Klass extends Base {}
       `,
+      'class Klass {',
+      'interface Klass {',
     ],
-  ])('fails when it has %s', (_, source) => {
-    expect(() => strip(source)).toThrow('Expected a ClassDeclaration, found a InterfaceDeclaration');
+  ])('strips %s', (_, source, classDeclaration, interfaceDeclaration) => {
+    const output = declarations(strip(source));
+    expect(output).toContain(classDeclaration);
+    expect(output).toContain(interfaceDeclaration);
+    expect(output).not.toMatch(/\bBase\b/);
   });
 });
 
@@ -335,16 +416,39 @@ describe('leftover usage of deprecated types, together with deprecation warnings
     );
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3013
-  test('is reported as an internal error when --add-deprecation-warnings is used as well', () => {
+  test('is reported the same way when --add-deprecation-warnings is used as well', () => {
+    const stripOnly = compileJsiiForTest(source, { captureDiagnostics: true }, { stripDeprecated: true });
     const result = compileJsiiForTest(
       source,
       { captureDiagnostics: true },
       { stripDeprecated: true, addDeprecationWarnings: true },
     );
 
-    expect(result.diagnostics.map((d) => `${d.messageText}`)).toEqual([
-      expect.stringContaining('Unknown error: Could not find type in same assembly: testpkg.IOld'),
-    ]);
+    expect(result.type).toBe('failure');
+    expect(result.diagnostics.map((d) => `${d.messageText}`)).toEqual(
+      stripOnly.diagnostics.map((d) => `${d.messageText}`),
+    );
+    expect(result.diagnostics.map((d) => `${d.messageText}`)).not.toContainEqual(
+      expect.stringContaining('Unknown error'),
+    );
+  });
+
+  test('still adds deprecation warnings when no public API uses a stripped type', () => {
+    const result = compileJsiiForTest(
+      `
+        ${DEPRECATED}
+        export interface IOld { readonly a: string }
+        export interface Props {
+          ${DEPRECATED}
+          readonly old?: string;
+          readonly current: string;
+        }
+      `,
+      undefined /* callback */,
+      { stripDeprecated: true, addDeprecationWarnings: true },
+    );
+
+    expect(result.assembly.metadata?.jsii).toMatchObject({ compiledWithDeprecationWarnings: true });
+    expect(result.files['.warnings.jsii.js']).toBeDefined();
   });
 });

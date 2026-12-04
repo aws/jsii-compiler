@@ -2,6 +2,7 @@ import { DiagnosticCategory } from 'typescript';
 
 import { compileJsiiForTest } from '../src';
 import { Code, JsiiDiagnostic } from '../src/jsii-diagnostic';
+import { JsiiError } from '../src/utils';
 import { isSilenced, parseWarningCodes, silencedWarnings } from '../src/warnings';
 
 beforeEach(() => {
@@ -39,6 +40,10 @@ describe('parseWarningCodes', () => {
 
   test('throws on unknown name', () => {
     expect(() => parseWarningCodes('does-not-exist')).toThrow(/Unknown warning "does-not-exist"/);
+  });
+
+  test('throws a JsiiError, which the CLI reports without a stack trace', () => {
+    expect(() => parseWarningCodes('does-not-exist')).toThrow(JsiiError);
   });
 
   test('throws on unknown full name', () => {

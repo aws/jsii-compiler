@@ -49,8 +49,8 @@ describe('jsii --watch', () => {
     fs.rmSync(dir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  function start(flag: string) {
-    child = spawn(process.execPath, ['--import', TSX_IMPORT, MAIN, flag], {
+  function start(flag: string, ...args: string[]) {
+    child = spawn(process.execPath, ['--import', TSX_IMPORT, MAIN, flag, ...args], {
       cwd: dir,
       env: { ...process.env, JSII_SILENCE_SUPPORT_WARNING: '1', NO_COLOR: '1' },
     });
@@ -58,8 +58,43 @@ describe('jsii --watch', () => {
     child.stderr?.on('data', (chunk) => (output += chunk));
   }
 
-  const assembly = () => JSON.parse(fs.readFileSync(path.join(dir, '.jsii'), 'utf-8'));
+  // The watcher may still be writing .jsii when the test reads it. A file that is not
+  // valid JSON yet counts as "not written", and the next poll reads it again.
+  const assembly = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(dir, '.jsii'), 'utf-8'));
+    } catch (e) {
+      if (e instanceof SyntaxError) {
+        return {};
+      }
+      throw e;
+    }
+  };
   const hasType = (name: string) => fs.existsSync(path.join(dir, '.jsii')) && name in (assembly().types ?? {});
+
+  test('reports config parse errors and recovered validation errors once', async () => {
+    fs.writeFileSync(
+      path.join(dir, 'tsconfig.json'),
+      JSON.stringify({
+        extends: './base.json',
+        compilerOptions: { declaration: false },
+        watchOptions: { watchFile: 'dynamicPriorityPolling' },
+      }),
+    );
+
+    start('--watch', '--tsconfig', 'tsconfig.json', '--validate-tsconfig', 'strict');
+    await eventually(() => output.includes('Watching for file changes.'), 'the config error to be reported');
+
+    expect(output.match(/TS5083/g)).toHaveLength(1);
+
+    output = '';
+    fs.copyFileSync(path.join(__dirname, '..', 'tsconfig-bases', 'tsconfig.strict.json'), path.join(dir, 'base.json'));
+    await eventually(() => output.includes('Watching for file changes.'), 'the validation error to be reported');
+
+    expect(output.match(/JSII4000/g)).toHaveLength(1);
+    expect(output).not.toContain('TS5083');
+    expect(child?.exitCode).toBeNull();
+  });
 
   test.each(['--watch', '-w'])('%s compiles, keeps running, and recompiles when a file changes', async (flag) => {
     start(flag);
