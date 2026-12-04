@@ -1874,28 +1874,41 @@ export class Assembler implements Emitter {
     }
 
     const decl = sym.valueDeclaration ?? sym.declarations?.[0];
+    // Overloads and merged declarations each have their own doc comment, so look at all of them
+    const allDecls = sym.declarations?.length ? sym.declarations : decl ? [decl] : [];
+
     // The @struct hint is only valid for interface declarations
     if (decl && !ts.isInterfaceDeclaration(decl) && result.hints.struct) {
-      this._diagnostics.push(
-        JsiiDiagnostic.JSII_7001_ILLEGAL_HINT.create(
-          _findHint(decl, 'struct')!,
-          'struct',
-          'interfaces with only readonly properties',
-        ).addRelatedInformationIf(ts.getNameOfDeclaration(decl) ?? decl, 'The annotated declaration is here'),
-      );
+      const annotatedDecls = allDecls.filter((d) => _findHint(d, 'struct') != null);
+      for (const annotated of annotatedDecls.length > 0 ? annotatedDecls : [decl]) {
+        const hint = _findHint(annotated, 'struct')!;
+        this._diagnostics.push(
+          JsiiDiagnostic.JSII_7001_ILLEGAL_HINT.create(
+            hint,
+            'struct',
+            'interfaces with only readonly properties',
+          ).addRelatedInformationIf(
+            ts.getNameOfDeclaration(annotated) ?? annotated,
+            'The annotated declaration is here',
+          ),
+        );
+      }
       // Clean up the bad hint...
       delete (result.hints as any).struct;
     }
 
     // The "@jsii struct" directive is the same as the @struct hint, and is only valid for interface declarations too
-    const structDirective = decl && Directives.of(decl, (diag) => this._diagnostics.push(diag)).struct;
-    if (decl && structDirective) {
-      if (ts.isInterfaceDeclaration(decl)) {
+    for (const annotated of allDecls) {
+      const structDirective = Directives.of(annotated, (diag) => this._diagnostics.push(diag)).struct;
+      if (structDirective == null) {
+        continue;
+      }
+      if (decl && ts.isInterfaceDeclaration(decl)) {
         (result.hints as { struct?: boolean }).struct = true;
       } else {
         this._diagnostics.push(
           JsiiDiagnostic.JSII_2100_STRUCT_ON_NON_INTERFACE.create(structDirective).addRelatedInformationIf(
-            ts.getNameOfDeclaration(decl) ?? decl,
+            ts.getNameOfDeclaration(annotated) ?? annotated,
             'The annotated declaration is here',
           ),
         );
