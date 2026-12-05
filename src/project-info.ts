@@ -410,8 +410,8 @@ function _guessRepositoryType(url: string): string {
     return 'git';
   }
   const parts = /^([^:]+):\/\//.exec(url);
-  if (parts?.[1] !== 'http' && parts?.[1] !== 'https') {
-    return parts![1];
+  if (parts && parts[1] !== 'http' && parts[1] !== 'https') {
+    return parts[1];
   }
   throw new JsiiError(
     `The "package.json" file must specify the "repository.type" attribute (could not guess from ${url})`,
