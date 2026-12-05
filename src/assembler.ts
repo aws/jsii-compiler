@@ -955,6 +955,8 @@ export class Assembler {
    */
   private _visitRegisteredTypes(): void {
     this._prefetchMembersOfTypes();
+    // Each type's symbolId starts from TypeScript's fully qualified name of its symbol.
+    this.checker.getFullyQualifiedName.readAhead(this.exported.map((e) => [e.sym]));
     let walked = 0;
     const logWalkUpTo = (pos: number) => {
       for (; walked < this.walkTrace.length && this.walkTrace[walked].pos <= pos; walked++) {
