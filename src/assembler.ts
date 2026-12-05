@@ -4090,50 +4090,72 @@ export class Assembler {
     traceOrderOf: (memberDecl: any) => number,
   ): void {
     const { SyntaxKind } = this.ts;
-    const kinds = {
-      method: [SyntaxKind.MethodDeclaration, SyntaxKind.MethodSignature],
-      property: [
-        SyntaxKind.PropertyDeclaration,
-        SyntaxKind.PropertySignature,
-        SyntaxKind.GetAccessor,
-        SyntaxKind.SetAccessor,
-      ],
-    };
     for (const base of erasedBases) {
       for (const handle of (base.getSymbol?.() ?? base.symbol)?.declarations ?? []) {
         if (jsiiType.kind === 'class' && handle.kind === SyntaxKind.InterfaceDeclaration) {
           continue; // a class takes in only the members of its erased base classes, not of erased interfaces
         }
         for (const member of handle.resolve(this.project)?.members ?? []) {
-          const what = kinds.method.includes(member.kind)
-            ? 'method'
-            : kinds.property.includes(member.kind)
-            ? 'property'
-            : '';
-          const msym = what && member.name ? this.checker.getSymbolAtLocation(member.name) : undefined;
-          if (msym == null || msym.declarations?.[0]?.resolve(this.project)?.id !== member.id) {
-            continue; // not a member, or the second declaration of an accessor
-          }
-          if (this._isInternal(msym) || this._isPrivateType(msym)) {
+          const dropped = this._droppedRedeclaration(member, props, methods);
+          if (dropped == null) {
             continue;
           }
-          const isStatic = (member.modifiers ?? []).some((m: any) => m.kind === SyntaxKind.StaticKeyword);
-          const kept = (what === 'method' ? methods : props).find(
-            (m) => m.name === msym.name && (m.static ?? false) === isStatic,
-          );
-          if (kept == null || this.relatedNodes.get(kept)?.id === member.id) {
-            continue;
-          }
+          const name = `${chalk.green(jsiiType.fqn)}#${chalk.cyan(dropped.name)}`;
           this.memberTraceOrder = traceOrderOf(member);
-          this._traceMember(`Processing ${what}: ${chalk.green(jsiiType.fqn)}#${chalk.cyan(msym.name)}`);
-          if (what === 'method') {
+          this._traceMember(`Processing ${dropped.kind}: ${name}`);
+          if (dropped.kind === 'method') {
             for (const param of this.checker.getSignatureFromDeclaration(member)?.getParameters() ?? []) {
               this._traceMember(`Processing parameter: ${chalk.cyan(param.name)}`);
             }
           }
-          this._traceMember(`Dropping re-declaration of ${chalk.green(jsiiType.fqn)}#${chalk.cyan(msym.name)}`);
+          this._traceMember(`Dropping re-declaration of ${name}`);
         }
       }
+    }
+  }
+
+  /**
+   * The kind and name of an erased base's member when a closer type declares a member of the same name and kind,
+   * which is kept instead. `undefined` for other members, and for hidden ones.
+   */
+  private _droppedRedeclaration(
+    member: any,
+    props: readonly any[],
+    methods: readonly any[],
+  ): { kind: 'method' | 'property'; name: string } | undefined {
+    const kind = this._memberKind(member);
+    const msym = kind && member.name ? this.checker.getSymbolAtLocation(member.name) : undefined;
+    if (msym == null || msym.declarations?.[0]?.resolve(this.project)?.id !== member.id) {
+      return undefined; // not a member, or the second declaration of an accessor
+    }
+    if (this._isInternal(msym) || this._isPrivateType(msym)) {
+      return undefined;
+    }
+    const { SyntaxKind } = this.ts;
+    const isStatic = (member.modifiers ?? []).some((m: any) => m.kind === SyntaxKind.StaticKeyword);
+    const kept = (kind === 'method' ? methods : props).find(
+      (m) => m.name === msym.name && (m.static ?? false) === isStatic,
+    );
+    if (kept == null || this.relatedNodes.get(kept)?.id === member.id) {
+      return undefined;
+    }
+    return { kind: kind!, name: msym.name };
+  }
+
+  /** Whether a member declaration of a class or interface is a method or a property (accessors included). */
+  private _memberKind(member: any): 'method' | 'property' | undefined {
+    const { SyntaxKind } = this.ts;
+    switch (member.kind) {
+      case SyntaxKind.MethodDeclaration:
+      case SyntaxKind.MethodSignature:
+        return 'method';
+      case SyntaxKind.PropertyDeclaration:
+      case SyntaxKind.PropertySignature:
+      case SyntaxKind.GetAccessor:
+      case SyntaxKind.SetAccessor:
+        return 'property';
+      default:
+        return undefined;
     }
   }
 
