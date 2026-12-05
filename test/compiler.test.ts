@@ -50,6 +50,26 @@ describe(Compiler, () => {
       }
     });
 
+    // https://github.com/aws/jsii-compiler/issues/3337
+    test('does not write the assembly when failOnWarnings fails on type model warnings', () => {
+      const sourceDir = mkdtempSync(join(tmpdir(), 'jsii-compiler-fail-on-warnings-'));
+      try {
+        // Without a README, jsii only reports a warning (JSII0003)
+        writeFileSync(join(sourceDir, 'index.ts'), 'export class Klass {}');
+
+        const result = new Compiler({
+          projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+          failOnWarnings: true,
+        }).emit();
+
+        expect(result.emitSkipped).toBe(true);
+        expect(result.diagnostics).toContainEqual(expect.objectContaining({ jsiiCode: 3 }));
+        expect(existsSync(join(sourceDir, SPEC_FILE_NAME))).toBe(false);
+      } finally {
+        rmSync(sourceDir, { force: true, recursive: true });
+      }
+    });
+
     test('default is tsconfig.json', () => {
       const sourceDir = mkdtempSync(join(tmpdir(), 'jsii-compiler-watch-mode-'));
 
@@ -176,8 +196,9 @@ describe(Compiler, () => {
 
       try {
         writeFileSync(join(sourceDir, rootDir, 'index.ts'), 'export class MarkerA {}');
-        // Intentionally using lower case name - it should be case-insensitive
-        writeFileSync(join(sourceDir, rootDir, 'readme.md'), '# Test Package');
+        // README must live at the package root (case-insensitive). Under failOnWarnings,
+        // a missing root README would skip writing `.jsii`.
+        writeFileSync(join(sourceDir, 'readme.md'), '# Test Package');
 
         const compiler = new Compiler({
           projectInfo: {
@@ -213,7 +234,9 @@ describe(Compiler, () => {
 
       try {
         writeFileSync(join(sourceDir, rootDir, 'index.ts'), 'export class MarkerA {}');
-        writeFileSync(join(sourceDir, rootDir, 'README.md'), '# Test Package');
+        // README must live at the package root. Under failOnWarnings, a missing
+        // root README would skip writing `.jsii`.
+        writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
 
         const compiler = new Compiler({
           projectInfo: {
@@ -407,6 +430,8 @@ describe(Compiler, () => {
         }
         try {
           expect(compiler.emit().emitSkipped).toBe(emitSkipped);
+          // https://github.com/aws/jsii-compiler/issues/3337
+          expect(existsSync(join(sourceDir, SPEC_FILE_NAME))).toBe(!emitSkipped);
         } finally {
           silencedWarnings.delete(4009);
         }
