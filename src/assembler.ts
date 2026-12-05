@@ -2754,6 +2754,8 @@ export class Assembler {
       if (md) {
         member.docs = md;
       }
+      // The validator reports at the member's own declaration, which can be in a later merged `enum` block.
+      this.relatedNodes.set(member, msym.declarations[0].resolve(this.project));
       members.push(this._withDefaultDocs(member));
       memberDecls.set(msym.name, msym.declarations[0]);
     }
