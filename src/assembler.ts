@@ -1525,8 +1525,9 @@ export class Assembler {
   /**
    * Read ahead the type of each property declared by one of the types (as `_visitProperty` reads it), instead of a
    * round trip per property. Properties declared elsewhere are mostly not listed on these types, so they are left out.
+   * Returns the property and declaration pairs it read.
    */
-  private _prefetchPropertyTypes(props: readonly any[], typeDecls: ReadonlySet<any>): void {
+  private _prefetchPropertyTypes(props: readonly any[], typeDecls: ReadonlySet<any>): Array<[any, any]> {
     const { SymbolFlags, SyntaxKind } = this.ts;
     const argLists: Array<[any, any]> = [];
     for (const p of props) {
@@ -1542,6 +1543,7 @@ export class Assembler {
       }
     }
     this.checker.getTypeOfSymbolAtLocation.readAhead(argLists);
+    return argLists;
   }
 
   /**
@@ -1576,16 +1578,32 @@ export class Assembler {
     for (let i = 0; i < all.length; i += PREFETCH_CHUNK) {
       this._prefetchDocs(all.slice(i, i + PREFETCH_CHUNK));
     }
-    this._prefetchPropertyTypes(all, new Set(decls));
+    const props = this._prefetchPropertyTypes(all, new Set(decls));
     const ctors = decls.flatMap((d) => (d.members ?? []).filter((m: any) => m.kind === SyntaxKind.Constructor));
     for (let i = 0; i < ctors.length; i += PREFETCH_CHUNK) {
       this._prefetchSignatures(ctors.slice(i, i + PREFETCH_CHUNK));
     }
+    this._prefetchTypeNameSymbols(props);
     try {
       this._prefetchInheritedDocs(all);
     } catch {
       // shortcut: a failed request reads nothing more ahead; each member's super types are then read when it is visited.
     }
+  }
+
+  /**
+   * Read ahead the symbol of the type name of each property whose type is a union. `_unionNodeOf` asks for it, to
+   * find a type alias of that union. The property types are already read ahead, so they cost no request here.
+   */
+  private _prefetchTypeNameSymbols(props: ReadonlyArray<[any, any]>): void {
+    const { SyntaxKind, TypeFlags } = this.ts;
+    const typeNames = props
+      .filter(
+        ([p, node]) =>
+          node.type?.kind === SyntaxKind.TypeReference && this._typeOfSymbolAt(p, node)?.flags & TypeFlags.Union,
+      )
+      .map(([, node]) => [node.type.typeName]);
+    this.checker.getSymbolAtLocation.readAhead(typeNames);
   }
 
   /** Read ahead, with `_prefetchSignatures`, what is visited for each method declared by the type. */
