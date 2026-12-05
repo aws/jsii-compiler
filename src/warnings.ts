@@ -1,6 +1,7 @@
 import { Diagnostic, DiagnosticCategory } from './diagnostic';
 
 import { Code, JsiiDiagnostic } from './jsii-diagnostic';
+import { JsiiError } from './utils';
 
 /**
  * Set of silenced warning codes (numeric JSII codes).
@@ -47,7 +48,8 @@ export function parseWarningCodes(input: string): number[] {
     return matches.map((c) => c.code);
   }
 
-  throw new Error(
+  // A user error, reported by the CLI as a message without a stack trace. Inline `@jsii suppress` directives catch it.
+  throw new JsiiError(
     `Unknown warning "${input}". Expected a JSII code (e.g. JSII5018), a number (e.g. 5018), or a diagnostic name (e.g. reserved-word, language-compatibility/reserved-word, language-compatibility).`,
   );
 }
