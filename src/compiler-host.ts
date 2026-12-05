@@ -205,7 +205,7 @@ export class CompilerHost {
     }
     return {
       program: project.program,
-      checker: withMemoizedTypeAtLocation(project.checker),
+      checker: withMemoizedTypeAtLocation(project.checker, this.api),
       api: this.api,
       rootFileNames: project.parsedCommandLine.fileNames,
       parsedCommandLine: project.parsedCommandLine,
@@ -236,7 +236,7 @@ export class CompilerHost {
  * hands out one object per type id, so the cached answer is the object a new
  * call would return.
  */
-function withMemoizedTypeAtLocation(checker: any): any {
+function withMemoizedTypeAtLocation(checker: any, api: any): any {
   const types = new Map<string, any>();
   const getTypeAtLocation = (node: any) => {
     if (Array.isArray(node)) {
@@ -262,15 +262,15 @@ function withMemoizedTypeAtLocation(checker: any): any {
   };
   const memoized: Record<string, (...args: any[]) => any> = {
     getTypeAtLocation,
-    getPropertyOfType: memoize(checker, 'getPropertyOfType', (type, name) =>
+    getPropertyOfType: memoize(checker, api, 'getPropertyOfType', (type, name) =>
       typeof name === 'string' ? idsOf(type, name) : undefined,
     ),
-    getTypeArguments: memoize(checker, 'getTypeArguments', (type) => idsOf(type)),
-    getFullyQualifiedName: memoize(checker, 'getFullyQualifiedName', (sym) => idsOf(sym)),
-    getAliasedSymbol: memoize(checker, 'getAliasedSymbol', (sym) => idsOf(sym)),
-    getSymbolAtLocation: memoize(checker, 'getSymbolAtLocation', (node) => idsOf(node)),
-    getTypeOfSymbolAtLocation: memoize(checker, 'getTypeOfSymbolAtLocation', (sym, node) => idsOf(sym, node)),
-    getDeclaredTypeOfSymbol: memoize(checker, 'getDeclaredTypeOfSymbol', (sym) => idsOf(sym)),
+    getTypeArguments: memoize(checker, api, 'getTypeArguments', (type) => idsOf(type)),
+    getFullyQualifiedName: memoize(checker, api, 'getFullyQualifiedName', (sym) => idsOf(sym)),
+    getAliasedSymbol: memoize(checker, api, 'getAliasedSymbol', (sym) => idsOf(sym)),
+    getSymbolAtLocation: memoize(checker, api, 'getSymbolAtLocation', (node) => idsOf(node)),
+    getTypeOfSymbolAtLocation: memoize(checker, api, 'getTypeOfSymbolAtLocation', (sym, node) => idsOf(sym, node)),
+    getDeclaredTypeOfSymbol: memoize(checker, api, 'getDeclaredTypeOfSymbol', (sym) => idsOf(sym)),
   };
   return new Proxy(checker, {
     get: (target, prop) =>
@@ -300,10 +300,13 @@ function idsOf(...args: any[]): string | undefined {
  * not change while it is open. The API hands out one object per symbol and type id, so a cached object is the one a
  * new call would return. An array answer is copied, so a caller that changes it does not change the cache. A call
  * whose arguments have no id is sent as it is.
+ *
+ * `readAhead(argLists)` asks for the answers to many argument lists in a few batched requests and caches them, so
+ * that the calls that follow find them.
  */
-function memoize(checker: any, method: string, key: (...args: any[]) => string | undefined): (...args: any[]) => any {
+function memoize(checker: any, api: any, method: string, key: (...args: any[]) => string | undefined): MemoizedCall {
   const answers = new Map<string, any>();
-  const call = (...args: any[]) => {
+  const call: MemoizedCall = (...args: any[]) => {
     const k = key(...args);
     if (k == null) {
       return checker[method](...args);
@@ -316,5 +319,38 @@ function memoize(checker: any, method: string, key: (...args: any[]) => string |
   };
   // The form `api.batch` takes is sent as it is.
   call.gen = (...args: any[]) => checker[method].gen(...args);
+  call.readAhead = (argLists: ReadonlyArray<readonly any[]>) => {
+    const todo = new Map<string, readonly any[]>();
+    for (const args of argLists) {
+      const k = key(...args);
+      if (k != null && !answers.has(k)) {
+        todo.set(k, args);
+      }
+    }
+    const entries = [...todo];
+    for (let i = 0; i < entries.length; i += READ_AHEAD_CHUNK) {
+      const chunk = entries.slice(i, i + READ_AHEAD_CHUNK);
+      let results: any[];
+      try {
+        results = api.batch(...chunk.map(([, args]) => checker[method].gen(...args)));
+      } catch {
+        // shortcut: a failed batch reads nothing more ahead; each call is then sent on its own, as before.
+        return;
+      }
+      for (const [j, [k]] of chunk.entries()) {
+        answers.set(k, results[j]);
+      }
+    }
+  };
   return call;
 }
+
+/** A memoized checker method, with the form `api.batch` takes and a batched read-ahead. */
+interface MemoizedCall {
+  (...args: any[]): any;
+  gen?: (...args: any[]) => any;
+  readAhead?: (argLists: ReadonlyArray<readonly any[]>) => void;
+}
+
+/** How many calls go into one batched request when a memoized method reads ahead. */
+const READ_AHEAD_CHUNK = 5000;
