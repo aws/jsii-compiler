@@ -1,6 +1,6 @@
 import * as spec from '@jsii/spec';
 
-import { sourceToAssemblyHelper } from '../lib';
+import { sourceToAssemblyHelper } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
 
 const IFOO_IBAR = `
