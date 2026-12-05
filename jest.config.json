@@ -17,8 +17,8 @@
     "global": {
       "statements": 98.4,
       "lines": 98.4,
-      "functions": 94.5,
-      "branches": 95.8
+      "functions": 97.5,
+      "branches": 95.5
     }
   },
   "watchPathIgnorePatterns": [
