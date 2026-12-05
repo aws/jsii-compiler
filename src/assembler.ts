@@ -1564,6 +1564,7 @@ export class Assembler {
     try {
       for (let i = 0; i < decls.length; i += PREFETCH_CHUNK) {
         const types: any[] = this.checker.getTypeAtLocation(decls.slice(i, i + PREFETCH_CHUNK));
+        this.checker.getBaseTypes.readAhead(types.filter((t) => t != null).map((t) => [t]));
         const memberLists: any[][] = this.project.api.batch(
           ...types.map((t) => this.checker.getPropertiesOfType.gen(t)),
         );

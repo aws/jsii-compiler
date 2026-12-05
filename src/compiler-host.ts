@@ -271,6 +271,8 @@ function withMemoizedTypeAtLocation(checker: any, api: any): any {
     getSymbolAtLocation: memoize(checker, api, 'getSymbolAtLocation', (node) => idsOf(node)),
     getTypeOfSymbolAtLocation: memoize(checker, api, 'getTypeOfSymbolAtLocation', (sym, node) => idsOf(sym, node)),
     getDeclaredTypeOfSymbol: memoize(checker, api, 'getDeclaredTypeOfSymbol', (sym) => idsOf(sym)),
+    // Reading it ahead also fills the type object's own cache, which `type.getBaseTypes()` reads.
+    getBaseTypes: memoize(checker, api, 'getBaseTypes', (type) => idsOf(type)),
   };
   return new Proxy(checker, {
     get: (target, prop) =>
