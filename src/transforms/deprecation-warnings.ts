@@ -2,15 +2,14 @@
  * ---------------------------------------------------------------------------
  * `--add-deprecation-warnings`: the `.warnings.jsii.js` file.
  *
- * Port of the classic `DeprecationWarningsInjector` (main:
- * src/transforms/deprecation-warnings.ts). The logic that decides which
- * validators exist and what they contain is the same, line for line. What
+ * The logic that decides which validators exist and what they contain is
+ * main's, line for line (src/transforms/deprecation-warnings.ts). What
  * changed is only how the code is built and printed: the statements are made
  * with the TypeScript 7 AST factory (`#typescript/ast/factory`) and printed by
  * the TypeScript 7 printer (`api.printer.printNode`), which lays out code the
  * same way the TypeScript 6 printer did.
  *
- * The calls into that file (the classic `Transformer`) are added to the
+ * The calls into that file are added to the
  * emitted `.js` after emit, because TypeScript 7 has no transformer hook: see
  * `callInsertions`. The statements are the same; they are printed by the
  * TypeScript 7 printer and spliced into the emitted text at the place the
@@ -118,8 +117,7 @@ export class DeprecationWarningsInjector {
    * The calls into `.warnings.jsii.js` to add to one emitted `.js` file, as
    * edits of its text, and the `require` statement to put at its top when there
    * are any. A class is the jsii type with the same source file and in-file
-   * name (the part of its `symbolId` after `:`), the key the classic
-   * transformer used.
+   * name (the part of its `symbolId` after `:`).
    */
   public callInsertions(
     file: EmittedFile,
@@ -147,10 +145,9 @@ export class DeprecationWarningsInjector {
           continue;
         }
         if (member.kind === k.Constructor && !hasConstructor(tsClass, k)) {
-          // Made up by the emit (field initializers without `useDefineForClassFields`): not in the `.ts` file,
-          // so the classic transformer never saw it.
-          // @TODO(NEXT): so `new` of a deprecated class without a constructor of its own never warns. After 7.1's
-          // first release, warn here too (and consider classes the emit gives no constructor at all).
+          // The emit made this constructor for field initializers, so it is not in the `.ts` file and gets no call.
+          // @TODO(NEXT): so `new` of a deprecated class without its own constructor never warns. After 7.1's first
+          // release, warn here too (and consider classes the emit gives no constructor at all).
           continue;
         }
         const name: string | undefined = member.name?.getText(jsSource);
@@ -219,7 +216,7 @@ export class DeprecationWarningsInjector {
     return this.classIndex;
   }
 
-  /** The classic `getStatementsForDeclaration`, keyed by member kind and name. */
+  /** The warning statements for the member of a class with this kind and name. */
   private statementsForMember(
     kind: any,
     name: string | undefined,
@@ -688,9 +685,9 @@ export class DeprecationWarningsInjector {
 
 /**
  * How many statements of the emitted constructor body come from the `.ts`
- * constructor body after a leading `super(...)` call. The classic transformer
- * put its statements before those; the emit adds parameter properties (and
- * field initializers) before them too.
+ * constructor body after a leading `super(...)` call. The warning call goes
+ * before those statements; the emit adds parameter properties (and field
+ * initializers) before them too.
  */
 function constructorBodyStatements(tsClass: any, k: any): number {
   const ctor = tsClass.members.find((m: any) => m.kind === k.Constructor && m.body != null);
@@ -775,8 +772,8 @@ function findType(typeName: string, assemblies: readonly Assembly[]) {
 
 /**
  * The fixed part of `.warnings.jsii.js`, after the validators. This is the
- * exact text the classic compiler produced by printing its (constant) template
- * with the TypeScript printer.
+ * exact text main produces by printing its (constant) template with the
+ * TypeScript 6 printer.
  */
 const WARNINGS_FILE_RUNTIME = `function ${WARNING_FUNCTION_NAME}(name, deprecationMessage) {
     if (ALREADY_WARNED.has(name)) {

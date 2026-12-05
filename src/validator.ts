@@ -1,9 +1,8 @@
 /*
- * The jsii validator: the checks the classic compiler ran on the finished
- * assembly (classic `src/validator.ts`), in the same order and with the same
- * messages.
+ * The jsii validator: the checks that run on the finished assembly, in the
+ * same order and with the same messages as main's `src/validator.ts`.
  *
- * It works on the assembly alone, as the classic validator did. The assembler
+ * It works on the assembly alone. The assembler
  * hands it the declaration it read each type and member from (`bindings`), so
  * that a diagnostic points at the same place in the source; it asks the
  * TypeScript 7 process nothing.
@@ -29,7 +28,7 @@ export interface ValidationResult {
 /**
  * What the validator needs from the assembler to bind its diagnostics to the
  * source. Without it (as in tests that hand-write an assembly), diagnostics
- * have no location, like those of the classic validator for an unbound member.
+ * have no location, as on main for a member with no declaration.
  */
 export interface ValidatorBindings {
   /** TypeScript 7's `SyntaxKind`. */
@@ -88,7 +87,7 @@ export type ValidationFunction = (
 ) => void;
 
 function _defaultValidations(): ValidationFunction[] {
-  // The classic order.
+  // The same order as on main, which decides the order of the diagnostics.
   return [
     _enumMembersMustUserUpperSnakeCase,
     _memberNamesMustUseCamelCase,
@@ -294,10 +293,10 @@ function _defaultValidations(): ValidationFunction[] {
     const _dereference = createTypeResolver(assembly, validator.projectInfo.dependencyClosure);
     const { bindings } = validator;
     const SyntaxKind = bindings.syntaxKind;
-    // The related nodes of the members `_allImplementations` borrows from base classes (classic `setRelatedNode`).
+    // The declarations of the members that `_allImplementations` borrows from base classes.
     const borrowedNodes = new WeakMap<object, any>();
     const nodeOf = (element: object) => borrowedNodes.get(element) ?? bindings.nodeOf(element);
-    // The classic assembler bound each parameter to its declaration, which is the method's parameter at that index.
+    // A parameter's declaration is the method's parameter at that index.
     const paramNodeOf = (method: spec.Method, index: number) =>
       bindings.nodeOf(method.parameters![index]) ?? nodeOf(method)?.parameters?.[index];
     const visibilityModifier = (node: any) =>
@@ -806,7 +805,7 @@ function _defaultValidations(): ValidationFunction[] {
     }
   }
 
-  /** The classic `diagnostic(JsiiDiagnostic.JSII_xxxx.create(node, ...args))`. */
+  /** Report a jsii diagnostic at `node` (no location when `node` is undefined). */
   function report<T extends DiagnosticMessageFormatter>(
     validator: Validator,
     diagnostic: DiagnosticEmitter,
@@ -872,7 +871,7 @@ function isConstantCase(x: string) {
   return !/[^A-Z0-9_]/.exec(x);
 }
 
-/** The name of a declaration if it has one, else the declaration itself (classic `ts.getNameOfDeclaration`). */
+/** The name of a declaration if it has one, else the declaration itself. */
 function declarationName(decl: any | undefined): any {
   return decl?.name ?? decl;
 }
