@@ -5044,8 +5044,13 @@ export class Assembler {
           refs.push(r);
         }
       };
-      for (const tn of un.types) {
-        const tt = this.checker.getTypeFromTypeNode(tn);
+      // The types of all members of the union, in one request.
+      const memberNodes: any[] = [...un.types];
+      const memberTypes: any[] = this.project.api.batch(
+        ...memberNodes.map((tn) => this.checker.getTypeFromTypeNode.gen(tn)),
+      );
+      for (const [i, tn] of memberNodes.entries()) {
+        const tt = memberTypes[i];
         if (tt && tt.flags & (TypeFlags.Undefined | TypeFlags.Null)) {
           if (optionalOut) {
             optionalOut.optional = true;
