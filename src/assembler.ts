@@ -256,8 +256,6 @@ function ts7LinkText(link: DocLink): string {
  * follows the link as text, with its links left as written, and the text after it joins with a space. With a label, or
  * before an empty line, the link is closed and followed by a space.
  */
-// @TODO(NEXT): as on main, an unclosed link in that next line stays open
-// (https://github.com/aws/jsii-compiler/issues/3282). After 7.1's first release: close it too.
 function closeAtLineBreak(
   link: DocLink,
   rawComment: string,
@@ -267,13 +265,57 @@ function closeAtLineBreak(
   const lineEnd = rawComment.indexOf('\n', link.end + 1);
   const nextLine = rawComment.slice(link.end + 1, lineEnd < 0 ? undefined : lineEnd);
   if (!label && nextLine.trim() !== '') {
+    // As on main, the line after the carried line joins it with a space.
+    const joinsNext = lineEnd >= 0;
     return {
-      replaced: `${link.text}\n${nextLine}`,
-      replacement: `${closed} ${nextLine.trim()}`,
+      replaced: `${link.text}\n${nextLine}${joinsNext ? '\n' : ''}`,
+      // The next line can itself hold a `{@link}` that TypeScript read as this link's label (#3282). It is closed on
+      // its own line, or it stays open and swallows the text that follows it.
+      replacement: `${closed} ${closeUnterminatedLinkOnLine(nextLine).trim()}${joinsNext ? ' ' : ''}`,
       carriedUntil: lineEnd < 0 ? rawComment.length : lineEnd,
     };
   }
   return { replaced: `${link.text}${/^\s*/.exec(rawComment.slice(link.end))![0]}`, replacement: `${closed} ` };
+}
+
+/**
+ * Close a `{@link ...}` opener that is never closed on its own line.
+ *
+ * The carried text of an unterminated link can itself hold such a link
+ * (https://github.com/aws/jsii-compiler/issues/3282): TypeScript reads the
+ * next line as the first link's label, so the second link is only visible
+ * inside the carried text. A `}` only closes the link when no other inline
+ * tag opens before it. The line has no JSDoc margin (`*`) any more.
+ */
+function closeUnterminatedLinkOnLine(line: string): string {
+  const text = line.trimStart();
+  const open = lastLinkOpener(text);
+  if (open < 0) {
+    return text;
+  }
+  const close = text.indexOf('}', open);
+  const nextOpen = text.indexOf('{', open + 1);
+  if (close >= 0 && (nextOpen < 0 || nextOpen > close)) {
+    return text;
+  }
+  return text.trimEnd() + '}';
+}
+
+function lastLinkOpener(text: string): number {
+  // '{@link', '{@linkcode' and '{@linkplain', each followed by a word boundary.
+  const forms = ['{@linkcode', '{@linkplain', '{@link'];
+  let last = -1;
+  for (const form of forms) {
+    let at = text.indexOf(form);
+    while (at >= 0) {
+      const after = text[at + form.length];
+      if (after === undefined || after === ' ' || after === '\t') {
+        last = Math.max(last, at);
+      }
+      at = text.indexOf(form, at + form.length);
+    }
+  }
+  return last;
 }
 
 /**
