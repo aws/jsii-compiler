@@ -37,16 +37,9 @@ function stripJsonComments(text: string): string {
   while (i < text.length) {
     const ch = text[i];
     if (ch === '"') {
-      // copy the string literal verbatim
-      let j = i + 1;
-      while (j < text.length && text[j] !== '"') {
-        if (text[j] === '\\') {
-          j++;
-        }
-        j++;
-      }
-      out += text.slice(i, j + 1);
-      i = j + 1;
+      const end = endOfString(text, i);
+      out += text.slice(i, end);
+      i = end;
     } else if (ch === '/' && text[i + 1] === '/') {
       while (i < text.length && text[i] !== '\n') {
         i++;
@@ -59,8 +52,44 @@ function stripJsonComments(text: string): string {
       i++;
     }
   }
-  // trailing commas before a closing bracket/brace
-  return out.replace(/,(\s*[}\]])/g, '$1');
+  return stripTrailingCommas(out);
+}
+
+/** The index just after the string literal that starts at `start` (a `"`), escapes included. */
+function endOfString(text: string, start: number): number {
+  let j = start + 1;
+  while (j < text.length && text[j] !== '"') {
+    if (text[j] === '\\') {
+      j++;
+    }
+    j++;
+  }
+  return j + 1;
+}
+
+const CLOSING_AFTER_WHITESPACE = /\s*[}\]]/y;
+
+/** Drops each comma that only whitespace separates from a closing `}` or `]`. Strings are kept as written. */
+function stripTrailingCommas(text: string): string {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"') {
+      const end = endOfString(text, i);
+      out += text.slice(i, end);
+      i = end;
+      continue;
+    }
+    CLOSING_AFTER_WHITESPACE.lastIndex = i + 1;
+    if (ch === ',' && CLOSING_AFTER_WHITESPACE.test(text)) {
+      i++;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
 }
 
 /** A tsconfig as TypeScript's config parser reads it, with the errors it found. */
