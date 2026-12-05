@@ -2744,7 +2744,6 @@ export class Assembler {
   }
 
   private _visitEnum(sym: any, decl: any, fqn: string, jsiiType: any): void {
-    const { SyntaxKind } = this.ts;
     jsiiType.kind = 'enum';
     if (LOG.isTraceEnabled()) {
       // TypeScript reduces a single-valued enum to its only member, so the log names that member.
@@ -2752,6 +2751,19 @@ export class Assembler {
       LOG.trace(this._processingText('enum', fqn, members.length === 1 ? members[0].name?.text ?? sym.name : sym.name));
     }
 
+    this._validateEnumDeclaration(decl);
+    const enumMembers = this._enumMemberSymbols(sym, decl);
+    this._prefetchDocs(enumMembers);
+    jsiiType.members = this._visitEnumMembers(enumMembers, fqn, jsiiType);
+
+    if (Case.pascal(sym.name) !== sym.name) {
+      this._report(JsiiDiagnostic.JSII_8000_PASCAL_CASED_TYPE_NAMES, decl.name, sym.name);
+    }
+  }
+
+  /** Report a `const` enum, a member without a constant value, and members that share a value. */
+  private _validateEnumDeclaration(decl: any): void {
+    const { SyntaxKind } = this.ts;
     const memberNodes: any[] = decl.members ?? [];
     const values = this._constantValues(memberNodes);
     this._assertNoDuplicateEnumValues(decl, values);
@@ -2764,10 +2776,14 @@ export class Assembler {
         this._report(JsiiDiagnostic.JSII_1012_ONLY_CONST_ENUM_MEMBERS, memberDecl);
       }
     }
+  }
 
-    const members: any[] = [];
-    // The enum members come from the enum type's union members, not from the declaration. An alias member
-    // (`COLD_HDD = SC1`) has the same literal type as the member it names, so only that member is listed.
+  /**
+   * The symbols of an enum's members. They come from the enum type's union members, not from the declaration. An
+   * alias member (`COLD_HDD = SC1`) has the same literal type as the member it names, so only that member is listed.
+   */
+  private _enumMemberSymbols(sym: any, decl: any): any[] {
+    const { SyntaxKind } = this.ts;
     const enumMembers: any[] = [];
     const type = this.checker.getTypeAtLocation(decl);
     const constituents = typeof type?.isUnionType === 'function' && type.isUnionType() ? type.getTypes() : [type];
@@ -2787,7 +2803,13 @@ export class Assembler {
         enumMembers.push(m);
       }
     }
-    this._prefetchDocs(enumMembers);
+    return enumMembers;
+  }
+
+  /** The jsii members of an enum, without the stripped ones. Their declarations are kept for the validator. */
+  private _visitEnumMembers(enumMembers: readonly any[], fqn: string, jsiiType: any): any[] {
+    const { SyntaxKind } = this.ts;
+    const members: any[] = [];
     const memberDecls = new Map<string, any>();
     this.enumMemberDeclarations.set(fqn, memberDecls);
     for (const msym of enumMembers) {
@@ -2809,11 +2831,7 @@ export class Assembler {
       members.push(this._withDefaultDocs(member));
       memberDecls.set(msym.name, msym.declarations[0]);
     }
-    jsiiType.members = members;
-
-    if (Case.pascal(sym.name) !== sym.name) {
-      this._report(JsiiDiagnostic.JSII_8000_PASCAL_CASED_TYPE_NAMES, decl.name, sym.name);
-    }
+    return members;
   }
 
   /** The constant value of each enum member, in one request (each on its own when the batch fails). */
