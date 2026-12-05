@@ -379,6 +379,12 @@ function isPrivateName(sym: any): boolean {
   return sym.name.startsWith('#');
 }
 
+/** The declarations of a symbol (its overloads and merged declarations), resolved, or `[primary]` when none resolve. */
+function declarationsOf(sym: any, primary: any, project: any): any[] {
+  const decls: any[] = (sym.declarations ?? []).map((h: any) => h.resolve(project)).filter((d: any) => d != null);
+  return decls.length > 0 ? decls : [primary];
+}
+
 /** The jsii primitive of a type, from its flags. `undefined` when the type is not one of these primitives. */
 function primitiveOfFlags(flags: number, TypeFlags: any): spec.PrimitiveType | undefined {
   if (flags & TypeFlags.NonPrimitive) {
@@ -2872,7 +2878,8 @@ export class Assembler {
     // a base is not a struct, and `_validateInterfaceName` checks the struct rules.
     const hintsStruct =
       this._jsDocTags(sym).some((t: any) => t.name === 'struct') ||
-      (this._hasJsiiTag(sym) && this._directivesOf(decl).struct != null);
+      (this._hasJsiiTag(sym) &&
+        declarationsOf(sym, decl, this.project).some((d) => this._directivesOf(d).struct != null));
     if ((jsiiType.methods ?? []).length === 0) {
       if (!isInterfaceName(name) || hintsStruct) {
         jsiiType.datatype = true;
@@ -3944,7 +3951,7 @@ export class Assembler {
     for (const base of erasedBases) {
       for (const handle of (base.getSymbol?.() ?? base.symbol)?.declarations ?? []) {
         if (jsiiType.kind === 'class' && handle.kind === SyntaxKind.InterfaceDeclaration) {
-          continue; // the classic assembler blended in only the members of erased base classes
+          continue; // a class takes in only the members of its erased base classes, not of erased interfaces
         }
         for (const member of handle.resolve(this.project)?.members ?? []) {
           const what = kinds.method.includes(member.kind)
@@ -5403,37 +5410,50 @@ export class Assembler {
     return Object.keys(docs).length ? docs : undefined;
   }
 
-  /** JSII7001 when `@struct` is on a declaration that is not an interface. */
+  /**
+   * JSII7001 when `@struct` is on a declaration that is not an interface: once at the hint of each overload or merged
+   * declaration that has one, or at the primary declaration when the hint is on none of them.
+   */
   private _checkStructHint(sym: any): void {
     const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
-    if (decl != null && decl.kind !== this.ts.SyntaxKind.InterfaceDeclaration) {
+    if (decl == null || decl.kind === this.ts.SyntaxKind.InterfaceDeclaration) {
+      return;
+    }
+    const annotated = declarationsOf(sym, decl, this.project).filter((d) => this._jsDocTagNode(d, 'struct') != null);
+    for (const d of annotated.length > 0 ? annotated : [decl]) {
       this._report(
         JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
-        this._jsDocTagNode(decl, 'struct'),
+        this._jsDocTagNode(d, 'struct'),
         'struct',
         'interfaces with only readonly properties',
       ).addRelatedInformationIf(
-        this._diagnosticLocation(this._nameOrDeclaration(decl)),
+        this._diagnosticLocation(this._nameOrDeclaration(d)),
         'The annotated declaration is here',
       );
     }
   }
 
   /**
-   * JSII2100 when the `@jsii struct` directive is on a declaration that is not an interface. On an interface, the
-   * directive works like the `@struct` hint (see `_visitInterface`).
+   * JSII2100 when the `@jsii struct` directive is on a declaration that is not an interface, at the directive of each
+   * overload or merged declaration that has one. On an interface, the directive works like the `@struct` hint (see
+   * `_visitInterface`). Reading the directives of every declaration also reports their unknown directives (JSII2999).
    */
   private _checkStructDirective(sym: any): void {
     if (!this._hasJsiiTag(sym)) {
       return;
     }
     const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
-    const directive = decl != null ? this._structDirectiveNode(decl) : undefined;
-    if (directive != null && decl.kind !== this.ts.SyntaxKind.InterfaceDeclaration) {
-      this._report(JsiiDiagnostic.JSII_2100_STRUCT_ON_NON_INTERFACE, directive).addRelatedInformationIf(
-        this._diagnosticLocation(this._nameOrDeclaration(decl)),
-        'The annotated declaration is here',
-      );
+    if (decl == null) {
+      return;
+    }
+    for (const d of declarationsOf(sym, decl, this.project)) {
+      const directive = this._structDirectiveNode(d);
+      if (directive != null && decl.kind !== this.ts.SyntaxKind.InterfaceDeclaration) {
+        this._report(JsiiDiagnostic.JSII_2100_STRUCT_ON_NON_INTERFACE, directive).addRelatedInformationIf(
+          this._diagnosticLocation(this._nameOrDeclaration(d)),
+          'The annotated declaration is here',
+        );
+      }
     }
   }
 
