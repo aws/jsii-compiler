@@ -1057,59 +1057,94 @@ export class Assembler {
     if (this.strippedTypeDecls.size === 0) {
       return result;
     }
-    const { SyntaxKind } = this.ts;
-    const stripped = (fqn: string | undefined): fqn is string => fqn != null && this.strippedTypeDecls.has(fqn);
-    const reference = (fqn: string): HeritageReference => {
-      const type = assembly.types?.[fqn];
-      const declaration = type != null ? this.relatedNodes.get(type) : undefined;
-      return declaration != null ? { declaration } : { fqn };
-    };
     for (const type of Object.values(assembly.types ?? {})) {
       const target = this.relatedNodes.get(type);
       const unstripped = this.unstrippedHeritage.get(type.fqn);
       if (!spec.isClassOrInterfaceType(type) || target == null || unstripped == null) {
         continue;
       }
-      // For classes, stripped base classes are erased, and replaced by their own base class.
-      const additionalInterfaces = new Set<string>();
-      if (spec.isClassType(type) && stripped(unstripped.base)) {
-        let base: string | undefined = unstripped.base;
-        while (stripped(base)) {
-          for (const iface of this.unstrippedHeritage.get(base)?.interfaces ?? []) {
-            additionalInterfaces.add(iface);
-          }
-          base = this.unstrippedHeritage.get(base)?.base;
-        }
-        // The `extends` types that name the stripped base, in the class and the interfaces merged with it.
-        const merged = (target.parent?.statements ?? []).filter(
-          (n: any) =>
-            [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration].includes(n.kind) &&
-            n.name?.text === target.name?.text,
-        );
-        const types = merged.flatMap((decl: any) =>
-          this._heritageTypesOf(decl, unstripped.base!, SyntaxKind.ExtendsKeyword),
-        );
-        result.push({ kind: 'replaceBase', target, types, type: base != null ? reference(base) : undefined });
+      const inheritedInterfaces = new Set<string>();
+      if (spec.isClassType(type) && this._isStripped(unstripped.base)) {
+        result.push(this._replaceStrippedBase(assembly, target, unstripped.base, inheritedInterfaces));
       }
-      // Stripped interfaces are erased, and replaced by their own interfaces.
-      if (!unstripped.interfaces.some(stripped) && additionalInterfaces.size === 0) {
+      result.push(...this._replaceStrippedInterfaces(assembly, target, unstripped.interfaces, inheritedInterfaces));
+    }
+    return result;
+  }
+
+  /** Whether --strip-deprecated strips the type `fqn`. */
+  private _isStripped(fqn: string | undefined): fqn is string {
+    return fqn != null && this.strippedTypeDecls.has(fqn);
+  }
+
+  /** A type of the assembly in a heritage clause: its declaration when it has one, else its fqn. */
+  private _heritageReference(assembly: spec.Assembly, fqn: string): HeritageReference {
+    const type = assembly.types?.[fqn];
+    const declaration = type != null ? this.relatedNodes.get(type) : undefined;
+    return declaration != null ? { declaration } : { fqn };
+  }
+
+  /**
+   * A class's stripped base class is erased, and replaced by the first of its own base classes that is kept. The
+   * interfaces of the erased base classes are added to `inheritedInterfaces`.
+   */
+  private _replaceStrippedBase(
+    assembly: spec.Assembly,
+    target: any,
+    strippedBase: string,
+    inheritedInterfaces: Set<string>,
+  ): HeritageTransformation {
+    const { SyntaxKind } = this.ts;
+    let base: string | undefined = strippedBase;
+    while (this._isStripped(base)) {
+      for (const iface of this.unstrippedHeritage.get(base)?.interfaces ?? []) {
+        inheritedInterfaces.add(iface);
+      }
+      base = this.unstrippedHeritage.get(base)?.base;
+    }
+    // The `extends` types that name the stripped base, in the class and the interfaces merged with it.
+    const merged = (target.parent?.statements ?? []).filter(
+      (n: any) =>
+        [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration].includes(n.kind) &&
+        n.name?.text === target.name?.text,
+    );
+    const types = merged.flatMap((decl: any) => this._heritageTypesOf(decl, strippedBase, SyntaxKind.ExtendsKeyword));
+    return {
+      kind: 'replaceBase',
+      target,
+      types,
+      type: base != null ? this._heritageReference(assembly, base) : undefined,
+    };
+  }
+
+  /**
+   * Stripped interfaces are erased, and replaced by their own interfaces, until only kept ones are left. The
+   * `inheritedInterfaces` of erased base classes are added the same way.
+   */
+  private _replaceStrippedInterfaces(
+    assembly: spec.Assembly,
+    target: any,
+    interfaces: readonly string[],
+    inheritedInterfaces: ReadonlySet<string>,
+  ): HeritageTransformation[] {
+    const result: HeritageTransformation[] = [];
+    if (!interfaces.some((i) => this._isStripped(i)) && inheritedInterfaces.size === 0) {
+      return result;
+    }
+    const original = new Set(interfaces);
+    const candidates = Array.from(new Set([...original, ...inheritedInterfaces]));
+    while (candidates.length > 0) {
+      const candidate = candidates.pop()!;
+      if (!this._isStripped(candidate)) {
+        if (!original.has(candidate)) {
+          result.push({ kind: 'addInterface', target, type: this._heritageReference(assembly, candidate) });
+        }
         continue;
       }
-      const original = new Set(unstripped.interfaces);
-      const candidates = Array.from(new Set([...original, ...additionalInterfaces]));
-      while (candidates.length > 0) {
-        const candidate = candidates.pop()!;
-        if (!stripped(candidate)) {
-          if (!original.has(candidate)) {
-            result.push({ kind: 'addInterface', target, type: reference(candidate) });
-          }
-          continue;
-        }
-        if (original.has(candidate)) {
-          result.push({ kind: 'removeInterface', target, types: this._heritageTypesOf(target, candidate) });
-        }
-        candidates.push(...(this.unstrippedHeritage.get(candidate)?.interfaces ?? []));
+      if (original.has(candidate)) {
+        result.push({ kind: 'removeInterface', target, types: this._heritageTypesOf(target, candidate) });
       }
+      candidates.push(...(this.unstrippedHeritage.get(candidate)?.interfaces ?? []));
     }
     return result;
   }
