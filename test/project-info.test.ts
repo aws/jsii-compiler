@@ -328,6 +328,20 @@ describe('loadProjectInfo', () => {
     }
   });
 
+  describe('repository.type', () => {
+    test('cannot be guessed from a URL without a scheme', () => {
+      _withTestProject(
+        (root) =>
+          expect(() => loadProjectInfo(root)).toThrow(
+            /must specify the "repository.type" attribute \(could not guess from github\.com\/example\/repo\)/,
+          ),
+        (info) => {
+          info.repository = { url: 'github.com/example/repo' };
+        },
+      );
+    });
+  });
+
   describe('user-provided tsconfig', () => {
     test('can set a user-provided config', () => {
       return _withTestProject(
