@@ -3099,40 +3099,32 @@ export class Assembler {
         raw.push(fqn);
       }
     };
+    /** Add a base to `interfaces`, once; returns whether it was new. */
+    const addInterface = (fqn: string): boolean => {
+      if (seen.has(fqn)) {
+        return false;
+      }
+      seen.add(fqn);
+      interfaces.push(fqn);
+      return true;
+    };
     const process = (types: any[], raw: string[] | undefined): void => {
       for (const iface of types) {
         const s = iface.getSymbol?.() ?? iface.symbol;
-        const ownFqn = s && this.typeFqnBySymbolId.get(s.id);
-        const fqn = ownFqn ?? (s && this._externalFqnOf(s));
-        if (fqn && !ownFqn) {
-          this._checkPeerDependency(fqn, () => this._valueDeclarationOf(s));
-        }
+        const fqn = this._jsiiBaseFqn(s);
         if (fqn) {
-          if (!seen.has(fqn)) {
-            seen.add(fqn);
-            interfaces.push(fqn);
-          }
+          addInterface(fqn);
           listUnstripped(raw, fqn);
           continue;
         }
-        // A base that is neither hidden (internal, unexported, an anonymous type) nor a named type is not erased:
-        // it is reported (JSII3005, e.g. `extends Array<string>`) and left out.
+        // A base that is neither hidden (internal, unexported, an anonymous type) nor a jsii type is not erased.
         if (s != null && !s.name.startsWith('__') && !this._isHiddenType(s) && !this._isLocalSourceDecl(s)) {
-          this.typeUse = 'base interface';
-          const ref = this._typeReference(iface);
-          if (!spec.isNamedTypeReference(ref)) {
-            this._report(
-              JsiiDiagnostic.JSII_3005_TYPE_USED_AS_INTERFACE,
-              s.valueDeclaration?.resolve?.(this.project) ?? s.declarations?.[0]?.resolve(this.project),
-              ref,
-            );
-          } else {
-            listUnstripped(raw, ref.fqn);
-            if (!seen.has(ref.fqn)) {
-              // A named type that is not a jsii type stays a base (reported when it is looked up, JSII9002).
-              seen.add(ref.fqn);
-              interfaces.push(ref.fqn);
-              this.unregisteredInterfaceDecls.set(ref.fqn, s.valueDeclaration?.resolve?.(this.project));
+          const foreignFqn = this._foreignBaseFqn(iface, s);
+          if (foreignFqn != null) {
+            listUnstripped(raw, foreignFqn);
+            // A named type that is not a jsii type stays a base (reported when it is looked up, JSII9002).
+            if (addInterface(foreignFqn)) {
+              this.unregisteredInterfaceDecls.set(foreignFqn, s.valueDeclaration?.resolve?.(this.project));
             }
           }
           continue;
@@ -3160,6 +3152,37 @@ export class Assembler {
     };
     process(baseTypes, unstripped);
     return { interfaces, erasedBases };
+  }
+
+  /** The jsii fqn of a base type's symbol: a type of this assembly, or one of a dependency (checked as a peer). */
+  private _jsiiBaseFqn(sym: any): string | undefined {
+    const ownFqn = sym && this.typeFqnBySymbolId.get(sym.id);
+    if (ownFqn) {
+      return ownFqn;
+    }
+    const fqn = sym && this._externalFqnOf(sym);
+    if (fqn) {
+      this._checkPeerDependency(fqn, () => this._valueDeclarationOf(sym));
+    }
+    return fqn;
+  }
+
+  /**
+   * The fqn of a base that is a named type but not a jsii type. A base that is not a named type is reported
+   * (JSII3005, e.g. `extends Array<string>`), and gives `undefined`.
+   */
+  private _foreignBaseFqn(baseType: any, sym: any): string | undefined {
+    this.typeUse = 'base interface';
+    const ref = this._typeReference(baseType);
+    if (spec.isNamedTypeReference(ref)) {
+      return ref.fqn;
+    }
+    this._report(
+      JsiiDiagnostic.JSII_3005_TYPE_USED_AS_INTERFACE,
+      sym.valueDeclaration?.resolve?.(this.project) ?? sym.declarations?.[0]?.resolve(this.project),
+      ref,
+    );
+    return undefined;
   }
 
   /** The type reference of a class's base class type, from `getBaseTypes` rather than the heritage expression. */
