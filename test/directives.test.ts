@@ -551,6 +551,72 @@ describe('@jsii struct', () => {
   });
 });
 
+describe('directives on overloads', () => {
+  // https://github.com/aws/jsii-compiler/issues/3359
+  // Each overload has its own doc comment: a directive or hint is reported where it was written, on any overload.
+  const overloads = {
+    constructor: (tag: (n: number) => string) =>
+      `export class Klass {\n${tag(0)}  public constructor();\n${tag(
+        1,
+      )}  public constructor(a: string);\n  public constructor(_a?: string) {}\n}`,
+    method: (tag: (n: number) => string) =>
+      `export class Klass {\n${tag(0)}  public m(): void;\n${tag(
+        1,
+      )}  public m(a: string): void;\n  public m(_a?: string): void {}\n}`,
+  };
+
+  function diagnosticsFor(kind: keyof typeof overloads, comment: string, code: number, annotated: readonly number[]) {
+    const source = overloads[kind]((n) => (annotated.includes(n) ? `  /** ${comment} */\n` : ''));
+    return jsiiDiagnostics(source)
+      .filter((d) => d.jsiiCode === code)
+      .map((d) => ({
+        text: d.file?.text.slice(d.start, d.start! + d.length!).trim(),
+        line: d.file && d.file.getLineAndCharacterOfPosition(d.start!).line + 1,
+        related: d.relatedInformation?.map((r) => r.file?.text.slice(r.start, r.start! + r.length!)),
+      }));
+  }
+
+  describe.each(['constructor', 'method'] as const)('on a %s', (kind) => {
+    const first = kind === 'constructor' ? 'public constructor();' : 'm';
+    const later = kind === 'constructor' ? 'public constructor(a: string);' : 'm';
+
+    test.each([
+      ['@jsii struct', 2100],
+      ['@jsii bogus', 2999],
+      ['@struct', 7001],
+    ])('%s on the first overload is reported at the comment', (comment, code) => {
+      expect(diagnosticsFor(kind, comment, code, [0])).toEqual([expect.objectContaining({ text: comment, line: 2 })]);
+    });
+
+    test.each([
+      ['@jsii struct', 2100],
+      ['@jsii bogus', 2999],
+      ['@struct', 7001],
+    ])('%s on a later overload is reported at the comment', (comment, code) => {
+      expect(diagnosticsFor(kind, comment, code, [1])).toEqual([expect.objectContaining({ text: comment, line: 3 })]);
+    });
+
+    test.each([
+      ['@jsii struct', 2100],
+      ['@struct', 7001],
+    ])('%s points at the overload it annotates', (comment, code) => {
+      expect(diagnosticsFor(kind, comment, code, [1])).toEqual([expect.objectContaining({ related: [later] })]);
+      expect(diagnosticsFor(kind, comment, code, [0])).toEqual([expect.objectContaining({ related: [first] })]);
+    });
+
+    test.each([
+      ['@jsii struct', 2100],
+      ['@jsii bogus', 2999],
+      ['@struct', 7001],
+    ])('%s on two overloads is reported once for each', (comment, code) => {
+      expect(diagnosticsFor(kind, comment, code, [0, 1])).toEqual([
+        expect.objectContaining({ text: comment, line: 2 }),
+        expect.objectContaining({ text: comment, line: 4 }),
+      ]);
+    });
+  });
+});
+
 function jsiiDiagnostics(source: string): JsiiDiagnostic[] {
   return compileJsiiForTest(source, { captureDiagnostics: true }).diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic);
 }
