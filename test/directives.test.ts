@@ -1,6 +1,5 @@
 import * as ts from 'typescript';
-import { sourceToAssemblyHelper } from '../lib';
-import { JsiiDiagnostic } from '../src';
+import { sourceToAssemblyHelper, JsiiDiagnostic } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
 import { Directives } from '../src/directives';
 import { formatDiagnostic, stripAnsi } from '../src/utils';
