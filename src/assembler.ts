@@ -1551,8 +1551,8 @@ export class Assembler {
   }
 
   /**
-   * Read the type, the members and the member docs of all exported classes and interfaces in a few large requests
-   * before they are visited, instead of a few requests per type. `_visitMembers` then finds them in the caches it
+   * Read the type, the members and the member docs (own and inherited) of all exported classes and interfaces in a few
+   * large requests before they are visited, instead of a few requests per type. `_visitMembers` then finds them in the caches it
    * reads anyway (the checker's type cache, the members cached on each type, `_jsDocTags` and `_docComment`).
    */
   private _prefetchMembersOfTypes(): void {
@@ -1581,6 +1581,11 @@ export class Assembler {
     const all = [...members];
     for (let i = 0; i < all.length; i += PREFETCH_CHUNK) {
       this._prefetchDocs(all.slice(i, i + PREFETCH_CHUNK));
+    }
+    try {
+      this._prefetchInheritedDocs(all);
+    } catch {
+      // shortcut: a failed request reads nothing more ahead; each member's super types are then read when it is visited.
     }
   }
 
@@ -4169,27 +4174,20 @@ export class Assembler {
         return undefined;
       }
       seen.add(typeDecl);
-      const clauses: any[] = typeDecl.heritageClauses ?? [];
-      const ordered = [
-        ...clauses.filter((h: any) => h.token === SyntaxKind.ExtendsKeyword),
-        ...clauses.filter((h: any) => h.token !== SyntaxKind.ExtendsKeyword),
-      ];
-      for (const h of ordered) {
-        for (const t of h.types) {
-          const baseType = this.checker.getTypeAtLocation(t);
-          const prop = baseType && this.checker.getPropertyOfType(baseType, msym.name);
-          if (!prop) {
-            continue;
-          }
-          const docs = this._visitDocumentation(prop, false);
-          if (docs?.summary != null || docs?.remarks != null) {
-            return docs;
-          }
-          const propDecl = prop.declarations?.[0]?.resolve(this.project);
-          const found = inherited(propDecl?.parent);
-          if (found != null) {
-            return found;
-          }
+      for (const t of this._superTypeNodes(typeDecl)) {
+        const baseType = this.checker.getTypeAtLocation(t);
+        const prop = baseType && this.checker.getPropertyOfType(baseType, msym.name);
+        if (!prop) {
+          continue;
+        }
+        const docs = this._visitDocumentation(prop, false);
+        if (docs?.summary != null || docs?.remarks != null) {
+          return docs;
+        }
+        const propDecl = prop.declarations?.[0]?.resolve(this.project);
+        const found = inherited(propDecl?.parent);
+        if (found != null) {
+          return found;
         }
       }
       return undefined;
@@ -4203,6 +4201,57 @@ export class Assembler {
       ...own,
     };
     return Object.keys(result).length ? result : undefined;
+  }
+
+  /** The type nodes of the `extends` clauses of a class or interface declaration, then those of `implements`. */
+  private _superTypeNodes(typeDecl: any): any[] {
+    const { SyntaxKind } = this.ts;
+    const clauses: any[] = typeDecl?.heritageClauses ?? [];
+    return [
+      ...clauses.filter((h: any) => h.token === SyntaxKind.ExtendsKeyword),
+      ...clauses.filter((h: any) => h.token !== SyntaxKind.ExtendsKeyword),
+    ].flatMap((h: any) => h.types);
+  }
+
+  /**
+   * Read ahead, in a few batched requests, the super type members that `_visitMemberDocumentation` looks up for the
+   * members without a summary of their own: one level of the type hierarchy per round, until no member is left.
+   */
+  private _prefetchInheritedDocs(members: any[]): void {
+    const { SyntaxKind } = this.ts;
+    const asked = new Set<string>();
+    // A parameter property is declared in the constructor; its type is the class.
+    let todo = members.map((sym) => {
+      const decl = sym.declarations?.[0]?.resolve(this.project);
+      return { sym, typeDecl: decl?.kind === SyntaxKind.Parameter ? decl.parent?.parent : decl?.parent };
+    });
+    while (todo.length > 0) {
+      const lookups: Array<{ node: any; name: string }> = [];
+      for (const { sym, typeDecl } of todo) {
+        const doc = this._docComment(sym);
+        if (typeof doc === 'string' && doc.trim() !== '') {
+          continue;
+        }
+        for (const node of this._superTypeNodes(typeDecl)) {
+          const key = `${node.id}|${sym.name}`;
+          if (!asked.has(key)) {
+            asked.add(key);
+            lookups.push({ node, name: sym.name });
+          }
+        }
+      }
+      if (lookups.length === 0) {
+        return;
+      }
+      const types: any[] = this.checker.getTypeAtLocation(lookups.map((l) => l.node));
+      const argLists = lookups.flatMap((l, i) => (types[i] != null ? [[types[i], l.name]] : []));
+      this.checker.getPropertyOfType.readAhead(argLists);
+      const props = argLists.map(([type, name]) => this.checker.getPropertyOfType(type, name)).filter((p) => p != null);
+      for (let i = 0; i < props.length; i += PREFETCH_CHUNK) {
+        this._prefetchDocs(props.slice(i, i + PREFETCH_CHUNK));
+      }
+      todo = props.map((sym) => ({ sym, typeDecl: sym.declarations?.[0]?.resolve(this.project)?.parent }));
+    }
   }
 
   /**
