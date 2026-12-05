@@ -4174,46 +4174,44 @@ export class Assembler {
     instanceProps: readonly any[],
     staticProps: readonly any[],
   ): void {
-    const { SyntaxKind } = this.ts;
     const baseSyms = erasedBases.map((b) => b.getSymbol?.() ?? b.symbol).filter((s) => s != null);
     if (isInterface) {
-      for (const declaringSym of [sym, ...baseSyms]) {
-        // The type of an interface declaration is the declared type of its symbol. `_visitMembers` already read it,
-        // so this saves a round trip to the TypeScript 7 process per interface (aws-cdk-lib: 16,669).
-        const declaringType =
-          declaringSym === sym
-            ? this.checker.getTypeAtLocation(decl)
-            : this.checker.getDeclaredTypeOfSymbol(declaringSym);
-        for (const member of declaringType ? this.checker.getPropertiesOfType(declaringType) : []) {
-          const memberDecl = (member.valueDeclaration ?? member.declarations?.[0])?.resolve(this.project);
-          const ownerId =
-            memberDecl?.parent != null
-              ? this.checker.getTypeAtLocation(memberDecl.parent)?.getSymbol?.()?.id
-              : undefined;
-          if (ownerId != null && ownerId === declaringSym.id && this._isInternal(member)) {
-            this._validateInternalMember(member, memberDecl);
-          }
+      this._validateInternalInterfaceMembers(sym, decl, baseSyms);
+    } else {
+      this._validateInternalClassMembers(sym, decl, baseSyms, [...instanceProps, ...staticProps]);
+    }
+  }
+
+  /** `_validateInternalMembers` for an interface: each member of the type and of each erased base interface. */
+  private _validateInternalInterfaceMembers(sym: any, decl: any, baseSyms: readonly any[]): void {
+    for (const declaringSym of [sym, ...baseSyms]) {
+      // The type of an interface declaration is the declared type of its symbol. `_visitMembers` already read it,
+      // so this saves a round trip to the TypeScript 7 process per interface (aws-cdk-lib: 16,669).
+      const declaringType =
+        declaringSym === sym
+          ? this.checker.getTypeAtLocation(decl)
+          : this.checker.getDeclaredTypeOfSymbol(declaringSym);
+      for (const member of declaringType ? this.checker.getPropertiesOfType(declaringType) : []) {
+        const memberDecl = (member.valueDeclaration ?? member.declarations?.[0])?.resolve(this.project);
+        const ownerId =
+          memberDecl?.parent != null ? this.checker.getTypeAtLocation(memberDecl.parent)?.getSymbol?.()?.id : undefined;
+        if (ownerId != null && ownerId === declaringSym.id && this._isInternal(member)) {
+          this._validateInternalMember(member, memberDecl);
         }
       }
-      return;
     }
-    // The erased bases of a class are its erased base classes, not the erased interfaces it implements.
+  }
+
+  /**
+   * `_validateInternalMembers` for a class: each member declaration of the class and of its erased base classes (not
+   * of the erased interfaces it implements). `members` are the members `_visitMembers` already read.
+   */
+  private _validateInternalClassMembers(sym: any, decl: any, baseSyms: readonly any[], members: readonly any[]): void {
+    const { SyntaxKind } = this.ts;
     const erasedClasses = baseSyms.filter((s) => s.declarations?.[0]?.kind === SyntaxKind.ClassDeclaration);
     const typeHandles: any[] = [sym, ...erasedClasses].flatMap((s) => s.declarations ?? []);
     const typeDecls: any[] = typeHandles.map((h: any) => h.resolve(this.project)).filter((d: any) => d != null);
-    // The symbol of each member declaration in these files, from the members `_visitMembers` already read
-    // (the symbol of a member named by an identifier). A declaration not found there, such as a base member
-    // the type overrides, is looked up.
-    const typePaths = new Set(typeHandles.map((h: any) => h.path));
-    const symbolsByDecl = new Map<any, any>();
-    for (const member of [...instanceProps, ...staticProps]) {
-      for (const h of member.declarations ?? []) {
-        const memberDecl = typePaths.has(h.path) ? h.resolve(this.project) : undefined;
-        if (memberDecl != null && !symbolsByDecl.has(memberDecl)) {
-          symbolsByDecl.set(memberDecl, member);
-        }
-      }
-    }
+    const symbolsByDecl = this._memberSymbolsByDeclaration(members, new Set(typeHandles.map((h: any) => h.path)));
     for (const typeDecl of [decl, ...typeDecls.filter((d) => d !== decl)]) {
       if (typeDecl.kind !== SyntaxKind.ClassDeclaration && typeDecl.kind !== SyntaxKind.InterfaceDeclaration) {
         continue;
@@ -4234,6 +4232,23 @@ export class Assembler {
         }
       }
     }
+  }
+
+  /**
+   * The symbol of each declaration of `members` in the files at `paths`. A member named by an identifier is then
+   * found without a request; a declaration not found here, such as a base member the type overrides, is looked up.
+   */
+  private _memberSymbolsByDeclaration(members: readonly any[], paths: ReadonlySet<string>): Map<any, any> {
+    const symbolsByDecl = new Map<any, any>();
+    for (const member of members) {
+      for (const h of member.declarations ?? []) {
+        const memberDecl = paths.has(h.path) ? h.resolve(this.project) : undefined;
+        if (memberDecl != null && !symbolsByDecl.has(memberDecl)) {
+          symbolsByDecl.set(memberDecl, member);
+        }
+      }
+    }
+    return symbolsByDecl;
   }
 
   private _validateInternalMember(msym: any, memberDecl: any): void {
