@@ -1580,6 +1580,20 @@ export class Assembler {
   }
 
   /**
+   * Read ahead the member types of each union written as the type of a member of the types, or of a parameter of a
+   * member, instead of one request per union. `_unionTypeReference` asks for them.
+   */
+  private _prefetchUnionMemberTypes(typeDecls: readonly any[]): void {
+    const { SyntaxKind } = this.ts;
+    const typeNodes = typeDecls
+      .flatMap((d) => d.members ?? [])
+      .flatMap((m: any) => [m.type, ...(m.parameters ?? []).map((p: any) => p.type)]);
+    this.checker.getTypeFromTypeNode.readAhead(
+      typeNodes.filter((t) => t?.kind === SyntaxKind.UnionType).flatMap((t) => t.types.map((tn: any) => [tn])),
+    );
+  }
+
+  /**
    * Read the type, the members and the member docs (own and inherited) of all exported classes and interfaces in a few
    * large requests before they are visited, instead of a few requests per type. `_visitMembers` then finds them in the caches it
    * reads anyway (the checker's type cache, the members cached on each type, `_jsDocTags` and `_docComment`).
@@ -1612,6 +1626,7 @@ export class Assembler {
       this._prefetchDocs(all.slice(i, i + PREFETCH_CHUNK));
     }
     this._prefetchPropertyTypes(all, new Set(decls));
+    this._prefetchUnionMemberTypes(decls);
     const ctors = decls.flatMap((d) => (d.members ?? []).filter((m: any) => m.kind === SyntaxKind.Constructor));
     for (let i = 0; i < ctors.length; i += PREFETCH_CHUNK) {
       this._prefetchSignatures(ctors.slice(i, i + PREFETCH_CHUNK));
@@ -5274,11 +5289,10 @@ export class Assembler {
           refs.push(r);
         }
       };
-      // The types of all members of the union, in one request.
+      // The types of all members of the union, in one request unless `_prefetchUnionMemberTypes` read them already.
       const memberNodes: any[] = [...un.types];
-      const memberTypes: any[] = this.project.api.batch(
-        ...memberNodes.map((tn) => this.checker.getTypeFromTypeNode.gen(tn)),
-      );
+      this.checker.getTypeFromTypeNode.readAhead(memberNodes.map((tn) => [tn]));
+      const memberTypes: any[] = memberNodes.map((tn) => this.checker.getTypeFromTypeNode(tn));
       for (const [i, tn] of memberNodes.entries()) {
         const tt = memberTypes[i];
         if (tt && tt.flags & (TypeFlags.Undefined | TypeFlags.Null)) {

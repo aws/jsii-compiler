@@ -266,6 +266,7 @@ function withMemoizedTypeAtLocation(checker: any, api: any): any {
       typeof name === 'string' ? idsOf(type, name) : undefined,
     ),
     getTypeArguments: memoize(checker, api, 'getTypeArguments', (type) => idsOf(type)),
+    getTypeFromTypeNode: memoize(checker, api, 'getTypeFromTypeNode', (node) => idsOf(node)),
     getFullyQualifiedName: memoize(checker, api, 'getFullyQualifiedName', (sym) => idsOf(sym)),
     getAliasedSymbol: memoize(checker, api, 'getAliasedSymbol', (sym) => idsOf(sym)),
     getSymbolAtLocation: memoize(checker, api, 'getSymbolAtLocation', (node) => idsOf(node)),
