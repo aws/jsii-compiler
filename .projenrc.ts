@@ -92,13 +92,13 @@ const project = new typescript.TypeScriptProject({
     configFilePath: 'jest.config.json',
     jestConfig: {
       moduleFileExtensions: ['ts', 'tsx', 'js', 'json'],
-      // Count every file in src/, including the ones no test loads. Some tests load the compiled lib/ instead of
-      // src/; lib/ must stay listed so jest maps that coverage back to src/ through the source maps.
-      collectCoverageFrom: ['src/**/*.ts', 'lib/**/*.js'],
+      globalSetup: '<rootDir>/projenrc/jest-global-setup.ts',
+      // Count every file in src/, including the ones no test loads.
+      collectCoverageFrom: ['src/**/*.ts'],
       // Set a little below the measured values (v8 provider), so a real drop fails the tests.
-      // TypeScript 7: measured on preview/v7.1 in CI (main: statements 98.4, lines 98.4, functions 94.5, branches 95.8).
-      // The lowest of the CI jobs (node 22, 24 and 26 differ in branches): statements 97.1, branches 93.7, functions 96.1.
-      coverageThreshold: { statements: 97, lines: 97, functions: 96, branches: 93.6 },
+      // TypeScript 7: measured on preview/v7.1, src/ only, on Node 26: statements 97.45, branches 92.08, functions 99.2.
+      // Branches are set 1 lower, as the CI jobs (node 22, 24 and 26) differ in branches.
+      coverageThreshold: { statements: 97, lines: 97, functions: 98.5, branches: 91 },
       watchPathIgnorePatterns: [
         // NB: Those are regexes...
         '<rootDir>/fixtures/\\..*',
@@ -167,6 +167,8 @@ project.tryFindObjectFile('projenrc/tsconfig.json')?.patch(
   JsonPatch.add('/include/-', '../src/tsconfig/rulesets/*.ts'),
   JsonPatch.add('/include/-', '../src/compiler-host.ts'),
   JsonPatch.add('/include/-', '../src/tsconfig/index.ts'),
+  // projenrc/jest-global-setup.ts runs the code generator
+  JsonPatch.add('/include/-', '../build-tools/code-gen.ts'),
 );
 
 // Don't show .gitignore'd files in the VSCode explorer

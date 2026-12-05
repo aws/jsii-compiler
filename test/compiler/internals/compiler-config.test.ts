@@ -139,19 +139,33 @@ describe('Compiler project references', () => {
     }
   }
 
-  function compileWithDependencies(dependencies: Record<string, string>) {
+  function compileWithDependencies(dependencies: Record<string, string>, projectRoot = sourceDir) {
     const compiler = new Compiler({
-      projectInfo: makeProjectInfo(sourceDir, 'index.d.ts', { packageJson: { dependencies } }),
+      projectInfo: makeProjectInfo(projectRoot, 'index.d.ts', { packageJson: { dependencies } }),
       projectReferences: true,
     });
     compiler.emit();
-    return JSON.parse(readFileSync(join(sourceDir, 'tsconfig.json'), 'utf-8'));
+    return JSON.parse(readFileSync(join(projectRoot, 'tsconfig.json'), 'utf-8'));
   }
 
   test('adds a reference to a composite monorepo peer', () => {
     installPeer('peer', { compilerOptions: { composite: true } }, 'packages/peer');
 
     expect(compileWithDependencies({ peer: '*' }).references).toEqual([{ path: join('packages', 'peer') }]);
+  });
+
+  test('adds the same reference when the project is reached through a symlink', () => {
+    // On macOS the temp directory is below the /var -> /private/var symlink.
+    installPeer('peer', { compilerOptions: { composite: true } }, 'packages/peer');
+    const linkedRoot = `${sourceDir}-link`;
+    symlinkSync(sourceDir, linkedRoot, 'dir');
+    try {
+      expect(compileWithDependencies({ peer: '*' }, linkedRoot).references).toEqual([
+        { path: join('packages', 'peer') },
+      ]);
+    } finally {
+      rmSync(linkedRoot);
+    }
   });
 
   test('does not reference a monorepo peer that is not composite', () => {

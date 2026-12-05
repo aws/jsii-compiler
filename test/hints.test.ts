@@ -1,6 +1,6 @@
 import { InterfaceType, TypeKind } from '@jsii/spec';
 
-import { sourceToAssemblyHelper } from '../lib';
+import { sourceToAssemblyHelper } from '../src';
 
 describe('@struct', () => {
   test('causes behavioral-named interfaces to be structs', () => {

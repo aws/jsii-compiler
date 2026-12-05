@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Assembly } from '@jsii/spec';
 import * as ts from 'typescript';
-import { compileJsiiForTest, normalizePath, symbolIdentifier } from '../lib';
+import { compileJsiiForTest, normalizePath, symbolIdentifier } from '../src';
 
 test('Symbol map is generated', () => {
   const result = compileJsiiForTest(

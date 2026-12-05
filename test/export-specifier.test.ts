@@ -1,4 +1,4 @@
-import { sourceToAssemblyHelper } from '../lib';
+import { sourceToAssemblyHelper } from '../src';
 import { compileJsiiForDiagnostics } from './compiler-helpers';
 
 test('export { Foo } from "./foo"', () => {
