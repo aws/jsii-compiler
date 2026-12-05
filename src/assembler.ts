@@ -1733,7 +1733,7 @@ export class Assembler implements Emitter {
         members: members.map((m) => {
           // eslint-disable-next-line @typescript-eslint/no-shadow
           const { docs } = this._visitDocumentation(m.symbol, typeContext);
-          return { name: m.symbol.name, docs };
+          return bindings.setRelatedNode({ name: m.symbol.name, docs }, m.symbol.valueDeclaration);
         }),
         name: symbol.name,
         namespace: ctx.namespace.length > 0 ? ctx.namespace.join('.') : undefined,
