@@ -113,12 +113,8 @@ function _defaultValidations(): ValidationFunction[] {
       const enumNode = bindings.nodeOf(type);
       for (const member of type.members) {
         if (member.name && !isConstantCase(member.name)) {
-          // The member is named by an identifier, or by a string literal (`'quoted' = 1`).
-          const memberNode = (enumNode?.members ?? []).find(
-            (m: any) =>
-              (m.name?.kind === bindings.syntaxKind.Identifier || m.name?.kind === bindings.syntaxKind.StringLiteral) &&
-              m.name.text === member.name,
-          );
+          // https://github.com/aws/jsii-compiler/issues/3338
+          const memberNode = bindings.nodeOf(member);
           report(
             validator,
             diagnostic,
