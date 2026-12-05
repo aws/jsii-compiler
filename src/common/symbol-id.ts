@@ -72,7 +72,7 @@ export function symbolIdentifier(
         ts.SymbolFlags.EnumMember)) !==
     0;
 
-  const tsName = typeChecker.getFullyQualifiedName(sym);
+  const tsName = fullyQualifiedName(typeChecker, sym);
 
   // TypeScript fqn looks like "/path/to/file"[.name.in.file]
   const groups = /^"([^"]+)"(?:\.(.*))?$/.exec(tsName);
@@ -91,6 +91,40 @@ export function symbolIdentifier(
   const typeSymbol = isMember ? (inFileName ?? '').replace(/\.([^.]+)$/, '#$1') : inFileName ?? '';
 
   return `${relFile}:${typeSymbol}`;
+}
+
+/**
+ * TypeScript's fully qualified name of a symbol, such as `"/path/to/file".Name.space.Class`.
+ *
+ * TypeScript leaves out the file when the declaration has no `export` modifier, as in `class X {} export { X };`. For
+ * a type declared at the top level of a module, or a member of one, the file is added in that case, as TypeScript does
+ * for a declaration with the modifier. A type declared in a function keeps the name TypeScript gives it.
+ */
+export function fullyQualifiedName(typeChecker: ts.TypeChecker, sym: ts.Symbol): string {
+  const tsName = typeChecker.getFullyQualifiedName(sym);
+  const decl = sym.declarations?.[0];
+  if (tsName.startsWith('"') || decl == null || !ts.isExternalModule(decl.getSourceFile()) || !isInModuleScope(decl)) {
+    return tsName;
+  }
+  return `"${decl.getSourceFile().fileName.replace(/\.(d\.)?[cm]?tsx?$/, '')}".${tsName}`;
+}
+
+/**
+ * Whether a declaration is at the top level of its file, or only nested in types and namespaces declared there.
+ */
+function isInModuleScope(decl: ts.Node): boolean {
+  for (let node = decl.parent; !ts.isSourceFile(node); node = node.parent) {
+    if (
+      !ts.isClassDeclaration(node) &&
+      !ts.isInterfaceDeclaration(node) &&
+      !ts.isEnumDeclaration(node) &&
+      !ts.isModuleBlock(node) &&
+      !ts.isModuleDeclaration(node)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 class Helper {

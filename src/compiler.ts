@@ -15,7 +15,7 @@ import { BASE_COMPILER_OPTIONS, convertForJson } from './tsconfig/compiler-optio
 import { TypeScriptConfigValidator } from './tsconfig/tsconfig-validator';
 import { ValidationError } from './tsconfig/validator';
 import * as utils from './utils';
-import { diagsHaveAbortableErrors } from './warnings';
+import { diagsHaveAbortableErrors, isSilenced } from './warnings';
 
 const LOG = log4js.getLogger('jsii/compiler');
 export const DIAGNOSTICS = 'diagnostics';
@@ -331,7 +331,7 @@ export class Compiler implements Emitter {
 
     if (!hasErrors && diagsHaveAbortableErrors(diagnostics, this.options.failOnWarnings)) {
       hasErrors = true;
-      LOG.error('Compilation errors prevented the JSII assembly from being created');
+      LOG.error(this.assemblyPreventedMessage('Compilation', diagnostics));
     }
 
     // Do the "Assembler" part first because we need some of the analysis done in there
@@ -360,7 +360,7 @@ export class Compiler implements Emitter {
         (assmEmit.emitSkipped || diagsHaveAbortableErrors(assmEmit.diagnostics, this.options.failOnWarnings))
       ) {
         hasErrors = true;
-        LOG.error('Type model errors prevented the JSII assembly from being created');
+        LOG.error(this.assemblyPreventedMessage('Type model', assmEmit.diagnostics));
       }
 
       diagnostics.push(...assmEmit.diagnostics);
@@ -382,7 +382,7 @@ export class Compiler implements Emitter {
 
     if (!hasErrors && (emit.emitSkipped || diagsHaveAbortableErrors(emit.diagnostics, this.options.failOnWarnings))) {
       hasErrors = true;
-      LOG.error('Compilation errors prevented the JSII assembly from being created');
+      LOG.error(this.assemblyPreventedMessage('Compilation', emit.diagnostics));
     }
 
     // Some extra validation on the config.
@@ -644,6 +644,20 @@ export class Compiler implements Emitter {
       }
       throw e;
     }
+  }
+
+  /**
+   * The message logged when the diagnostics of a stage fail the build. When there is no error, the build fails because
+   * --fail-on-warnings treats the warnings as errors, and the message says so.
+   */
+  private assemblyPreventedMessage(stage: string, diags: readonly ts.Diagnostic[]): string {
+    const onlyWarnings =
+      this.options.failOnWarnings &&
+      !diags.some((d) => d.category === ts.DiagnosticCategory.Error) &&
+      diags.some((d) => d.category === ts.DiagnosticCategory.Warning && !isSilenced(d));
+    return onlyWarnings
+      ? `${stage} warnings failed the build (--fail-on-warnings treats them as errors)`
+      : `${stage} errors prevented the JSII assembly from being created`;
   }
 }
 

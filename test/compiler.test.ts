@@ -8,6 +8,7 @@ import {
   SPEC_FILE_NAME,
   SPEC_FILE_NAME_COMPRESSED,
 } from '@jsii/spec';
+import * as log4js from 'log4js';
 import * as ts from 'typescript';
 import { compileJsiiForErrors } from './compiler-helpers';
 import { compile, Lock } from './fixtures';
@@ -860,6 +861,50 @@ describe(Compiler, () => {
         rmSync(sourceDir, { force: true, recursive: true });
       }
     }, 25_000);
+  });
+
+  // https://github.com/aws/jsii-compiler/issues/2981
+  describe('the message for a failed build with failOnWarnings', () => {
+    let sourceDir: string;
+    let logError: jest.SpyInstance;
+    beforeEach(() => {
+      sourceDir = mkdtempSync(join(tmpdir(), 'jsii-compiler-fail-on-warnings-'));
+      logError = jest.spyOn(Object.getPrototypeOf(log4js.getLogger('jsii/compiler')), 'error');
+    });
+
+    afterEach(() => {
+      logError.mockRestore();
+      rmSync(sourceDir, { force: true, recursive: true });
+    });
+
+    const loggedErrors = () => logError.mock.calls.map(([message]) => message);
+
+    test('says that warnings, not errors, failed the build', () => {
+      // Without a README, jsii only reports a warning (JSII0003)
+      writeFileSync(join(sourceDir, 'index.ts'), 'export class Klass {}');
+
+      const result = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+        failOnWarnings: true,
+      }).emit();
+
+      expect(result.emitSkipped).toBe(true);
+      expect(loggedErrors()).toEqual([
+        'Type model warnings failed the build (--fail-on-warnings treats them as errors)',
+      ]);
+    });
+
+    test('still reports errors as errors', () => {
+      writeFileSync(join(sourceDir, 'index.ts'), 'export class Klass extends Missing {}');
+
+      const result = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+        failOnWarnings: true,
+      }).emit();
+
+      expect(result.emitSkipped).toBe(true);
+      expect(loggedErrors()).toEqual(['Compilation errors prevented the JSII assembly from being created']);
+    });
   });
 
   describe('package name', () => {
