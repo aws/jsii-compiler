@@ -1,0 +1,157 @@
+# jsii on TypeScript 7
+
+The `preview/v7.1` branch builds `jsii` on TypeScript 7.1, the native port of the TypeScript compiler, through its new
+programmatic API. Builds are published as dev pre-releases under the `v7.1-next` dist-tag (see the
+[README](./README.md#typescript-7)).
+
+The goal of this branch is parity with `jsii` on TypeScript 6.0 (the `main` branch). For the same project, the
+TypeScript 7 compiler should give the same exit code, the same output, the same `.jsii` assembly and the same files.
+Where `main` behaves oddly, the TypeScript 7 compiler copies it for now, and the code carries a note on what to change
+after the first 7.1 release.
+
+Some differences cannot reasonably be removed on TypeScript 7. They are listed below. Each entry says what differs,
+why it cannot match, and who is affected.
+
+## `tsconfig.tsbuildinfo` is not written
+
+**What differs:** with `incremental` builds, `jsii` on TypeScript 6.0 writes TypeScript's build info file. For a
+generated `tsconfig.json` that is `<outDir>/tsconfig.tsbuildinfo`; for a user tsconfig it is the file set in
+`tsBuildInfoFile`, or TypeScript's default next to the tsconfig (`tsconfig.dev.tsbuildinfo` for `tsconfig.dev.json`).
+The TypeScript 7 compiler writes no build info file. The emitted `.js`, `.d.ts` and `.jsii` files do
+not change because of it.
+
+**Why it cannot match:** `program.emit` in the TypeScript 7 API never writes build info, whatever the compiler options
+say. Writing the file from `jsii` would mean producing TypeScript's private, version-specific build info format
+ourselves.
+
+**Who is affected:** projects that rely on incremental rebuilds. Every build is a full build, so a rebuild is not faster.
+Nothing else changes, and clean scripts or `.gitignore` entries for the file do no harm.
+
+## A user tsconfig with `outDir` needs `rootDir`
+
+**What differs:** a user tsconfig that sets `outDir` but not `rootDir` fails with `error TS5011: The common source
+directory of 'tsconfig.json' is './src'. The 'rootDir' setting must be explicitly set to this or another path to adjust
+your output's file layout.` On `main`, TypeScript 6.0 uses the common directory of the sources as `rootDir` and builds.
+
+**Why it cannot match:** TypeScript 7 no longer infers `rootDir` (TS5011). For a tsconfig it generates, `jsii` writes the
+inferred `rootDir` into it. It does not edit a user's tsconfig.
+
+**Who is affected:** projects with such a user tsconfig. They add `"rootDir"` (for example `"rootDir": "src"`).
+Generated tsconfigs are not affected.
+
+## Emitted source maps differ
+
+**What differs:** the inline source map in every emitted `.js` file comes from the TypeScript 7 emitter. It has no
+`"sourceRoot":""` entry, and its `mappings` differ slightly (for example, `export` is mapped onto `class`). The code
+itself is the same. (The `.d.ts` files can differ where types are inferred; see the next entry.)
+
+**Why it cannot match:** the mappings are written by the TypeScript printer. Producing the TypeScript 6.0 mappings would
+need the TypeScript 6.0 printer.
+
+**Who is affected:** nobody at runtime. Debuggers and stack-trace tools read both maps. Only tools that compare the
+bytes of the source maps see a difference.
+
+## Emitted `.d.ts` can differ where types are inferred
+
+**What differs:** where a declaration has no type written in the source, the `.d.ts` file holds the type TypeScript
+infers, printed by TypeScript. TypeScript 7 sometimes prints it in another way. In `aws-cdk-lib`, 6 of 2,744 `.d.ts`
+files differ from `jsii` on TypeScript 6.0. Two examples:
+
+```ts
+// export function defaultSubnetName(type: SubnetType) { ... return 'Public'; ... return 'Private'; ... }
+export declare function defaultSubnetName(type: SubnetType): "Public" | "Private" | "Isolated"; // TypeScript 6.0
+export declare function defaultSubnetName(type: SubnetType): "Isolated" | "Private" | "Public"; // TypeScript 7
+
+// export const TOKEN_VAULT_CREDENTIAL_SECRET_WRITE_PERMS = ['secretsmanager:PutSecretValue'] as const;
+export declare const TOKEN_VAULT_CREDENTIAL_SECRET_WRITE_PERMS: readonly ["secretsmanager:PutSecretValue"]; // 6.0
+export declare const TOKEN_VAULT_CREDENTIAL_SECRET_WRITE_PERMS: readonly ['secretsmanager:PutSecretValue']; // 7
+```
+
+Another inferred case is the order of the properties of an object type built with a spread. Two cases come from a
+type written in the source, which TypeScript 6.0 printed again: `pattern?: any` (6.0: `pattern?: any | undefined`),
+and `gateway: IGateway` (6.0: `gateway: bedrockagentcore.IGateway`, through another import of the same type).
+
+**Why it cannot match:** `jsii` does not write these types. The TypeScript 7 declaration emitter infers and prints them,
+and its printer orders union members, keeps quotes and reuses the source text in its own way. Producing the
+TypeScript 6.0 text would need the TypeScript 6.0 checker and printer.
+
+**Who is affected:** nobody who uses the types. The two texts describe the same types, so code type-checks the same
+against either. Only tools that compare the bytes of `.d.ts` files see a difference.
+
+## The `strict` rule set reports removed options differently
+
+**What differs:** `jsii` on TypeScript 6.0 has rules for the options TypeScript 6.0 deprecates (`target: es5`,
+`module: amd`, `moduleResolution: node`, `downlevelIteration`, `baseUrl`, `esModuleInterop: false`, ...). On TypeScript
+7 the deprecated-options rule set is empty. These options still fail `strict` validation, but with the general rules:
+an option TypeScript 7 removed but still reads (such as `downlevelIteration` or `baseUrl`) is an `Unexpected field`,
+and a removed `target` or `module` is not among the allowed values. Options TypeScript 7 no longer knows fail the build
+(see below). `jsii rules strict` no longer lists the `must not be` entries for them. `esModuleInterop`,
+`allowSyntheticDefaultImports` and `alwaysStrict` are still allowed as `true`.
+
+**Why it cannot match:** TypeScript 7 removed these options and reports each one itself (TS5102, TS5108). The rules
+only repeated that check with other words. The rule set stays, empty, for options a later TypeScript deprecates.
+
+**Who is affected:** tools that parse the JSII4000 text or the `jsii rules` output. The same configurations pass and
+fail as before.
+
+## An option TypeScript 7 removed is unknown
+
+**What differs:** a user tsconfig with an option that TypeScript 6.0 deprecates and TypeScript 7 removed, such as
+`"charset": "utf8"`, fails in another way. On `main`, TypeScript 6.0 reports `error TS5102: Option 'charset' has
+been removed. Please remove it from your configuration.` and the build fails (exit code 1). On TypeScript 7 the option is
+unknown: `error TS5023: Unknown compiler option 'charset'.`, then `[ERROR] Invalid compiler options in <path>`
+(exit code -1), as for any other unknown option.
+
+**Why it cannot match:** TypeScript 7 no longer knows these options, so it cannot say that they were removed. Matching
+the TypeScript 6.0 text would mean keeping a copy of its option table.
+
+**Who is affected:** projects with a user tsconfig that sets an option TypeScript 7 removed. They remove the option.
+Generated tsconfigs are not affected.
+
+## Options from `extends` are listed after the file's own
+
+**What differs:** in a `JSII4000` error with several violations, those for options set in a file the tsconfig
+`extends` come after those for the file's own options. On `main` they come first.
+
+**Why it cannot match:** the TypeScript 7 config parser returns the merged options sorted by name, and does not tell
+which file set an option. `jsii` puts the file's own options first, in their order.
+
+**Who is affected:** tools that parse the `JSII4000` text of a tsconfig that `extends` another.
+
+## Names of well-known symbol members in messages
+
+**What differs:** a message that names a member declared with a well-known symbol, such as `[Symbol.iterator]()`,
+prints TypeScript's internal name for it, and the number at its end differs. For
+`export class A implements Iterable<string> { public [Symbol.iterator]() { ... } }`, JSII8006 reads:
+
+- TypeScript 6.0: `Members with a name starting with "_" (e.g: "__@iterator@8") must be marked @internal`
+- TypeScript 7: `Members with a name starting with "_" (e.g: "__@iterator@281474976710662") must be marked @internal`
+
+**Why it cannot match:** the number is TypeScript's internal symbol id. Each compiler assigns its own, and it changes
+with the program on both.
+
+**Who is affected:** only the text of the message. The same members are reported, with the same code and location.
+
+## `--watch` is a file watcher that runs the normal build again
+
+**What differs:** on `main`, `jsii --watch` runs TypeScript 6's watch program. On TypeScript 7, `jsii` watches the files
+itself and runs the normal build again after a change. The `Starting compilation in watch mode...` and
+`Found N errors. Watching for file changes.` lines are the same. These things differ:
+
+- **What starts a build:** the same files as on `main`: the program's source files, the tsconfig and the files it
+  `extends`, and new source files in the `include` directories. But a generated `tsconfig.json` is not watched, since
+  `jsii` writes it on every build. `include` patterns inherited from an `extends` base are not read. A new file that
+  `exclude` leaves out still starts a build, but the output stays the same.
+- **Cost of a build:** each build is a full build. TypeScript 6 checks and emits only what a change affects. For
+  `jsii-calc`, a build after a one-file edit takes about 0.6 s. Keeping the TypeScript 7 project open between builds
+  would save about 40 ms of that, so `jsii` does not.
+- **Errors and emit:** `main` turns off `noEmitOnError` in watch mode, so it writes `.js` files despite TypeScript
+  errors. TypeScript 7 keeps the tsconfig's setting.
+- **Output lines:** TypeScript's diagnostics are printed in `jsii`'s format, the way a normal build prints them, rather
+  than by TypeScript 6's watch reporter. The screen is not cleared before each build in a terminal.
+
+**Why it cannot match:** the TypeScript 7 API has no watch program and no incremental builder. Each build opens a new
+project in the TypeScript 7 process. Emitting with errors would mean rewriting the tsconfig the program is opened from.
+
+**Who is affected:** people who run `jsii --watch`. Builds may be slower on large projects, and the console looks a
+little different. The `.jsii` and emitted files are the same as a normal build's.

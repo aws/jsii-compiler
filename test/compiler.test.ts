@@ -12,7 +12,7 @@ import * as ts from 'typescript';
 import { compileJsiiForErrors } from './compiler-helpers';
 import { compile, Lock } from './fixtures';
 import { compileJsiiForTest } from '../src';
-import { Compiler } from '../src/compiler';
+import { Compiler, EmitResult } from '../src/compiler';
 import { JsiiDiagnostic } from '../src/jsii-diagnostic';
 import { ProjectInfo } from '../src/project-info';
 import { TypeScriptConfigValidationRuleSet } from '../src/tsconfig';
@@ -363,7 +363,8 @@ describe(Compiler, () => {
       expect(result.emitSkipped).toBe(false);
     });
 
-    test('derives the build info path from an incremental user config', () => {
+    // TypeScript 7 writes no build info file (TYPESCRIPT-7.md: "`tsconfig.tsbuildinfo` is not written").
+    test.skip('derives the build info path from an incremental user config', () => {
       const config = tsconfigForNode18Strict();
       writeFileSync(
         join(sourceDir, tsconfigPath),
@@ -385,7 +386,8 @@ describe(Compiler, () => {
       expect(existsSync(join(sourceDir, 'tsconfig.dev.tsbuildinfo'))).toBe(true);
     });
 
-    test('builds a user config with an outDir and no rootDir', () => {
+    // TypeScript 7 does not infer rootDir for a user tsconfig (TYPESCRIPT-7.md: "A user tsconfig with `outDir` needs `rootDir`").
+    test.skip('builds a user config with an outDir and no rootDir', () => {
       const config = tsconfigForNode18Strict();
       writeFileSync(
         join(sourceDir, tsconfigPath),
@@ -480,9 +482,9 @@ describe(Compiler, () => {
             : TypeScriptConfigValidationRuleSet.STRICT,
         });
 
-        let result: ts.EmitResult;
+        let result: EmitResult;
         let onCompilation: (() => void) | undefined;
-        async function recompile(change: () => void): Promise<ts.EmitResult> {
+        async function recompile(change: () => void): Promise<EmitResult> {
           let timer: NodeJS.Timeout;
           const completed = new Promise<void>((resolve, reject) => {
             onCompilation = resolve;
