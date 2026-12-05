@@ -1,5 +1,5 @@
 import { PrimitiveType, Type, TypeKind } from '@jsii/spec';
-import { sourceToAssemblyHelper } from '../lib';
+import { sourceToAssemblyHelper } from '../src';
 
 // ----------------------------------------------------------------------
 test('type aliases with awaited and promise types', () => {

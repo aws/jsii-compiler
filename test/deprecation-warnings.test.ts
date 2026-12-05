@@ -7,7 +7,7 @@ import * as vm from 'node:vm';
 
 import { compile, Lock } from './fixtures';
 import { OutputCapture } from './output-helpers';
-import { compileJsiiForTest, HelperCompilationResult, TestWorkspace } from '../lib';
+import { compileJsiiForTest, HelperCompilationResult, TestWorkspace } from '../src';
 
 const DEPRECATED = '/** @deprecated Use something else */';
 

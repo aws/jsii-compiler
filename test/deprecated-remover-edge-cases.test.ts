@@ -1,6 +1,6 @@
 import { DiagnosticCategory } from 'typescript';
 
-import { compileJsiiForTest, TestWorkspace } from '../lib';
+import { compileJsiiForTest, TestWorkspace } from '../src';
 
 const DEPRECATED = '/** @deprecated stripped */';
 

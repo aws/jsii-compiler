@@ -1,7 +1,7 @@
 import * as spec from '@jsii/spec';
 import { Stability } from '@jsii/spec';
 
-import { compileJsiiForTest, sourceToAssemblyHelper as compile } from '../lib';
+import { compileJsiiForTest, sourceToAssemblyHelper as compile } from '../src';
 
 jest.setTimeout(60_000);
 

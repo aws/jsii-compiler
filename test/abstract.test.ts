@@ -1,5 +1,5 @@
 import { PrimitiveType, Type, TypeKind } from '@jsii/spec';
-import { sourceToAssemblyHelper } from '../lib';
+import { sourceToAssemblyHelper } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
 
 // ----------------------------------------------------------------------

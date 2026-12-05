@@ -651,9 +651,9 @@ export class Compiler {
       const tsconfig = parseTsconfigJson(fs.readFileSync(tsconfigFile, 'utf8'), tsconfigFile);
 
       // Add references to any TypeScript package we find that is 'composite' enabled.
-      // Make it relative.
+      // Make it relative. The peer's path has its symlinks resolved, so the project root's are resolved too.
       if (tsconfig.compilerOptions?.composite) {
-        ret.push(path.relative(this.options.projectInfo.projectRoot, path.dirname(tsconfigFile)));
+        ret.push(path.relative(fs.realpathSync(this.options.projectInfo.projectRoot), path.dirname(tsconfigFile)));
       } else {
         // Not a composite package--if this package is in a 'node_modules' directory, that is most
         // likely correct, otherwise it is most likely an error (heuristic).
