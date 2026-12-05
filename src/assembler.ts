@@ -1378,7 +1378,10 @@ export class Assembler implements Emitter {
     const baseInterfaces = implementsClauses.map((clause) =>
       this._processBaseInterfaces(
         fqn,
-        clause.types.map((t) => this._getTypeFromTypeNode(t)),
+        clause.types.flatMap((t) => {
+          const resolvedType = this._getTypeFromTypeNode(t);
+          return resolvedType ? [resolvedType] : [];
+        }),
       ),
     );
     for (const { interfaces } of baseInterfaces) {
@@ -1559,14 +1562,12 @@ export class Assembler implements Emitter {
   }
 
   /**
-   * Use the TypeChecker's getTypeFromTypeNode, but throw a descriptive error if it fails
+   * Use the TypeChecker's getTypeFromTypeNode, ignoring error types that TypeScript has already diagnosed.
    */
   private _getTypeFromTypeNode(t: ts.TypeNode) {
     const type = this._typeChecker.getTypeFromTypeNode(t);
     if (isErrorType(type)) {
-      throw new JsiiError(
-        `Unable to resolve type: ${t.getFullText()}. This typically happens if something is wrong with your dependency closure.`,
-      );
+      return undefined;
     }
     return type;
   }
