@@ -558,6 +558,34 @@ test('closes a {@link} that is never closed at the line break', () => {
 });
 
 // ----------------------------------------------------------------------
+// https://github.com/aws/jsii-compiler/issues/3282
+test('closes a second {@link} carried over as the label of an unterminated {@link}', () => {
+  const assembly = compile(`
+    /**
+     * Two {@link Foo
+     * {@link Foo | b
+     * end.
+     */
+    export class Foo {
+    }
+
+    /**
+     * See {@link Foo
+     * one. Also {@link Bar | b
+     * two.
+     */
+    export class Bar {
+    }
+  `);
+
+  expect(assembly.types!['testpkg.Foo'].docs!.summary).toBe('Two {@link Foo} {@link Foo | b} end.');
+  expect(assembly.types!['testpkg.Bar'].docs).toMatchObject({
+    summary: 'See {@link Foo} one.',
+    remarks: 'Also {@link Bar | b} two.',
+  });
+});
+
+// ----------------------------------------------------------------------
 describe('@example followed by an unrecognized tag', () => {
   test('preserves the decorator and the code that follows it', () => {
     const assembly = compile(`

@@ -379,9 +379,14 @@ function closeUnterminatedLinksFromParts(comment: string, parts: readonly ts.JSD
     }
 
     const link = normalizeInlineLink(`${source.slice(0, lineBreak).trim()}}`);
+    // The carried text can itself hold a `{@link}` that TypeScript read as
+    // this link's label (#3282). Close any such link on its own line, or it
+    // stays open and swallows the text that follows it.
     const carried = source
       .slice(lineBreak + 1)
-      .replace(/^\s*\*[ \t]?/gm, '')
+      .split('\n')
+      .map((line) => closeUnterminatedLinkOnLine(line))
+      .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
     const after = comment.slice(end + 1).replace(/^\s*\*[ \t]?/, ' ');
@@ -390,6 +395,47 @@ function closeUnterminatedLinksFromParts(comment: string, parts: readonly ts.JSD
     searchFrom = start + replacement.length;
   }
   return comment;
+}
+
+/**
+ * Close a `{@link ...}` opener that is never closed on its own line.
+ *
+ * The carried text of an unterminated link can itself hold such a link
+ * (https://github.com/aws/jsii-compiler/issues/3282): TypeScript reads the
+ * next line as the first link's label, so the second link is only visible
+ * inside the carried text. A `}` only closes the link when no other inline
+ * tag opens before it.
+ */
+function closeUnterminatedLinkOnLine(line: string): string {
+  const text = line.trimStart();
+  const withoutStar = text.startsWith('*') ? text.slice(1).trimStart() : text;
+  const open = lastLinkOpener(withoutStar);
+  if (open < 0) {
+    return withoutStar;
+  }
+  const close = withoutStar.indexOf('}', open);
+  const nextOpen = withoutStar.indexOf('{', open + 1);
+  if (close >= 0 && (nextOpen < 0 || nextOpen > close)) {
+    return withoutStar;
+  }
+  return withoutStar.trimEnd() + '}';
+}
+
+function lastLinkOpener(text: string): number {
+  // '{@link', '{@linkcode' and '{@linkplain', each followed by a word boundary.
+  const forms = ['{@linkcode', '{@linkplain', '{@link'];
+  let last = -1;
+  for (const form of forms) {
+    let at = text.indexOf(form);
+    while (at >= 0) {
+      const after = text[at + form.length];
+      if (after === undefined || after === ' ' || after === '\t') {
+        last = Math.max(last, at);
+      }
+      at = text.indexOf(form, at + form.length);
+    }
+  }
+  return last;
 }
 
 /**
