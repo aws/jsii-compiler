@@ -90,8 +90,6 @@ const project = new typescript.TypeScriptProject({
     configFilePath: 'jest.config.json',
     jestConfig: {
       moduleFileExtensions: ['ts', 'tsx', 'js', 'json'],
-      // Tests that import the package from '../lib' load its sources, so they run without a build.
-      moduleNameMapper: { '^\\.\\./lib$': '<rootDir>/src' },
       globalSetup: '<rootDir>/projenrc/jest-global-setup.ts',
       // Count every file in src/, including the ones no test loads.
       collectCoverageFrom: ['src/**/*.ts'],

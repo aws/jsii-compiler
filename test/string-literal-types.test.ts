@@ -1,5 +1,5 @@
 import { CollectionKind, PrimitiveType, Type, TypeKind } from '@jsii/spec';
-import { sourceToAssemblyHelper } from '../lib';
+import { sourceToAssemblyHelper } from '../src';
 
 // ----------------------------------------------------------------------
 test('test parsing string literal type with enum interpolation', () => {

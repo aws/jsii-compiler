@@ -1,4 +1,4 @@
-import { sourceToAssemblyHelper } from '../lib';
+import { sourceToAssemblyHelper } from '../src';
 
 // ----------------------------------------------------------------------
 test('Promise<void> is a valid return type', () => {

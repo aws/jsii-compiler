@@ -6,9 +6,6 @@
     "js",
     "json"
   ],
-  "moduleNameMapper": {
-    "^\\.\\./lib$": "<rootDir>/src"
-  },
   "globalSetup": "<rootDir>/projenrc/jest-global-setup.ts",
   "collectCoverageFrom": [
     "src/**/*.ts"

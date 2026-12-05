@@ -1,7 +1,7 @@
 import { EnumType } from '@jsii/spec';
 import * as ts from 'typescript';
 
-import { compileJsiiForTest, sourceToAssemblyHelper } from '../lib';
+import { compileJsiiForTest, sourceToAssemblyHelper } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
 
 // ----------------------------------------------------------------------

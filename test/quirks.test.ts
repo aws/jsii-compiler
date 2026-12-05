@@ -1,4 +1,4 @@
-import { sourceToAssemblyHelper } from '../lib';
+import { sourceToAssemblyHelper } from '../src';
 
 // ----------------------------------------------------------------------
 test('trailing semicolon after method is correctly ignored', () => {
