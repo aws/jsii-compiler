@@ -61,7 +61,17 @@ describe('findDependencyDirectory', () => {
     writeFile(path.join(depDir, 'package.json'), JSON.stringify({ name: 'jsii-test-dep', main: 'index.js' }));
     writeFile(path.join(depDir, 'index.js'), 'module.exports = {};');
 
-    expect(findDependencyDirectory('jsii-test-dep', tmpDir)).toBe(depDir);
+    expect(findDependencyDirectory('jsii-test-dep', tmpDir)).toBe(fs.realpathSync(depDir));
+  });
+
+  test('returns the real directory when the search starts below a symlink', () => {
+    // On macOS the temp directory is below the /var -> /private/var symlink.
+    const depDir = path.join(tmpDir, 'real', 'node_modules', 'jsii-test-dep');
+    writeFile(path.join(depDir, 'package.json'), JSON.stringify({ name: 'jsii-test-dep', main: 'index.js' }));
+    writeFile(path.join(depDir, 'index.js'), 'module.exports = {};');
+    fs.symlinkSync(path.join(tmpDir, 'real'), path.join(tmpDir, 'link'), 'dir');
+
+    expect(findDependencyDirectory('jsii-test-dep', path.join(tmpDir, 'link'))).toBe(fs.realpathSync(depDir));
   });
 
   test('throws if the resolved entry point is not inside a package.json with the dependency name', () => {
