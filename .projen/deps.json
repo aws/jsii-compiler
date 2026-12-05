@@ -154,7 +154,7 @@
     },
     {
       "name": "@typescript/native",
-      "version": "npm:typescript@7.1.0-beta",
+      "version": "npm:typescript@7.1.0-dev.20261202.1",
       "type": "runtime"
     },
     {

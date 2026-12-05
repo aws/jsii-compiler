@@ -370,6 +370,15 @@ function typeSymbol(type: any): any {
   return type?.getSymbol?.() ?? type?.symbol;
 }
 
+/**
+ * Whether a member is named with a private identifier (`#name`). Such a member is never part of the type model, and
+ * `_traceUnlistedPrivateMembers` writes its trace line. TypeScript 7.1.0-beta named its symbol `__#1@#name`, which the
+ * `_` check of `_isInternal` caught; later builds name it `#name`, as TypeScript 6 does.
+ */
+function isPrivateName(sym: any): boolean {
+  return sym.name.startsWith('#');
+}
+
 /** The jsii primitive of a type, from its flags. `undefined` when the type is not one of these primitives. */
 function primitiveOfFlags(flags: number, TypeFlags: any): spec.PrimitiveType | undefined {
   if (flags & TypeFlags.NonPrimitive) {
@@ -3745,8 +3754,8 @@ export class Assembler {
   }
 
   /**
-   * Trace the private members of a class and of its erased bases that the type checker does not list: private
-   * constructors and `#private` members.
+   * Trace the private constructors and `#private` members of a class and of its erased bases, which the member walk
+   * skips without a trace line.
    */
   private _traceUnlistedPrivateMembers(
     sym: any,
@@ -3794,6 +3803,9 @@ export class Assembler {
    */
   private _visitInstanceMember(walk: MemberWalk, p: any): void {
     const { SyntaxKind } = this.ts;
+    if (isPrivateName(p)) {
+      return;
+    }
     if (this._isInternal(p)) {
       this._traceSkippedMember(p, walk.traceOrderOf);
       return;
@@ -3836,6 +3848,9 @@ export class Assembler {
   /** List a static member on the class. It is left out on the same terms as an instance member. */
   private _visitStaticMember(walk: MemberWalk, sp: any): void {
     if (sp.name === 'prototype') {
+      return;
+    }
+    if (isPrivateName(sp)) {
       return;
     }
     if (this._isInternal(sp)) {
@@ -4047,7 +4062,7 @@ export class Assembler {
     if (TS_INTERNAL_SYMBOL_NAMES.has(name) || this._isIgnored(msym)) {
       return;
     }
-    // Private identifiers (`#name`; the TypeScript 7 symbol name is `__#1@#name`) and `private` members.
+    // Private identifiers (`#name`) and `private` members.
     const first = (msym.valueDeclaration ?? msym.declarations?.[0])?.resolve(this.project) ?? memberDecl;
     if (
       name.startsWith('#') ||
