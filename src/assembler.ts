@@ -1729,12 +1729,15 @@ export class Assembler {
    * The loaded jsii dependency a declaration path belongs to, if any: the
    * dependency whose (real) directory is a prefix of the path, falling back to
    * the `node_modules/<name>/` segment for paths that were not resolved.
+   * A declaration path is in TypeScript's canonical form, which is lower case
+   * on a case-insensitive file system (macOS), so the directory is compared in that form too.
    */
   private _dependencyOfPath(declPath: string): string | undefined {
     if (!declPath) {
       return undefined;
     }
-    for (const [dir, dep] of this.externalDepDirs) {
+    for (const [realDir, dep] of this.externalDepDirs) {
+      const dir = this.project.api.getCanonicalFileName(realDir);
       if (declPath === dir || declPath.startsWith(`${dir}/`)) {
         return dep;
       }
