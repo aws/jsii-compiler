@@ -147,7 +147,7 @@ interface TypeRegistration {
 /**
  * Load the `.jsiirc.json` targets of a submodule: `<dir>/.jsiirc.json` for a
  * directory module (`index.ts`), `.<name>.jsiirc.json` next to a file module.
- * Invalid target configuration throws a JsiiError, like the classic compiler.
+ * Invalid target configuration throws a JsiiError.
  */
 function loadSubmoduleTargetConfig(submoduleMain: string): spec.Submodule['targets'] {
   const dirname = path.dirname(submoduleMain);
@@ -299,7 +299,7 @@ function rawDocComment(lines: readonly string[]): { text: string; rejoined: bool
 
 /**
  * Renders the `{@link}` tags in a JSDoc tag's text. Labeled links become
- * `{@link target | label}`; unlabeled links keep the classic trailing space.
+ * `{@link target | label}`; unlabeled links get a space before the closing `}`.
  */
 function renderTagLinks(text: string): string {
   const renderClosed = (part: string) =>
@@ -307,10 +307,9 @@ function renderTagLinks(text: string): string {
       const { target, label } = splitLinkTarget(body);
       return label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target} }`;
     });
-  // A link that is never closed (no `}` before the end of its line) ends at the line break, as the TypeScript 6
-  // parser read it in a tag. With a label (or a URL), the newline after it goes and the next line follows as written.
-  // Without one, the next line, its `*` included, is the label, and the newline after that line goes. Main keeps that
-  // rendering; links in such a label line stay as written.
+  // A link with no `}` before the end of its line ends there, as TypeScript 6 read it. With a label or a URL, the
+  // newline goes and the next line follows as written. Without one, the next line, its `*` included, is the label,
+  // and the newline after it goes; links in that label line stay as written.
   const unclosed = /\{@(link|linkcode|linkplain)\s+([^}\n]*)(?=\n|$)/g;
   let result = '';
   let cursor = 0;
@@ -337,8 +336,8 @@ function renderTagLinks(text: string): string {
 }
 
 /**
- * Member ordering of the classic assembler (`_sortMembers`): static members
- * first, then immutable, then required, then lexicographical by name.
+ * The order of the members of a type in the assembly: static members first,
+ * then immutable, then required, then lexicographical by name.
  */
 function compareMembers(l: any, r: any): number {
   const key = (m: any) => [m.static ? '0' : '1', m.immutable ? '0' : '1', !m.optional ? '0' : '1', m.name].join('|');
@@ -717,11 +716,11 @@ export class Assembler {
   private readonly types: Record<string, spec.Type> = {};
   /** Enum member declarations by enum fqn and member name (read by --add-deprecation-warnings). */
   public readonly enumMemberDeclarations = new Map<string, Map<string, any>>();
-  /** Classes left out by --strip-deprecated (their code is still emitted, with rtti, as by the classic compiler). */
+  /** Classes left out by --strip-deprecated. Their code is still emitted, with rtti. */
   public readonly strippedClasses = new Array<spec.ClassType>();
   /**
-   * Whether the type model has errors, before the uses of stripped types and the validators are checked (the
-   * classic assembler stopped there, and made the deprecation warnings after that point).
+   * Whether the type model has errors, before the uses of stripped types and the validators are checked. With such
+   * errors, the validators do not run and no deprecation warnings are made.
    */
   public typeModelFailed = false;
   /** Whether a public API still uses a type --strip-deprecated removes (JSII3999). */
@@ -739,7 +738,7 @@ export class Assembler {
    * for `@internal`), made while the types are registered and logged in the order of the types they surround.
    */
   private readonly walkTrace: Array<{ pos: number; text: string }> = [];
-  /** The member trace lines of the type being visited, in the order the classic assembler made them. */
+  /** The member trace lines of the type being visited, with the order in which they are logged. */
   private memberTrace?: Array<{ order: number; text: string }>;
   private memberTraceOrder = 0;
   private registeringSeq = 0;
@@ -766,7 +765,7 @@ export class Assembler {
 
   private readonly _diagnostics = new Array<JsiiDiagnostic>();
 
-  /** The jsii features the assembly makes use of (classic `usedFeatures`). */
+  /** The jsii features the assembly makes use of. */
   private readonly usedFeatures = new Set<spec.JsiiFeature>();
 
   /** FQNs of classes without their own constructor, whose initializer is the base type's. */
@@ -782,17 +781,19 @@ export class Assembler {
   private readonly externalFqnBySymbolId = new Map<string, Map<string, string>>();
   // dependency name -> its loaded assembly (metadata drives the symbolId path mapping)
   private readonly externalAssemblies = new Map<string, spec.Assembly>();
-  // real directory of each loaded dependency -> dependency name. Declarations are
-  // attributed to a dependency by path prefix, which also works when the package
-  // is reached through a symlink (workspaces, linked fixtures) and the checker
-  // reports the resolved path, where no `node_modules` segment is present.
+  /**
+   * The name of each loaded dependency, by its real directory. A declaration belongs to the dependency whose directory
+   * its path starts with. This also works when the package is reached through a symlink (workspaces, linked fixtures)
+   * and TypeScript reports the resolved path, which has no `node_modules` segment.
+   */
   private readonly externalDepDirs = new Map<string, string>();
   private readonly stripDeprecated: boolean;
   private stripAllowList?: Set<string>;
-  // Type symbols dropped by --strip-deprecated. Unlike genuinely unexported
-  // (erased) bases, a stripped base is a *named* type that strada's
-  // DeprecatedRemover deletes post-assembly WITHOUT folding its members into
-  // subclasses — so member re-listing must not treat it as an erased base.
+  /**
+   * The ids of the type symbols dropped by --strip-deprecated. A stripped base is a named type that is removed from
+   * the finished assembly, and its members are not copied into the types that extend it. So it is not treated like an
+   * erased base, which is a base that is not exported.
+   */
   private readonly strippedTypeSymIds = new Set<unknown>();
   /**
    * The ids of the symbols the entry point exports under their own name, including through `export { X }` and in
@@ -810,24 +811,24 @@ export class Assembler {
   private readonly strippedFqnBySymbolId = new Map<unknown, string>();
   /** The symbol id of each type dropped by --strip-deprecated, by fqn. */
   private readonly strippedSymbolIdByFqn = new Map<string, unknown>();
-  /** The declarations (handles) of the types and members dropped by --strip-deprecated (classic `nodesToRemove`). */
+  /** The declarations (handles) of the types and members dropped by --strip-deprecated. */
   private readonly strippedDeclarations: any[] = [];
   /**
-   * With --strip-deprecated: the base class and interfaces of each class and interface as the classic assembler
-   * listed them before the deprecated-remover ran (stripped types are not erased there).
+   * With --strip-deprecated: the base class and interfaces of each class and interface before the stripped types are
+   * removed from them.
    */
   private readonly unstrippedHeritage = new Map<string, { base?: string; interfaces: string[] }>();
   /** With --strip-deprecated: what to remove and rewrite in the emitted `.d.ts` files. */
   public declarationsStripping?: DeclarationsStripping;
 
-  /** The export symbol of each submodule, by submodule fqn (classic `_submodules` keys). */
+  /** The export symbol of each submodule, by submodule fqn. */
   private readonly submoduleSymbols = new Map<string, any>();
   private submodulesByParent?: Map<string, any[]>;
-  /** The declaration each type and member of the assembly was read from (classic `node-bindings`). */
+  /** The declaration each type and member of the assembly was read from. */
   private readonly relatedNodes = new WeakMap<object, any>();
-  /** What the type being converted by `_typeReference` is used for, for JSII3001/JSII3002 (classic `purpose`). */
+  /** What the type being converted by `_typeReference` is used for, for JSII3001/JSII3002. */
   private typeUse = 'type';
-  /** The package.json found for a directory, for `_unregisteredTypeFqn` (classic `findPackageInfo`). */
+  /** The package.json found for a directory, for `_unregisteredTypeFqn`. */
   private readonly packageInfoCache = new Map<string, any>();
   /** For dependencies without symbolIds: the submodule fqn of their types, by symbol id (`_dependencySubmodules`). */
   private readonly dependencySubmodules = new Map<string, Map<unknown, string>>();
@@ -842,9 +843,9 @@ export class Assembler {
   private readonly unregisteredInterfaceDecls = new Map<string, any>();
   /**
    * Checks that need the whole type model, run in registration order once all
-   * types are visited (classic `_deferUntilTypesAvailable`).
+   * types are visited.
    *
-   * shortcut: runs in registration order, not in the classic dependency order;
+   * shortcut: runs in registration order, not in the order of the types they depend on;
    * diagnostics can come out in another order when deferred checks depend on
    * types that are visited later. Upgrade if the order of diagnostics matters.
    */
@@ -869,7 +870,7 @@ export class Assembler {
     this.stripDeprecated = !!options.stripDeprecated;
 
     if (this.stripDeprecated && options.stripDeprecatedAllowListFile) {
-      // Like the classic assembler: a missing allow-list fails the build.
+      // A missing allow-list fails the build.
       if (!fs.existsSync(options.stripDeprecatedAllowListFile)) {
         throw new JsiiError(`--strip-deprecated file not found: ${options.stripDeprecatedAllowListFile}`);
       }
@@ -989,8 +990,8 @@ export class Assembler {
   }
 
   /**
-   * Classic `DeprecatedRemover.removeFrom`: how the heritage clauses of the `.d.ts` files change when a base class or
-   * interface is stripped, in the order the classic transformations were made (and applied).
+   * How the heritage clauses of the `.d.ts` files change when a base class or interface is stripped, in the order the
+   * changes are applied.
    */
   private _heritageTransformations(assembly: spec.Assembly): HeritageTransformation[] {
     const result: HeritageTransformation[] = [];
@@ -1066,7 +1067,7 @@ export class Assembler {
   }
 
   /**
-   * Classic `DeprecatedRemover.findLeftoverUseOfDeprecatedAPIs`: a JSII3999 for each initializer, method, parameter
+   * Report a JSII3999 for each initializer, method, parameter
    * and property of the assembly whose type uses a type dropped by --strip-deprecated.
    */
   private _reportLeftoverUsesOfStrippedTypes(assembly: spec.Assembly): void {
@@ -1140,9 +1141,9 @@ export class Assembler {
   /**
    * Whether a symbol is hidden from the jsii type model: marked `@internal`,
    * named with a leading underscore, or ignored with `@jsii ignore` on every one
-   * of its declarations (the classic `_isPrivateOrInternal`). Like the classic
-   * check, it reads the directives of a symbol before its `@internal` tag and
-   * name, and not at all for a private member.
+   * of its declarations. It reads the directives of a symbol before its
+   * `@internal` tag and name, and not at all for a private member, since
+   * reading directives can report JSII2000 and JSII2999.
    */
   private _isInternal(sym: any): boolean {
     const ignored =
@@ -1166,8 +1167,7 @@ export class Assembler {
   /**
    * Whether every declaration of the symbol carries the `@jsii ignore` directive.
    * All declarations must be ignored so that a partially-ignored merged
-   * declaration stays a visible part of the public API, as in the classic
-   * compiler. Parsing the directives of a declaration reports JSII2000 and
+   * declaration stays a visible part of the public API. Parsing the directives of a declaration reports JSII2000 and
    * JSII2999. The tags of a symbol are aggregated over its declarations, so
    * declarations are only resolved when the symbol has a `@jsii` tag at all.
    */
@@ -1573,9 +1573,9 @@ export class Assembler {
   }
 
   /**
-   * Classic `DeprecatedRemover`: strips what the assembly lists as deprecated, so a symbol without a stability tag of
-   * its own has the stability it inherits (the package's for a type, the type's for a member). The members of a
-   * stripped type are kept until the type is removed.
+   * Whether --strip-deprecated strips a symbol. It strips what the assembly lists as deprecated, so a symbol without a
+   * stability tag of its own has the stability it inherits (the package's for a type, the type's for a member). The
+   * members of a stripped type are kept until the type is removed.
    */
   private _shouldStrip(sym: any, fqn: string, inherited: string | undefined): boolean {
     if (!this.stripDeprecated || (this._tagStability(sym) ?? inherited) !== 'deprecated') {
@@ -1595,12 +1595,11 @@ export class Assembler {
   // -------------------------------------------------------------------------
 
   private _loadDependencyAssemblies(): void {
-    // The same set as the classic compiler: `dependencies` (minus bundled ones) and `peerDependencies`.
+    // The dependencies with an assembly: `dependencies` (minus bundled ones) and `peerDependencies`.
     const { dependencies, peerDependencies } = this.options.projectInfo;
     for (const dep of Object.keys({ ...dependencies, ...peerDependencies })) {
       try {
-        // Resolved like the classic compiler (and independently of the package's
-        // `exports` map, which may not expose package.json).
+        // The directory is found without the package's `exports` map, which may not expose package.json.
         const depDir = fs.realpathSync(findDependencyDirectory(dep, this.root));
         this.externalDepDirs.set(depDir, dep);
         let depJsii = JSON.parse(fs.readFileSync(path.join(depDir, '.jsii'), 'utf8'));
@@ -1688,10 +1687,8 @@ export class Assembler {
     if (dep == null) {
       return undefined;
     }
-    // Primary: match the symbol's identifier against the symbolIds recorded in
-    // the dependency's assembly (the classic compiler's symbolIdentifier lookup).
-    // The declaration lives in the dependency's compiled output, so its path is
-    // mapped from tscOutDir back to tscRootDir first.
+    // First, look up the symbol's id in the symbolIds of the dependency's assembly. The declaration is in the
+    // dependency's compiled output, so its path is mapped from tscOutDir back to tscRootDir.
     const symbolId = this._symbolIdOf(sym, this.externalAssemblies.get(dep));
     if (symbolId != null) {
       const fqn = this.externalFqnBySymbolId.get(dep)?.get(symbolId);
@@ -1699,11 +1696,9 @@ export class Assembler {
         return fqn;
       }
     }
-    // Fallback: the submodule that exports the type, else a top-level type of that name (classic `_submoduleMap` of
-    // the dependency, then `fallbackFqn`). Like the classic compiler, a type of a submodule is named after the
-    // submodule even when the dependency's assembly does not list it (the validator reports JSII9001 then).
-    // shortcut: the classic compiler looked at the submodule before the symbolId; both give the same fqn unless the
-    // assembly is inconsistent. Look at the submodule first if that ever matters.
+    // Else the submodule that exports the type, then a top-level type of that name. A type of a submodule is named
+    // after the submodule even when the dependency's assembly does not list it; the validator reports JSII9001 then.
+    // shortcut: main looks at the submodule before the symbolId, which differs only for an inconsistent assembly.
     const submodule = this._dependencySubmodules(dep).get(sym.id);
     if (submodule != null) {
       return `${submodule}.${sym.name}`;
@@ -1757,8 +1752,8 @@ export class Assembler {
   // -------------------------------------------------------------------------
 
   /**
-   * The exports of a module in the order of the classic `getExportsOfModule`: the module's own exports first, then
-   * the names that its `export * from` declarations add, depth first. The TypeScript 7 checker lists the `export *`
+   * The exports of a module in the order TypeScript 6 lists them: the module's own exports first, then the names that
+   * its `export * from` declarations add, depth first. The TypeScript 7 checker lists the `export *`
    * names first; jsii visits types (and so orders `assembly.types` and the deprecation validators) in this order.
    */
   // @TODO(NEXT): this re-sorts TS7's export order to TS6's only so `assembly.types` (and the fingerprint) match main.
@@ -1800,7 +1795,8 @@ export class Assembler {
   }
 
   /**
-   * Classic `_addToSubmodule`: a symbol may be exported by only one submodule (by name); JSII3003 otherwise.
+   * Record the submodule that exports a symbol. A symbol may be exported by only one submodule (by name); JSII3003
+   * otherwise.
    */
   private _registerSubmoduleSymbol(submoduleOfSymbol: Map<unknown, any>, symbol: any, ns: any): void {
     const current = submoduleOfSymbol.get(symbol.id);
@@ -2109,8 +2105,8 @@ export class Assembler {
   }
 
   /**
-   * Log a line about a member of the type being visited. The classic assembler visited the members in the order of
-   * their declarations, then the constructor; they are logged in that order once the type is done (`_flushMemberTrace`).
+   * Log a line about a member of the type being visited. The lines are logged once the type is done
+   * (`_flushMemberTrace`): the members in the order of their declarations, then the constructor.
    */
   private _traceMember(text: string): void {
     if (this.memberTrace != null) {
@@ -2129,7 +2125,7 @@ export class Assembler {
     }
   }
 
-  /** Log that a symbol is private (or a non-exported type), as the classic check for private or internal symbols. */
+  /** Log that a symbol is private (or a non-exported type). */
   private _traceIfPrivate(sym: any): void {
     if (LOG.isTraceEnabled() && this._isPrivateType(sym)) {
       this._traceMember(`${chalk.cyan(sym.name)} is marked "private", or is an unexported type declaration`);
