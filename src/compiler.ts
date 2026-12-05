@@ -350,7 +350,7 @@ export class Compiler {
     const hasWarnings = diagnostics.some((d) => d.category === DiagnosticCategory.Warning && !isSilenced(d));
     return {
       emitSkipped: result.emitSkipped || missingWarningsExport || (this.options.failOnWarnings === true && hasWarnings),
-      // Like the classic compiler: sorted and de-duplicated, TypeScript and jsii diagnostics together.
+      // TypeScript and jsii diagnostics together, sorted and de-duplicated.
       diagnostics: sortAndDeduplicateDiagnostics(diagnostics),
       emittedFiles: result.emittedFiles,
     };
@@ -446,17 +446,16 @@ export class Compiler {
         if (!(e instanceof TsconfigReadError)) {
           throw e;
         }
-        // Like the classic compiler: TypeScript's error, then a short one.
+        // TypeScript's error is logged, then a short one.
         utils.logDiagnostic(toDiagnostic(e.diagnostic, readSourceFile), this.projectRoot);
         throw new utils.JsiiError(`Failed to load tsconfig at ${this.configPath}`);
       }
-      // Like the classic compiler: options TypeScript rejects (and leaves out of the result) stop the build.
+      // Options TypeScript rejects (and leaves out of the result) stop the build.
       const invalidOptions = configErrors.filter((d: any) => INVALID_OPTION_ERRORS.has(d.code));
       if (invalidOptions.length > 0) {
         for (const diagnostic of invalidOptions) {
           const d = toDiagnostic(diagnostic, readSourceFile);
-          // The classic compiler parsed the tsconfig itself as an object, so its errors had no location (those of a
-          // file it `extends` had one).
+          // As on main, errors in the tsconfig itself have no location; errors in a file it `extends` keep theirs.
           // @TODO(NEXT): main drops the location of the tsconfig's own errors; after 7.1's first release, keep it.
           const own = d.file != null && path.resolve(this.projectRoot, d.file.fileName) === this.configPath;
           utils.logDiagnostic(
@@ -1277,8 +1276,8 @@ function toDiagnostics(raw: readonly any[]): Diagnostic[] {
 /**
  * Map one TypeScript 7 API diagnostic (`{ fileName, pos, end, code, category, text }`)
  * to jsii's `Diagnostic`. The file text is attached so the formatter renders the
- * same `file:line:col - error TSxxxx:` layout, with source context, that the
- * classic compiler produced. Exported for unit tests.
+ * same `file:line:col - error TSxxxx:` layout, with source context, as main.
+ * Exported for unit tests.
  */
 export function toDiagnostic(d: any, readSource: (fileName: string) => string | undefined): Diagnostic {
   const category = Object.values(DiagnosticCategory).includes(d.category)
@@ -1363,7 +1362,7 @@ function loadReadme(projectRoot: string): spec.ReadMe | undefined {
 }
 
 /**
- * Port of the classic `inferRootDir`: the longest directory (relative to the
+ * The rootDir inferred for a configuration: the longest directory (relative to the
  * project root) shared by all root files of the configuration, or `undefined`
  * when they only share the project root itself.
  */

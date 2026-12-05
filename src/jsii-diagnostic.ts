@@ -213,7 +213,7 @@ export interface DiagnosticLocation {
 }
 
 /**
- * The file of a `DiagnosticLocation`: its text, and line lookup, like the classic compiler's `ts.SourceFile`
+ * The file of a `DiagnosticLocation`: its text, and line lookup, like TypeScript 6's `ts.SourceFile`
  * (callers pass it to `ts.getLineAndCharacterOfPosition`).
  */
 export class DiagnosticLocationFile implements DiagnosticSourceFile {
@@ -902,7 +902,7 @@ export class JsiiDiagnostic implements Diagnostic {
   private readonly domain = JsiiDiagnostic.DOMAIN;
 
   /**
-   * A `DiagnosticCategory`, typed as a number so that `isJsiiDiagnostic` also narrows a classic `ts.Diagnostic`
+   * A `DiagnosticCategory`, typed as a number so that `isJsiiDiagnostic` also narrows a TypeScript 6 `ts.Diagnostic`
    * (the intersection of two enum types is empty).
    */
   public readonly category: number;

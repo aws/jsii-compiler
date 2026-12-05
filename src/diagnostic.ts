@@ -25,7 +25,7 @@ export interface DiagnosticSourceFile {
 }
 
 /**
- * A chain of nested messages, shaped like the classic `ts.DiagnosticMessageChain`.
+ * A chain of nested messages, shaped like TypeScript 6's `ts.DiagnosticMessageChain`.
  */
 export interface DiagnosticMessageChain {
   readonly messageText: string;
@@ -35,7 +35,7 @@ export interface DiagnosticMessageChain {
 }
 
 /**
- * The properties are shaped like the classic `ts.Diagnostic` (`file`, `start`
+ * The properties are shaped like TypeScript 6's `ts.Diagnostic` (`file`, `start`
  * and `length` are present but may be `undefined`; `messageText` may be a
  * chain), so a `ts.Diagnostic` can be passed wherever a jsii `Diagnostic` is
  * expected.
@@ -51,7 +51,7 @@ export interface Diagnostic {
 }
 
 /**
- * Renders a message chain as text, the way the classic
+ * Renders a message chain as text, the way TypeScript 6's
  * `ts.flattenDiagnosticMessageText` does: each nested message on its own line,
  * indented by two spaces per level.
  */
@@ -97,7 +97,7 @@ function categoryName(category: DiagnosticCategory): string {
   }
 }
 
-// The escape sequences of the classic formatter, which always colors its output (whether or not the
+// The escape sequences of TypeScript 6's formatter, which always colors its output (whether or not the
 // output is a terminal). Callers strip them when they need plain text.
 const RED = '\u001b[91m';
 const YELLOW = '\u001b[93m';
@@ -121,9 +121,8 @@ function categoryColor(category: DiagnosticCategory): (s: string) => string {
     case DiagnosticCategory.Warning:
       return colored(YELLOW);
     case DiagnosticCategory.Suggestion:
-      // The classic formatter refuses suggestions: main fails with "Debug Failure" when -vvv prints one
-      // (aws/jsii-compiler#3002). The TypeScript 7 compiler deliberately does not copy that crash and prints the
-      // suggestion, in the color `ts.DiagnosticCategory.Suggestion` would use.
+      // Main fails with "Debug Failure" when -vvv prints a suggestion (aws/jsii-compiler#3002). 7.1 does not copy
+      // that crash and prints the suggestion, in the color `ts.DiagnosticCategory.Suggestion` would use.
       return colored(GREEN);
     default:
       return colored(BLUE);
@@ -160,7 +159,7 @@ function formatLocation(file: DiagnosticSourceFile, text: string | undefined, st
 
 /**
  * The source lines a range covers, each with a squiggle line under it, like
- * the classic `ts.formatDiagnosticsWithColorAndContext` (leading newline per
+ * TypeScript 6's `ts.formatDiagnosticsWithColorAndContext` (leading newline per
  * line, none at the end; trailing whitespace trimmed, tabs as spaces, more than
  * 5 lines elided).
  */
@@ -206,7 +205,7 @@ function formatCodeSpan(
 }
 
 /**
- * Renders a diagnostic the way the classic `formatDiagnosticsWithColorAndContext`
+ * Renders a diagnostic the way TypeScript 6's `formatDiagnosticsWithColorAndContext`
  * does: a `file:line:col - category TSxxxx: message` header followed, when the
  * source is available, by the offending lines and a squiggle under the reported
  * range, and then the related information, if the diagnostic has any.
@@ -226,7 +225,7 @@ export function formatDiagnosticWithColorAndContext(diagnostic: Diagnostic, proj
     out += `${formatCodeSpan(text, diagnostic.start, diagnostic.length ?? 1, '', color)}\n`;
   }
 
-  // The classic formatter checks for the presence of the array, not for entries
+  // TypeScript 6's formatter checks for the presence of the array, not for entries
   // in it, so a diagnostic that has one (jsii's always do) gets an extra newline.
   const related = (diagnostic as { relatedInformation?: readonly Diagnostic[] }).relatedInformation;
   if (related) {

@@ -320,7 +320,7 @@ export function injectRtti(source: string, snippet: string): string {
 
 /**
  * Build the post-emit rtti injection snippet for a set of classes, matching the
- * shape the classic runtime-info transformer produces at runtime.
+ * shape main's runtime-info transformer produces.
  * Exported for unit tests.
  */
 export function rttiSnippet(classes: ReadonlyArray<{ name: string; fqn: string }>, version: string): string {
