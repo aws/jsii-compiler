@@ -23,7 +23,7 @@ import { parseTsconfigJson, readTypeScriptConfigFile, TsconfigReadError, withCir
 import { TypeScriptConfigValidator } from './tsconfig/tsconfig-validator';
 import { ValidationError } from './tsconfig/validator';
 import * as utils from './utils';
-import { isSilenced } from './warnings';
+import { diagsHaveAbortableErrors, isSilenced } from './warnings';
 
 const LOG = log4js.getLogger('jsii/compiler');
 export const DIAGNOSTICS = 'diagnostics';
@@ -326,6 +326,7 @@ export class Compiler {
       addDeprecationWarnings: this.options.addDeprecationWarnings,
       compressAssembly: this.options.compressAssembly,
       failOnWarnings: this.options.failOnWarnings,
+      configFailsBuild: diagsHaveAbortableErrors(this.configDiagnostics, this.options.failOnWarnings),
       listWatchInputs: this.watching,
     });
     this.watchInputs = result.watchInputs;
@@ -718,8 +719,10 @@ export interface BuildProjectOptions {
   /** Whether to write `.warnings.jsii.js` (`--add-deprecation-warnings`). */
   readonly addDeprecationWarnings?: boolean;
   readonly compressAssembly?: boolean;
-  /** Treat warnings as errors when deciding whether to log the line that says the build failed. */
+  /** Treat warnings as errors when deciding whether the build failed and whether to write `.jsii`. */
   readonly failOnWarnings?: boolean;
+  /** Whether the diagnostics of the configuration (such as JSII4009) fail the build. No `.jsii` is written then. */
+  readonly configFailsBuild?: boolean;
   /** Whether to return the {@link WatchInputs} of the program (for watch mode). */
   readonly listWatchInputs?: boolean;
 }
@@ -946,6 +949,8 @@ interface AssembleResult {
   readonly assembly?: spec.Assembly;
   /** Whether the assembler reported an error or failed. The `.jsii` file is then not written. */
   readonly jsiiFailed: boolean;
+  /** Whether the assembler's diagnostics fail the build, warnings included with `failOnWarnings`. */
+  readonly jsiiFailsBuild?: boolean;
   readonly deprecationWarnings?: DeprecationWarningsInjector;
   readonly strippedClasses?: readonly spec.ClassType[];
   readonly declarationsStripping?: DeclarationsStripping;
@@ -979,10 +984,16 @@ class ProjectBuild {
     }
     const assembled = this.assemble();
 
-    // As the "Compilation errors prevented the JSII assembly from being created" line says, no `.jsii` is written when
-    // TypeScript reported errors. The type model is still checked, and its diagnostics are reported.
+    // No `.jsii` is written when TypeScript reported errors, or when the configuration's or the assembler's diagnostics
+    // fail the build (with `failOnWarnings`, their warnings too). The type model is still checked and reported.
     const assemblyToWrite =
-      assembled.assembly != null && !assembled.jsiiFailed && !this.tsHasErrors ? assembled.assembly : undefined;
+      assembled.assembly != null &&
+      !assembled.jsiiFailed &&
+      !assembled.jsiiFailsBuild &&
+      !this.tsHasErrors &&
+      !this.options.configFailsBuild
+        ? assembled.assembly
+        : undefined;
     const filesFromWorker = this.startAssemblyFiles(assemblyToWrite);
     const emit = this.emit(assembled);
     this.writeAssemblyFile(assemblyToWrite, filesFromWorker);
@@ -1006,10 +1017,7 @@ class ProjectBuild {
   /** Log the error line for the first step that fails, `undefined` diagnostics meaning a failure with no diagnostic. */
   private logFailure(stage: 'Compilation' | 'Type model', diagnostics: readonly Diagnostic[] | undefined) {
     const hasError = diagnostics == null || diagnostics.some(isError);
-    const failingWarnings =
-      this.options.failOnWarnings &&
-      diagnostics?.some((d) => d.category === DiagnosticCategory.Warning && !isSilenced(d));
-    if (!this.failureLogged && (hasError || failingWarnings)) {
+    if (!this.failureLogged && (hasError || diagsHaveAbortableErrors(diagnostics ?? [], this.options.failOnWarnings))) {
       this.failureLogged = true;
       LOG.error(
         hasError
@@ -1033,6 +1041,11 @@ class ProjectBuild {
     );
     this.checkedEmit = checked?.emit;
     this.logFailure('Compilation', tsDiagnostics);
+    // As on main, a configuration that fails the build is checked next, and logs no line of its own. The later steps
+    // then log none either.
+    if (this.options.configFailsBuild) {
+      this.failureLogged = true;
+    }
     this.tsHasErrors = tsDiagnostics.some(isError);
     this.diagnostics.push(...tsDiagnostics);
   }
@@ -1110,7 +1123,12 @@ class ProjectBuild {
       const deprecationWarnings = this.makeDeprecationWarnings(assembler, assembly);
       this.diagnostics.push(...jsiiDiagnostics);
       this.logFailure('Type model', jsiiDiagnostics);
-      return { ...result, deprecationWarnings, jsiiFailed: jsiiDiagnostics.some(isError) };
+      return {
+        ...result,
+        deprecationWarnings,
+        jsiiFailed: jsiiDiagnostics.some(isError),
+        jsiiFailsBuild: diagsHaveAbortableErrors(jsiiDiagnostics, this.options.failOnWarnings),
+      };
     } catch (e: any) {
       this.diagnostics.push(JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.createDetached(e));
       // shortcut: jsii on TypeScript 6 emitted the warnings made before the failure; this emits none.

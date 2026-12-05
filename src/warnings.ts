@@ -66,3 +66,15 @@ export function isSilenced(diagnostic: Diagnostic): boolean {
   }
   return silencedWarnings.has(diagnostic.jsiiCode) || inlineSuppressed.has(diagnostic);
 }
+
+/**
+ * Whether any diagnostic should abort the build / prevent writing `.jsii`.
+ * Errors always abort. Unsilenced warnings abort only when `failOnWarnings` is set.
+ */
+export function diagsHaveAbortableErrors(diags: readonly Diagnostic[], failOnWarnings?: boolean): boolean {
+  return diags.some(
+    (d) =>
+      d.category === DiagnosticCategory.Error ||
+      (!!failOnWarnings && d.category === DiagnosticCategory.Warning && !isSilenced(d)),
+  );
+}
