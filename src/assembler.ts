@@ -1648,35 +1648,15 @@ export class Assembler {
     }
     this._prefetchPropertyTypes(all, new Set(decls));
     this._prefetchUnionMemberTypes(decls);
-    const ctors = decls.flatMap((d) => (d.members ?? []).filter((m: any) => m.kind === SyntaxKind.Constructor));
-    for (let i = 0; i < ctors.length; i += PREFETCH_CHUNK) {
-      this._prefetchSignatures(ctors.slice(i, i + PREFETCH_CHUNK));
+    const signatureKinds = [SyntaxKind.Constructor, SyntaxKind.MethodDeclaration, SyntaxKind.MethodSignature];
+    const withSignatures = decls.flatMap((d) => (d.members ?? []).filter((m: any) => signatureKinds.includes(m.kind)));
+    for (let i = 0; i < withSignatures.length; i += PREFETCH_CHUNK) {
+      this._prefetchSignatures(withSignatures.slice(i, i + PREFETCH_CHUNK));
     }
     try {
       this._prefetchInheritedDocs(all);
     } catch {
       // shortcut: a failed request reads nothing more ahead; each member's super types are then read when it is visited.
-    }
-  }
-
-  /** Read ahead, with `_prefetchSignatures`, what is visited for each method declared by the type. */
-  private _prefetchMethods(members: readonly any[], typeDecl: any): void {
-    const { SymbolFlags } = this.ts;
-    const { project } = this;
-    const decls: any[] = [];
-    for (const m of members) {
-      if ((m.flags & SymbolFlags.Method) === 0) {
-        continue;
-      }
-      for (const handle of m.declarations ?? []) {
-        const decl = handle.resolve(project);
-        if (decl?.parent === typeDecl && !this._signatureCache.has(decl.id)) {
-          decls.push(decl);
-        }
-      }
-    }
-    if (decls.length >= 2) {
-      this._prefetchSignatures(decls);
     }
   }
 
@@ -3854,11 +3834,11 @@ export class Assembler {
     const staticType = !isInterface ? this.checker.getTypeOfSymbol(sym) : undefined;
     const staticProps = staticType ? this.checker.getPropertiesOfType(staticType) : [];
 
-    // Read the docs, types and signatures of all members in a few requests, before they are visited one by one.
+    // Read the docs and types of all members in a few requests, before they are visited one by one. The signatures of
+    // the methods were read ahead for all types at once (`_prefetchMembersOfTypes`).
     const allProps = [...instanceProps, ...staticProps];
     this._prefetchDocs(allProps);
     this._prefetchPropertyTypes(allProps, new Set([decl]));
-    this._prefetchMethods(allProps, decl);
     this._validateInternalMembers(sym, decl, erasedBases, isInterface, instanceProps, staticProps);
 
     const walk: MemberWalk = {
