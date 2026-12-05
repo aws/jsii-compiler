@@ -3545,15 +3545,31 @@ export class Assembler {
   /**
    * The base class of a class that extends a value of a constructor type, as in `declare const Base: { new (): IFoo }`.
    * As on main, it is the type that the value constructs, when that is a jsii type (JSII3006 when it is not a class).
-   * When it is a hidden interface, main fails with JSII9997 (https://github.com/aws/jsii-compiler/issues/3265). This
-   * compiler does not copy that crash, and gives the class no base class.
+   * When it is a hidden interface, it cannot be erased like a class, so this is JSII3004
+   * (https://github.com/aws/jsii-compiler/issues/3265).
    */
   private _collectConstructedBaseClass(walk: HeritageWalk, raw: UnstrippedHeritage | undefined): void {
-    const constructed = this.checker.getTypeAtLocation(walk.decl)?.getBaseTypes?.()?.[0]?.symbol;
+    const { SymbolFlags, SyntaxKind } = this.ts;
+    const constructedType = this.checker.getTypeAtLocation(walk.decl)?.getBaseTypes?.()?.[0];
+    const constructed = constructedType?.symbol;
     const constructedFqn =
       constructed != null ? this.typeFqnBySymbolId.get(constructed.id) ?? this._externalFqnOf(constructed) : undefined;
     if (constructedFqn != null) {
       setHeritageBase(walk, raw, constructedFqn);
+      return;
+    }
+    const constructedSym = typeSymbol(constructedType);
+    if (constructedSym != null && (constructedSym.flags & SymbolFlags.Class) === 0) {
+      // shortcut: main also leaves the rest of the class unvisited, so it reports none of its members' diagnostics;
+      // this keeps visiting. Stop the visit too if a test pins that.
+      const extendsClause = walk.decl.heritageClauses?.find((c: any) => c.token === SyntaxKind.ExtendsKeyword);
+      const baseDecl = constructedSym.declarations?.[0]?.resolve(this.project);
+      this._report(
+        JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE,
+        extendsClause?.types[0],
+        'extends',
+        baseDecl != null ? SyntaxKind[baseDecl.kind] : 'unnamed base type',
+      ).addRelatedInformationIf(this._diagnosticLocation(baseDecl), 'The invalid super type is declared here.');
     }
   }
 
