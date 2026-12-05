@@ -1,6 +1,6 @@
 import * as log4js from 'log4js';
 
-import { compileJsiiForTest } from '../../../lib';
+import { compileJsiiForTest } from '../../../src';
 
 // With `-v` to `-vvv`, the assembler logs what it does (logger `jsii/assembler`), as the classic compiler did. The
 // lines below are what `main` logs for the same package, in the same order: they are made while the module exports are
