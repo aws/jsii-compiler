@@ -558,6 +558,174 @@ test('closes a {@link} that is never closed at the line break', () => {
 });
 
 // ----------------------------------------------------------------------
+<<<<<<< HEAD
+=======
+// https://github.com/aws/jsii-compiler/issues/3282
+test('closes a second {@link} carried over as the label of an unterminated {@link}', () => {
+  const assembly = compile(`
+    /**
+     * Two {@link Foo
+     * {@link Foo | b
+     * end.
+     */
+    export class Foo {
+    }
+
+    /**
+     * See {@link Foo
+     * one. Also {@link Bar | b
+     * two.
+     */
+    export class Bar {
+    }
+  `);
+
+  expect(assembly.types!['testpkg.Foo'].docs!.summary).toBe('Two {@link Foo} {@link Foo | b} end.');
+  expect(assembly.types!['testpkg.Bar'].docs).toMatchObject({
+    summary: 'See {@link Foo} one.',
+    remarks: 'Also {@link Bar | b} two.',
+  });
+});
+
+// ----------------------------------------------------------------------
+test('renders {@link} in docs of a property declared through a constructor parameter', () => {
+  const assembly = compile(`
+    export class Foo {
+      /**
+       * Creates a Foo.
+       *
+       * @param value the {@link Foo | value} to wrap
+       */
+      public constructor(public readonly value: string) {}
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.properties!.find((p) => p.name === 'value')!.docs).toEqual({
+    summary: 'the {@link Foo | value} to wrap.',
+  });
+});
+
+// ----------------------------------------------------------------------
+describe('@stability', () => {
+  test.each([
+    ['stable', Stability.Stable],
+    ['experimental', Stability.Experimental],
+    ['external', Stability.External],
+    ['deprecated', Stability.Deprecated],
+  ])('@stability %s', (value, expected) => {
+    const assembly = compile(`
+      /**
+       * @stability ${value}
+       */
+      export class Foo {
+      }
+    `);
+
+    expect(assembly.types!['testpkg.Foo'].docs!.stability).toBe(expected);
+  });
+
+  test('@deprecated can be combined with @stability deprecated', () => {
+    const assembly = compile(`
+      /**
+       * @stability deprecated
+       * @deprecated Use something else
+       */
+      export class Foo {
+      }
+    `);
+
+    expect(assembly.types!['testpkg.Foo'].docs).toEqual({
+      stability: Stability.Deprecated,
+      deprecated: 'Use something else',
+    });
+  });
+});
+
+// ----------------------------------------------------------------------
+describe('documentation errors (JSII7999)', () => {
+  function documentationErrors(source: string): string[] {
+    const { diagnostics } = compileJsiiForTest(source, { captureDiagnostics: true });
+    return diagnostics.filter((d) => (d as { jsiiCode?: number }).jsiiCode === 7999).map((d) => `${d.messageText}`);
+  }
+
+  test('unrecognized @stability value', () => {
+    expect(
+      documentationErrors(`
+        /** @stability banana */
+        export class Foo {}
+      `),
+    ).toEqual(["Unrecognized @stability: 'banana'"]);
+  });
+
+  test.each([
+    ['@stability stable', '@experimental'],
+    ['@stability experimental', '@stable'],
+    ['@experimental', '@stable'],
+  ])('%s combined with %s', (first, second) => {
+    expect(
+      documentationErrors(`
+        /**
+         * ${first}
+         * ${second}
+         */
+        export class Foo {}
+      `),
+    ).toEqual(['Use only one of @stability, @experimental or @stable']);
+  });
+
+  test('@deprecated combined with another @stability', () => {
+    expect(
+      documentationErrors(`
+        /**
+         * @stability stable
+         * @deprecated Use something else
+         */
+        export class Foo {}
+      `),
+    ).toEqual(["@deprecated tag requires '@stability deprecated' or no @stability at all."]);
+  });
+
+  test('@deprecated without a reason', () => {
+    expect(
+      documentationErrors(`
+        /** @deprecated */
+        export class Foo {}
+      `),
+    ).toEqual(['@deprecated tag needs a reason and/or suggested alternatives.']);
+  });
+
+  test('@example with code block fences', () => {
+    expect(
+      documentationErrors(`
+        /**
+         * @example
+         * \`\`\`ts
+         * new Foo();
+         * \`\`\`
+         */
+        export class Foo {}
+      `),
+    ).toEqual(['@example must be code only, no code block fences allowed.']);
+  });
+
+  test('valid documentation does not produce errors', () => {
+    expect(
+      documentationErrors(`
+        /**
+         * Hello.
+         *
+         * @stability experimental
+         * @example new Foo();
+         */
+        export class Foo {}
+      `),
+    ).toEqual([]);
+  });
+});
+
+// ----------------------------------------------------------------------
+>>>>>>> e499508f (fix(docs): close a second unterminated {@link} carried as a label (#3… (#3298))
 describe('@example followed by an unrecognized tag', () => {
   test('preserves the decorator and the code that follows it', () => {
     const assembly = compile(`
