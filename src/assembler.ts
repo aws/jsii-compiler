@@ -2314,18 +2314,8 @@ export class Assembler {
   }
 
   /**
-   * The assembly entry for a submodule (classic `_registerNamespaces`): the
-   * location of the `export * as ns from '...'` (or `export namespace ns`)
-   * declaration, its symbolId and, for module-file submodules, the targets
-   * configured in the module's `.jsiirc.json` and its README.
-   *
-   * @param exportSym the (alias) symbol the submodule is exported as
-   * @param moduleSym the resolved module-like symbol
-   * @param isModuleFile whether the submodule is a source file (vs an inline namespace)
-   */
-  /**
-   * Classic `_visitNode`: an exported declaration that is not a class, interface, enum or namespace (a function, a
-   * variable, a type alias, ...) is not part of the jsii type model (JSII9998).
+   * Report JSII9998 for an exported declaration that is not a class, interface, enum or namespace (a function, a
+   * variable, a type alias, ...): it is not part of the jsii type model.
    */
   private _reportUnsupportedExport(sym: any, declH: any): void {
     const { SyntaxKind } = this.ts;
@@ -2340,6 +2330,15 @@ export class Assembler {
     this._report(JsiiDiagnostic.JSII_9998_UNSUPPORTED_NODE, this._nameOrDeclaration(decl), SyntaxKind[decl.kind]);
   }
 
+  /**
+   * The assembly entry for a submodule: the location of the `export * as ns from '...'` (or `export namespace ns`)
+   * declaration, its symbolId and, for module-file submodules, the targets configured in the module's
+   * `.jsiirc.json` and its README.
+   *
+   * @param exportSym the (alias) symbol the submodule is exported as
+   * @param moduleSym the resolved module-like symbol
+   * @param isModuleFile whether the submodule is a source file (vs an inline namespace)
+   */
   private _submoduleSpec(exportSym: any, moduleSym: any, isModuleFile: boolean): spec.Submodule {
     // Namespace exports (`export * as ns`) and inline namespaces carry their own
     // declaration; a plain module file (SourceFile) has no meaningful position.
@@ -2364,8 +2363,7 @@ export class Assembler {
   }
 
   /**
-   * Make sure that no 2 submodules are emitting into the same target namespaces
-   * (classic `validateSubmoduleConfigs`).
+   * Make sure that no 2 submodules are emitting into the same target namespaces.
    */
   private _validateSubmoduleConfigs(): void {
     const byLanguage: Record<string, Record<string, string[]>> = { dotnet: {}, java: {}, python: {}, go: {} };
@@ -2505,8 +2503,8 @@ export class Assembler {
   }
 
   /**
-   * The symbolId of a symbol, computed by the same `symbolIdentifier` the
-   * classic compiler (and jsii-rosetta) use: the path is made relative to the
+   * The symbolId of a symbol, computed by the `symbolIdentifier` that
+   * jsii-rosetta uses too: the path is made relative to the
    * package the declaration lives in, with the package's `jsii.outdir` and, when
    * an assembly is given, its tscOutDir -> tscRootDir mapping applied.
    */
@@ -2563,7 +2561,7 @@ export class Assembler {
       locationInModule: this._locationOf(decl),
       name,
     };
-    // Classic: the namespace is the FQN between the assembly name and the type
+    // The namespace is the FQN between the assembly name and the type
     // name (submodules and enclosing types), absent for top-level types.
     const namespace = fqn
       .slice(this.assemblyName.length + 1)
@@ -2603,7 +2601,7 @@ export class Assembler {
 
   /**
    * A type must not have the name of a submodule declared next to it, in any of
-   * the casings target languages may give the submodule (classic `_visitNode`).
+   * the casings target languages may give the submodule.
    * Submodules may be renamed by `.jsiirc.json`; that is not considered.
    */
   private _validateSubmoduleNameConflicts(name: string, fqn: string, decl: any): void {
@@ -2642,8 +2640,8 @@ export class Assembler {
 
   /**
    * Everything nested under a type must be a type: a namespace merged into a
-   * type must not declare more namespaces with types in them (classic
-   * `_visitNode`). One error per such namespace that declares types.
+   * type must not declare more namespaces with types in them. One error per
+   * such namespace that declares types.
    */
   private _validateNoNamespaceInType(sym: any, decl: any, fqn: string): void {
     const { SyntaxKind, SymbolFlags } = this.ts;
@@ -2657,7 +2655,7 @@ export class Assembler {
     }
     const typeKinds = [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration];
     const typeNamespace = fqn.slice(this.assemblyName.length + 1);
-    // Classic: one error per type, but the compiler drops duplicates (same node and message), so one per namespace.
+    // One error per namespace, since the compiler drops duplicate diagnostics (same node and message).
     const reported = new Set<string>();
     const visit = (nsym: any, namespace: string): void => {
       for (const [, member0] of nsym.getExports?.() ?? []) {
@@ -2684,7 +2682,7 @@ export class Assembler {
     const { SyntaxKind } = this.ts;
     jsiiType.kind = 'enum';
     if (LOG.isTraceEnabled()) {
-      // A single-valued enum is reduced to its only member by TypeScript, and the classic log used that symbol.
+      // TypeScript reduces a single-valued enum to its only member, so the log names that member.
       const members = decl.members ?? [];
       LOG.trace(this._processingText('enum', fqn, members.length === 1 ? members[0].name?.text ?? sym.name : sym.name));
     }
@@ -2703,11 +2701,8 @@ export class Assembler {
     }
 
     const members: any[] = [];
-    // strada derives enum members from the enum TYPE's union constituents
-    // (`type.isUnion() ? type.types : [type]`), not from the declaration. For
-    // aliased members (`COLD_HDD = SC1`) the alias shares the canonical member's
-    // literal type, so the alias never surfaces as its own constituent — this is
-    // why strada emits only canonical members (e.g. EbsDeviceVolumeType).
+    // The enum members come from the enum type's union members, not from the declaration. An alias member
+    // (`COLD_HDD = SC1`) has the same literal type as the member it names, so only that member is listed.
     const enumMembers: any[] = [];
     const type = this.checker.getTypeAtLocation(decl);
     const constituents = typeof type?.isUnionType === 'function' && type.isUnionType() ? type.getTypes() : [type];
@@ -2734,7 +2729,7 @@ export class Assembler {
       if (msym.declarations?.[0]?.kind !== SyntaxKind.EnumMember) {
         continue;
       }
-      // The classic assembler does not hide enum members that are `@internal`, `_`-prefixed or `@jsii ignore`d.
+      // Enum members that are `@internal`, `_`-prefixed or `@jsii ignore`d are not hidden.
       if (this._shouldStrip(msym, `${fqn}#${msym.name}`, jsiiType.docs?.stability)) {
         this.strippedDeclarations.push(msym.declarations?.[0]);
         continue;
@@ -2754,7 +2749,6 @@ export class Assembler {
     }
   }
 
-  /** Classic: JSII_1004 for each initializer text that more than one member of the enum uses. */
   /** The constant value of each enum member, in one request (each on its own when the batch fails). */
   private _constantValues(members: readonly any[]): Array<string | number | undefined> {
     if (members.length > 1) {
@@ -2804,7 +2798,7 @@ export class Assembler {
     }
   }
 
-  /** Classic: JSII_1006 for each type parameter of a class or interface declaration. */
+  /** Report JSII_1006 for each type parameter of a class or interface declaration. */
   private _reportTypeParameters(decl: any): void {
     for (const typeParam of decl.typeParameters ?? []) {
       this._report(JsiiDiagnostic.JSII_1006_GENERIC_TYPE, typeParam);
@@ -2812,8 +2806,8 @@ export class Assembler {
   }
 
   /**
-   * Whether the index signature of a type is hidden from jsii (`@internal` or `@jsii ignore`). Like the classic
-   * assembler, this looks up the `__index` symbol of the type being visited (instance first, then static).
+   * Whether the index signature of a type is hidden from jsii (`@internal` or `@jsii ignore`). This looks up the
+   * `__index` symbol of the type being visited (instance first, then static).
    */
   private _isHiddenIndexSignature(typeSym: any): boolean {
     const indexSym = typeSym.getMembers?.()?.get('__index') ?? typeSym.getExports?.()?.get('__index');
@@ -2864,16 +2858,9 @@ export class Assembler {
     this._visitMembers(sym, decl, jsiiType, true, erasedBases);
     this._flushMemberTrace();
 
-    // datatype (struct) — same sequence as the classic Assembler:
-    //   1. an interface with no methods starts as a datatype;
-    //   2. behavioral names (`isInterfaceName`: starts with I and has another
-    //      capital, so IPSetProperty/IAMUser qualify) drop it again, UNLESS the
-    //      `@struct` doc-tag hint forces struct-ness (cfn-generated `I*`
-    //      property bags rely on this);
-    //   3. extending a non-datatype interface clears it (applied as a fixpoint
-    //      post-pass in assemble(), mirroring _deferUntilTypesAvailable).
-    // The classic path then validates all-readonly (JSII3008) and struct bases (JSII3007), see _validateInterfaceName.
-    // The `@jsii struct` directive works like the `@struct` hint.
+    // An interface with no methods is a struct, unless its name is behavioral (`isInterfaceName`). The `@struct`
+    // hint or the `@jsii struct` directive makes it a struct anyway. `_propagateDatatype` later drops it again when
+    // a base is not a struct, and `_validateInterfaceName` checks the struct rules.
     const hintsStruct =
       this._jsDocTags(sym).some((t: any) => t.name === 'struct') ||
       (this._hasJsiiTag(sym) && this._directivesOf(decl).struct != null);
@@ -2882,7 +2869,7 @@ export class Assembler {
         jsiiType.datatype = true;
       }
     } else if (hintsStruct) {
-      // Classic: the hint cannot make an interface with methods a struct (JSII7001).
+      // The hint cannot make an interface with methods a struct (JSII7001).
       let diag = this._report(
         JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
         this._jsDocTagNode(decl, 'struct') ?? this._structDirectiveNode(decl),
@@ -2903,8 +2890,7 @@ export class Assembler {
       }
     }
 
-    // Classic: checked once the datatype-ness of the bases is known, right away
-    // when there are none.
+    // Checked once it is known whether the bases are structs, right away when there are none.
     const validateName = () => this._validateInterfaceName(sym, decl, jsiiType);
     if ((jsiiType.interfaces ?? []).length === 0) {
       validateName();
@@ -2915,7 +2901,7 @@ export class Assembler {
   }
 
   /**
-   * Classic: an interface that re-declares a member of a base interface must keep its exact shape (JSII5015), as C#
+   * An interface that re-declares a member of a base interface must keep its exact shape (JSII5015), as C#
    * interfaces cannot narrow inherited members. Checked against every base interface, nearest first, once all types
    * are known.
    */
@@ -2946,8 +2932,8 @@ export class Assembler {
   }
 
   /**
-   * Classic `_visitInterface`, once the datatype-ness of the bases is known: behavioral interfaces need an `I` prefix,
-   * all interface names are PascalCased, struct properties are readonly (JSII3008) and behavioral interfaces do not
+   * Checks run once it is known whether the bases are structs: behavioral interfaces need an `I` prefix, all
+   * interface names are PascalCased, struct properties are readonly (JSII3008) and behavioral interfaces do not
    * extend structs (JSII3007).
    */
   private _validateInterfaceName(sym: any, decl: any, jsiiType: any): void {
@@ -2987,11 +2973,9 @@ export class Assembler {
   }
 
   /**
-   * Fixpoint post-pass for datatype propagation: an interface loses `datatype`
-   * when any of its base interfaces is not a datatype (classic Assembler's
-   * "Calculate datatype based on the datatypeness of this interface and all of
-   * its parents", run via _deferUntilTypesAvailable). External bases are looked
-   * up in the loaded dependency assemblies.
+   * Run once all types are visited, until nothing changes: an interface loses
+   * `datatype` when any of its base interfaces is not a datatype. External
+   * bases are looked up in the loaded dependency assemblies.
    */
   private _propagateDatatype(): void {
     const isDatatypeBase = (fqn: string): boolean => {
@@ -3063,8 +3047,8 @@ export class Assembler {
           listUnstripped(raw, fqn);
           continue;
         }
-        // Classic: a base that is neither hidden (internal, unexported, an anonymous type) nor a named type is not
-        // erased: it is reported (JSII3005, e.g. `extends Array<string>`) and left out.
+        // A base that is neither hidden (internal, unexported, an anonymous type) nor a named type is not erased:
+        // it is reported (JSII3005, e.g. `extends Array<string>`) and left out.
         if (s != null && !s.name.startsWith('__') && !this._isHiddenType(s) && !this._isLocalSourceDecl(s)) {
           this.typeUse = 'base interface';
           const ref = this._typeReference(iface);
@@ -3110,7 +3094,7 @@ export class Assembler {
     return { interfaces, erasedBases };
   }
 
-  /** The type reference of a class's base class type (classic: from `getBaseTypes`, not the heritage expression). */
+  /** The type reference of a class's base class type, from `getBaseTypes` rather than the heritage expression. */
   private _baseClassReference(classDecl: any): any {
     const baseType = this.checker.getTypeAtLocation(classDecl)?.getBaseTypes?.()?.[0];
     this.typeUse = 'base class';
@@ -3119,7 +3103,7 @@ export class Assembler {
 
   /**
    * Whether a symbol is declared in the project's own source files (not in a declaration file, the standard library
-   * or a dependency): the classic `_isUnexportedLocalType` for types that have no jsii fqn.
+   * or a dependency). For a type with no jsii fqn, this means the type is local and not exported.
    */
   private _isLocalSourceDecl(sym: any): boolean {
     const declPath: string = sym.declarations?.[0]?.path ?? '';
@@ -3131,7 +3115,7 @@ export class Assembler {
     );
   }
 
-  /** Whether all declarations of a supertype's symbol are classes, interfaces or modules (classic). */
+  /** Whether all declarations of a supertype's symbol are classes, interfaces or modules. */
   private _isValidSupertypeSymbol(sym: any): boolean {
     const { SyntaxKind } = this.ts;
     const valid = [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.ModuleDeclaration];
@@ -3139,7 +3123,7 @@ export class Assembler {
   }
 
   /**
-   * Classic `_validateHeritageClauses`: the types a class or interface extends or implements must be classes or
+   * The types a class or interface extends or implements must be classes or
    * interfaces (JSII3004). `symbolHint` gives a symbol already known for a heritage type; TypeScript is asked for the
    * type only when that symbol is missing or invalid.
    */
@@ -3172,7 +3156,7 @@ export class Assembler {
   }
 
   /**
-   * Classic, once all types are known: the base class of a class is a class (JSII3006), the interfaces of a class or
+   * Checks run once all types are known: the base class of a class is a class (JSII3006), the interfaces of a class or
    * interface are interfaces (JSII3005), and a class does not implement a struct (JSII3007).
    */
   private _verifySupertypes(jsiiType: spec.ClassType | spec.InterfaceType): void {
@@ -3183,9 +3167,9 @@ export class Assembler {
         const base = this._dereferenceType(jsiiType.base);
         const externalBase = this.externalBaseSymbols.get(jsiiType.fqn);
         if (base == null && (this.unregisteredBaseDecls.has(jsiiType.fqn) || externalBase != null)) {
-          // Classic: the base class is looked up "used in syntax", for the base class check and, without a
-          // constructor of its own, for the inherited initializer. A dependency's type its assembly does not have
-          // is not found either.
+          // As on main, a base class that is not found is reported for the base class check and, when the class has
+          // no constructor of its own, again for the inherited initializer. This includes a dependency's type that
+          // its assembly does not have.
           this._report(
             JsiiDiagnostic.JSII_9002_UNRESOLVEABLE_TYPE,
             externalBase != null
@@ -3200,7 +3184,7 @@ export class Assembler {
         if (base != null && !spec.isClassType(base)) {
           this._report(JsiiDiagnostic.JSII_3006_TYPE_USED_AS_CLASS, declOf(base), { fqn: base.fqn });
           if (this.inheritsInitializer.has(jsiiType.fqn)) {
-            // Classic: without a constructor of its own, the class looks for the initializer of its base class.
+            // Without a constructor of its own, the class takes the initializer of its base class, which is no class.
             this._report(
               JsiiDiagnostic.JSII_3999_INCOHERENT_TYPE_MODEL,
               this.relatedNodes.get(jsiiType),
@@ -3212,15 +3196,13 @@ export class Assembler {
       for (const fqn of jsiiType.interfaces ?? []) {
         const iface = this._dereferenceType(fqn);
         if (iface == null) {
-          // Classic: looked up "used in syntax" by the interface check (at the interface's value declaration, none for
-          // an interface) and by the struct checks (at the type's own declaration).
+          // As on main, an interface that is not found is reported by the interface check (at the interface's value
+          // declaration, none for an interface) and by the struct checks (at the type's own declaration).
           if (this.unregisteredInterfaceDecls.has(fqn)) {
             this._report(JsiiDiagnostic.JSII_9002_UNRESOLVEABLE_TYPE, this.unregisteredInterfaceDecls.get(fqn), fqn);
           } else if (spec.isInterfaceType(jsiiType) && !fqn.startsWith(`${this.assemblyName}.`)) {
-            // Classic: a dependency's type its assembly does not have is also looked up by the intersection check of
-            // an interface, at the interface's value declaration (none).
-            // shortcut: no location even for an interface merged with a value; find its value declaration if that
-            // ever matters.
+            // A dependency's type that its assembly does not have is also reported by the intersection check of an
+            // interface, with no location. shortcut: also with no location for an interface merged with a value.
             this._report(JsiiDiagnostic.JSII_9002_UNRESOLVEABLE_TYPE, undefined, fqn);
           }
           this._report(JsiiDiagnostic.JSII_9002_UNRESOLVEABLE_TYPE, this.relatedNodes.get(jsiiType), fqn);
@@ -3241,9 +3223,9 @@ export class Assembler {
   }
 
   /**
-   * JSII0005 for the supertypes the classic assembler looked up: the base classes of a class, up the chain, and the
-   * direct interfaces of a class or interface, at its declaration; and, for an interface, the interfaces of those
-   * bases, up the chain, with no location.
+   * JSII0005 (a type of a dependency that is not a peer dependency) for these supertypes: the base classes of a class,
+   * up the chain, and the direct interfaces of a class or interface, at its declaration; and, for an interface, the
+   * interfaces of those bases, up the chain, with no location.
    */
   private _checkSupertypePeerDependencies(jsiiType: spec.ClassType | spec.InterfaceType): void {
     const decl = () => this.relatedNodes.get(jsiiType);
@@ -3324,7 +3306,7 @@ export class Assembler {
     }
     this._validateHeritageClauses(decl, (t) => ownHeritageSymbols.get(t));
     this._verifySupertypes(jsiiType);
-    // Classic: the member declarations of the class and of its erased base classes are checked in that order.
+    // The member declarations of the class are checked first, then those of its erased base classes.
     for (const memberOwner of [decl, ...erasedDecls]) {
       for (const memberDecl of memberOwner.members ?? []) {
         if (memberDecl.kind === SyntaxKind.SemicolonClassElement) {
@@ -3349,8 +3331,8 @@ export class Assembler {
     // initializer (constructor)
     this.memberTrace = LOG.isTraceEnabled() ? [] : undefined;
     this.memberTraceOrder = CONSTRUCTOR_TRACE_ORDER;
-    // Classic: the first constructor declared by the class or by one of its
-    // erased base classes (in erasure order).
+    // The initializer is the first constructor declared by the class or by one
+    // of its erased base classes (in erasure order).
     const findCtor = (d: any) => d.members?.find((m: any) => m.kind === SyntaxKind.Constructor);
     const ctorOwners = [
       { decl, sym },
@@ -3358,7 +3340,7 @@ export class Assembler {
     ].filter((o) => o.decl?.kind === SyntaxKind.ClassDeclaration);
     const ctorOwner = ctorOwners.find((o) => findCtor(o.decl) != null);
     const effectiveCtor = ctorOwner && findCtor(ctorOwner.decl);
-    // The constructor's own symbol carries its documentation (classic read it the same way).
+    // The constructor's own symbol carries its documentation.
     const ctorSym = ctorOwner?.sym?.getMembers?.()?.get?.('__constructor');
     const ctorPrivate =
       effectiveCtor && (effectiveCtor.modifiers ?? []).some((x: any) => x.kind === SyntaxKind.PrivateKeyword);
@@ -3394,12 +3376,12 @@ export class Assembler {
       }
       jsiiType.initializer = this._withDefaultDocs(initializer);
     } else if (jsiiType.base) {
-      // Classic: a class without its own constructor takes the initializer
-      // recorded for its base type (own or foreign), verbatim. Resolved once all
-      // types are assembled, see _resolveInheritedInitializers.
+      // A class without its own constructor takes the initializer recorded for
+      // its base type (own or foreign), verbatim. Resolved once all types are
+      // assembled, see _resolveInheritedInitializers.
       this.inheritsInitializer.add(jsiiType.fqn);
     } else {
-      // Classic: `{ docs: ctx.stability && { stability } }` with the package-level context.
+      // A class with no constructor and no base gets an empty initializer, with the package's stability.
       const init: any = {};
       if (this.defaultStability) {
         init.docs = { stability: this.defaultStability };
@@ -3606,7 +3588,7 @@ export class Assembler {
     }
   }
 
-  /** Classic: JSII3009 for an optional parameter followed by a required one (the parameter becomes required). */
+  /** Report JSII3009 for an optional parameter followed by a required one (the parameter becomes required). */
   private _verifyConsecutiveOptionals(node: any, parameters?: spec.Parameter[]): void {
     if (!parameters) {
       return;
@@ -3626,7 +3608,7 @@ export class Assembler {
   }
 
   /**
-   * Classic `_verifyNoStaticMixing`: a class may not declare a member both static and not (JSII5013), nor with a
+   * A class may not declare a member both static and not (JSII5013), nor with a
    * staticness that differs from a member of the same name in a base class (JSII5014, once all types are known).
    */
   private _verifyNoStaticMixing(klass: spec.ClassType, decl: any): void {
