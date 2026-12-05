@@ -1,7 +1,7 @@
 import * as spec from '@jsii/spec';
 import { DiagnosticCategory } from 'typescript';
 
-import { compileJsiiForTest } from '../../../lib';
+import { compileJsiiForTest } from '../../../src';
 
 // --strip-deprecated removes what the assembly lists as deprecated, after visiting it (as the classic compiler did).
 
