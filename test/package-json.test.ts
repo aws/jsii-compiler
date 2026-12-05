@@ -99,6 +99,12 @@ describe('package.json validation', () => {
         /must specify the "repository.type" attribute/,
       );
     });
+
+    test('cannot be guessed from a URL without a scheme', () => {
+      expect(() => compileWith({ repository: { url: 'github.com/example/repo' } })).toThrow(
+        /must specify the "repository.type" attribute \(could not guess from github\.com\/example\/repo\)/,
+      );
+    });
   });
 
   describe('stability', () => {
