@@ -90,11 +90,13 @@ const project = new typescript.TypeScriptProject({
     configFilePath: 'jest.config.json',
     jestConfig: {
       moduleFileExtensions: ['ts', 'tsx', 'js', 'json'],
-      // Count every file in src/, including the ones no test loads. Some tests load the compiled lib/ instead of
-      // src/; lib/ must stay listed so jest maps that coverage back to src/ through the source maps.
-      collectCoverageFrom: ['src/**/*.ts', 'lib/**/*.js'],
+      // Tests that import the package from '../lib' load its sources, so they run without a build.
+      moduleNameMapper: { '^\\.\\./lib$': '<rootDir>/src' },
+      globalSetup: '<rootDir>/projenrc/jest-global-setup.ts',
+      // Count every file in src/, including the ones no test loads.
+      collectCoverageFrom: ['src/**/*.ts'],
       // Set a little below the measured values (v8 provider), so a real drop fails the tests.
-      coverageThreshold: { statements: 98.4, lines: 98.4, functions: 94.5, branches: 95.8 },
+      coverageThreshold: { statements: 98.4, lines: 98.4, functions: 97.5, branches: 95.5 },
       watchPathIgnorePatterns: [
         // NB: Those are regexes...
         '<rootDir>/fixtures/\\..*',
@@ -161,6 +163,8 @@ project.tryFindObjectFile('projenrc/tsconfig.json')?.patch(
   JsonPatch.add('/include/-', '../src/tsconfig/compiler-options.ts'),
   JsonPatch.add('/include/-', '../src/tsconfig/validator.ts'),
   JsonPatch.add('/include/-', '../src/tsconfig/rulesets/*.ts'),
+  // projenrc/jest-global-setup.ts runs the code generator
+  JsonPatch.add('/include/-', '../build-tools/code-gen.ts'),
 );
 
 // Don't show .gitignore'd files in the VSCode explorer
