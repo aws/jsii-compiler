@@ -211,72 +211,48 @@ function _defaultValidations(): ValidationFunction[] {
    */
   function _allTypeReferencesAreValid(validator: Validator, assembly: spec.Assembly, diagnostic: DiagnosticEmitter) {
     const { bindings } = validator;
-    const SyntaxKind = bindings.syntaxKind;
-    const refs: Array<{ fqn: string; node: any }> = [];
-    const collect = (type: spec.TypeReference | undefined, node: any): void => {
-      if (type == null) {
-        return;
-      }
-      if (spec.isNamedTypeReference(type)) {
-        refs.push({ fqn: type.fqn, node });
-      } else if (spec.isCollectionTypeReference(type)) {
-        collect(type.collection.elementtype, node);
-      } else if (spec.isUnionTypeReference(type)) {
-        for (const t of type.union.types) {
-          collect(t, node);
-        }
-      }
-    };
+    const refs: TypeReferenceSite[] = [];
     const types = Object.values(assembly.types ?? {}).filter(spec.isClassOrInterfaceType);
     for (const type of types) {
-      const decl = bindings.nodeOf(type);
-      const clause = (token: number) => (decl?.heritageClauses ?? []).find((hc: any) => hc.token === token);
-      if (spec.isClassType(type)) {
-        if (type.base) {
-          refs.push({ fqn: type.base, node: clause(SyntaxKind.ExtendsKeyword)?.types[0] });
-        }
-        for (const param of type.initializer?.parameters ?? []) {
-          collect(param.type, bindings.nodeOf(param)?.type);
-        }
-      }
-      // The `extends` clause of an interface, the `implements` clause of a class; each reference points at its type
-      // there, found by name (or the only one).
-      const heritage = clause(spec.isInterfaceType(type) ? SyntaxKind.ExtendsKeyword : SyntaxKind.ImplementsKeyword);
-      for (const iface of type.interfaces ?? []) {
-        const shortName = iface.split('.').pop();
-        const node =
-          heritage?.types.find((t: any) => heritageTypeName(t, SyntaxKind) === shortName) ??
-          (type.interfaces?.length === 1 ? heritage?.types[0] : undefined);
-        refs.push({ fqn: iface, node });
-      }
+      refs.push(...declarationReferences(type, bindings));
     }
     for (const type of types) {
       for (const prop of type.properties ?? []) {
-        collect(prop.type, bindings.nodeOf(prop)?.type);
+        collectNamedTypes(refs, prop.type, bindings.nodeOf(prop)?.type);
       }
     }
     for (const type of types) {
       for (const method of type.methods ?? []) {
-        collect(method.returns?.type, bindings.nodeOf(method)?.type);
+        collectNamedTypes(refs, method.returns?.type, bindings.nodeOf(method)?.type);
         for (const param of method.parameters ?? []) {
-          collect(param.type, bindings.nodeOf(param)?.type);
+          collectNamedTypes(refs, param.type, bindings.nodeOf(param)?.type);
         }
       }
     }
-    for (const { fqn, node } of refs) {
-      const [assm] = fqn.split('.');
-      if (assm === assembly.name) {
-        if (!(fqn in (assembly.types ?? {}))) {
-          report(validator, diagnostic, JsiiDiagnostic.JSII_3000_EXPORTED_API_USES_HIDDEN_TYPE, node, fqn);
-        }
-        continue;
+    for (const ref of refs) {
+      _reportUnknownTypeReference(validator, assembly, diagnostic, ref);
+    }
+  }
+
+  /** Report a reference to a type that is not in this assembly (JSII3000) or not in a dependency (JSII9000, JSII9001). */
+  function _reportUnknownTypeReference(
+    validator: Validator,
+    assembly: spec.Assembly,
+    diagnostic: DiagnosticEmitter,
+    { fqn, node }: TypeReferenceSite,
+  ) {
+    const [assm] = fqn.split('.');
+    if (assm === assembly.name) {
+      if (!(fqn in (assembly.types ?? {}))) {
+        report(validator, diagnostic, JsiiDiagnostic.JSII_3000_EXPORTED_API_USES_HIDDEN_TYPE, node, fqn);
       }
-      const dependency = validator.projectInfo.dependencyClosure.find((dep) => dep.name === assm);
-      if (dependency == null) {
-        report(validator, diagnostic, JsiiDiagnostic.JSII_9000_UNKNOWN_MODULE, node, assm);
-      } else if (!(fqn in (dependency.types ?? {}))) {
-        report(validator, diagnostic, JsiiDiagnostic.JSII_9001_TYPE_NOT_FOUND, node, { fqn });
-      }
+      return;
+    }
+    const dependency = validator.projectInfo.dependencyClosure.find((dep) => dep.name === assm);
+    if (dependency == null) {
+      report(validator, diagnostic, JsiiDiagnostic.JSII_9000_UNKNOWN_MODULE, node, assm);
+    } else if (!(fqn in (dependency.types ?? {}))) {
+      report(validator, diagnostic, JsiiDiagnostic.JSII_9001_TYPE_NOT_FOUND, node, { fqn });
     }
   }
 
@@ -870,6 +846,58 @@ function isConstantCase(x: string) {
 /** The name of a declaration if it has one, else the declaration itself. */
 function declarationName(decl: any | undefined): any {
   return decl?.name ?? decl;
+}
+
+/** A named type the assembly refers to, and the syntax that refers to it (for the location of a diagnostic). */
+interface TypeReferenceSite {
+  readonly fqn: string;
+  readonly node: any;
+}
+
+/** Add the named types in a type reference (in collections and unions too) to `refs`, all at `node`. */
+function collectNamedTypes(refs: TypeReferenceSite[], type: spec.TypeReference | undefined, node: any): void {
+  if (type == null) {
+    return;
+  }
+  if (spec.isNamedTypeReference(type)) {
+    refs.push({ fqn: type.fqn, node });
+  } else if (spec.isCollectionTypeReference(type)) {
+    collectNamedTypes(refs, type.collection.elementtype, node);
+  } else if (spec.isUnionTypeReference(type)) {
+    for (const t of type.union.types) {
+      collectNamedTypes(refs, t, node);
+    }
+  }
+}
+
+/** The types a class or interface declaration refers to: its base class, its initializer's parameters, its interfaces. */
+function declarationReferences(
+  type: spec.ClassType | spec.InterfaceType,
+  bindings: ValidatorBindings,
+): TypeReferenceSite[] {
+  const SyntaxKind = bindings.syntaxKind;
+  const refs: TypeReferenceSite[] = [];
+  const decl = bindings.nodeOf(type);
+  const clause = (token: number) => (decl?.heritageClauses ?? []).find((hc: any) => hc.token === token);
+  if (spec.isClassType(type)) {
+    if (type.base) {
+      refs.push({ fqn: type.base, node: clause(SyntaxKind.ExtendsKeyword)?.types[0] });
+    }
+    for (const param of type.initializer?.parameters ?? []) {
+      collectNamedTypes(refs, param.type, bindings.nodeOf(param)?.type);
+    }
+  }
+  // The `extends` clause of an interface, the `implements` clause of a class; each reference points at its type
+  // there, found by name (or the only one).
+  const heritage = clause(spec.isInterfaceType(type) ? SyntaxKind.ExtendsKeyword : SyntaxKind.ImplementsKeyword);
+  for (const iface of type.interfaces ?? []) {
+    const shortName = iface.split('.').pop();
+    const node =
+      heritage?.types.find((t: any) => heritageTypeName(t, SyntaxKind) === shortName) ??
+      (type.interfaces?.length === 1 ? heritage?.types[0] : undefined);
+    refs.push({ fqn: iface, node });
+  }
+  return refs;
 }
 
 /** The name a type of a heritage clause is written with (`IFoo`, or `IFoo` of `ns.IFoo`). */
