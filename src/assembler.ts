@@ -1507,7 +1507,14 @@ export class Assembler {
     }
   }
 
-  /** `checker.getTypeOfSymbolAtLocation`, from the values `_prefetchPropertyTypes` read ahead when there is one. */
+  /** `checker.getSignatureFromDeclaration`, from the values `_prefetchSignatures` read ahead when there is one. */
+  private _signatureOf(decl: any): any {
+    return this._signatureCache.has(decl.id)
+      ? this._signatureCache.get(decl.id)
+      : this.checker.getSignatureFromDeclaration(decl);
+  }
+
+  /** `checker.getTypeOfSymbolAtLocation`, from the values `_prefetchSignatures` read ahead when there is one. */
   private _typeOfSymbolAt(sym: any, node: any): any {
     const key = `${sym.id}|${node.id}`;
     return this._typeOfSymbolAtCache.has(key)
@@ -1516,38 +1523,25 @@ export class Assembler {
   }
 
   /**
-   * Read the type of each property declared by the type (as `_visitProperty` reads it) in one batch, instead of a
-   * round trip per property. Properties declared elsewhere are mostly not listed on this type, so they are left out.
+   * Read ahead the type of each property declared by one of the types (as `_visitProperty` reads it), instead of a
+   * round trip per property. Properties declared elsewhere are mostly not listed on these types, so they are left out.
    */
-  private _prefetchPropertyTypes(props: readonly any[], typeDecl: any): void {
+  private _prefetchPropertyTypes(props: readonly any[], typeDecls: ReadonlySet<any>): void {
     const { SymbolFlags, SyntaxKind } = this.ts;
-    const todo: Array<{ sym: any; node: any; key: string }> = [];
+    const argLists: Array<[any, any]> = [];
     for (const p of props) {
       if ((p.flags & SymbolFlags.Method) !== 0) {
         continue;
       }
       const node = p.declarations?.[0]?.resolve(this.project);
       const owner = node?.kind === SyntaxKind.Parameter ? node.parent?.parent : node?.parent;
-      const key = `${p.id}|${node?.id}`;
       // `_visitMembers` skips a private property before it reads its type (aws-cdk-lib: 12.6k of 111k read ahead).
       const isPrivate = (node?.modifiers ?? []).some((m: any) => m.kind === SyntaxKind.PrivateKeyword);
-      if (node != null && owner === typeDecl && !isPrivate && !this._typeOfSymbolAtCache.has(key)) {
-        todo.push({ sym: p, node, key });
+      if (node != null && typeDecls.has(owner) && !isPrivate) {
+        argLists.push([p, node]);
       }
     }
-    if (todo.length < 2) {
-      return;
-    }
-    let results: any[];
-    try {
-      results = this.project.api.batch(...todo.map((t) => this.checker.getTypeOfSymbolAtLocation.gen(t.sym, t.node)));
-    } catch {
-      // shortcut: a failed batch reads nothing ahead; each property is then read on its own, as before.
-      return;
-    }
-    for (const [i, t] of todo.entries()) {
-      this._typeOfSymbolAtCache.set(t.key, results[i]);
-    }
+    this.checker.getTypeOfSymbolAtLocation.readAhead(argLists);
   }
 
   /**
@@ -1582,6 +1576,11 @@ export class Assembler {
     for (let i = 0; i < all.length; i += PREFETCH_CHUNK) {
       this._prefetchDocs(all.slice(i, i + PREFETCH_CHUNK));
     }
+    this._prefetchPropertyTypes(all, new Set(decls));
+    const ctors = decls.flatMap((d) => (d.members ?? []).filter((m: any) => m.kind === SyntaxKind.Constructor));
+    for (let i = 0; i < ctors.length; i += PREFETCH_CHUNK) {
+      this._prefetchSignatures(ctors.slice(i, i + PREFETCH_CHUNK));
+    }
     try {
       this._prefetchInheritedDocs(all);
     } catch {
@@ -1589,14 +1588,10 @@ export class Assembler {
     }
   }
 
-  /**
-   * Read what `_visitMethod` and `_visitParameter` ask for each method declared by the type (its signature, return
-   * type, parameters and their types) in a few batches, instead of several round trips per method. The values are
-   * the ones the single calls return.
-   */
+  /** Read ahead, with `_prefetchSignatures`, what is visited for each method declared by the type. */
   private _prefetchMethods(members: readonly any[], typeDecl: any): void {
     const { SymbolFlags } = this.ts;
-    const { checker, project } = this;
+    const { project } = this;
     const decls: any[] = [];
     for (const m of members) {
       if ((m.flags & SymbolFlags.Method) === 0) {
@@ -1609,9 +1604,18 @@ export class Assembler {
         }
       }
     }
-    if (decls.length < 2) {
-      return;
+    if (decls.length >= 2) {
+      this._prefetchSignatures(decls);
     }
+  }
+
+  /**
+   * Read the signature, return type, parameters and parameter types of each method or constructor declaration in one
+   * batch, instead of several round trips per declaration. `_signatureOf` and `_typeOfSymbolAt` then return them; the
+   * values are the ones the single calls return.
+   */
+  private _prefetchSignatures(decls: readonly any[]): void {
+    const { checker, project } = this;
     const signatures = this._signatureCache;
     const returnTypes = this._returnTypeCache;
     const types = this._typeOfSymbolAtCache;
@@ -3415,7 +3419,7 @@ export class Assembler {
     if (ctorPrivate) {
       // private constructor: jsii omits the initializer
     } else if (effectiveCtor) {
-      const sig = this.checker.getSignatureFromDeclaration(effectiveCtor);
+      const sig = this._signatureOf(effectiveCtor);
       const initializer: any = { locationInModule: this._locationOf(effectiveCtor) };
       if ((effectiveCtor.modifiers ?? []).some((x: any) => x.kind === SyntaxKind.ProtectedKeyword)) {
         initializer.protected = true;
@@ -3738,7 +3742,7 @@ export class Assembler {
     // Read the docs, types and signatures of all members in a few requests, before they are visited one by one.
     const allProps = [...instanceProps, ...staticProps];
     this._prefetchDocs(allProps);
-    this._prefetchPropertyTypes(allProps, decl);
+    this._prefetchPropertyTypes(allProps, new Set([decl]));
     this._prefetchMethods(allProps, decl);
     this._validateInternalMembers(sym, decl, erasedBases, isInterface, instanceProps, staticProps);
 
@@ -4290,9 +4294,7 @@ export class Assembler {
     if (LOG.isTraceEnabled()) {
       this._traceMember(`Processing method: ${chalk.green(jsiiType.fqn)}#${chalk.cyan(msym.name)}`);
     }
-    const sig = this._signatureCache.has(decl.id)
-      ? this._signatureCache.get(decl.id)
-      : this.checker.getSignatureFromDeclaration(decl);
+    const sig = this._signatureOf(decl);
     if (!sig) {
       this._report(JsiiDiagnostic.JSII_9004_UNABLE_TO_COMPUTE_SIGNATURE, decl, msym.name, jsiiType);
       return undefined;
