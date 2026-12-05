@@ -124,4 +124,56 @@ describe('validate-tsconfig CLI defaults', () => {
     expect(result.stdout).not.toContain('pathsBasePath');
     expect(result.status).toBe(0);
   });
+
+  const strictCompilerOptions = {
+    strict: true,
+    target: 'es2022',
+    lib: ['es2022'],
+    module: 'node16',
+    esModuleInterop: true,
+    skipLibCheck: true,
+    noEmitOnError: true,
+    declaration: true,
+  };
+
+  test.each([
+    ['missing base', null, 5083],
+    ['malformed base', '{', 1005],
+    ['circular inheritance', JSON.stringify({ extends: './tsconfig.json' }), 18000],
+  ])('reports a %s', (_failure, base, code) => {
+    writeFileSync(
+      join(workdir, 'tsconfig.json'),
+      JSON.stringify({ extends: './base.json', compilerOptions: strictCompilerOptions }),
+    );
+    if (base != null) {
+      writeFileSync(join(workdir, 'base.json'), base);
+    }
+
+    const result = run('tsconfig.json');
+    const output = result.stdout + result.stderr;
+    expect(result.status).not.toBe(0);
+    expect(output).toContain(`TS${code}`);
+    expect(output).toContain('base.json');
+    expect(output).not.toContain('JSII4000');
+  });
+
+  test.each([{ include: ['missing/**/*.ts'] }, { files: [] }])(
+    'validates compiler options without requiring source files: %j',
+    (inputs) => {
+      writeFileSync(
+        join(workdir, 'tsconfig.json'),
+        JSON.stringify({ compilerOptions: strictCompilerOptions, ...inputs }),
+      );
+
+      const result = run('tsconfig.json');
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('is valid against rule set "strict"');
+    },
+  );
+
+  test('stays disabled with the off rule set when the file does not exist', () => {
+    const result = run('missing.json', '--rule-set', 'off');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('is disabled');
+  });
 });
