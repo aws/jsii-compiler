@@ -123,6 +123,7 @@ function watchStatus(report: (diagnostic: Diagnostic) => void): WatchStatus {
 /** What watch mode knows from the last build: the inputs to watch, and the files the build wrote. */
 interface WatchState {
   files: Set<string>;
+  configFiles: Set<string>;
   directories: WatchInputs['directories'];
   outputDirectories: readonly string[];
   emitted: Set<string>;
@@ -130,15 +131,35 @@ interface WatchState {
 
 /** Take the inputs of a build. jsii writes the generated tsconfig on every build, so a change of it does not count. */
 function updateWatchState(state: WatchState, inputs: WatchInputs, generatedTsconfig: string | undefined): void {
-  state.files = new Set(inputs.files.filter((f) => f !== generatedTsconfig));
+  state.files = new Set(inputs.files);
+  state.configFiles = new Set(inputs.configFiles.filter((f) => f !== generatedTsconfig));
   state.directories = inputs.directories;
   state.outputDirectories = inputs.outputDirectories;
 }
 
 /**
+ * Poll the tsconfig and the files it extends, as the TypeScript 6 watch program does, and stop polling the files it
+ * no longer uses. A directory watch can miss their change on macOS, and only polling sees a missing base appear.
+ */
+function updatePolledConfigFiles(polled: Set<string>, wanted: ReadonlySet<string>, onChange: fs.StatsListener): void {
+  for (const file of wanted) {
+    if (!polled.has(file)) {
+      polled.add(file);
+      fs.watchFile(file, { interval: 250 }, onChange);
+    }
+  }
+  for (const file of polled) {
+    if (!wanted.has(file)) {
+      polled.delete(file);
+      fs.unwatchFile(file, onChange);
+    }
+  }
+}
+
+/**
  * Whether a file event starts a new build, as in the TypeScript 6 watch program: a change of a file of the program,
- * of the tsconfig or of a file it extends, or a new or removed source file that the `include` patterns can match.
- * Like TypeScript's wildcard directory watch, this skips the files the build itself writes.
+ * or a new or removed source file that the `include` patterns can match. Like TypeScript's wildcard directory watch,
+ * this skips the files the build itself writes. The tsconfig and the files it extends are polled instead.
  */
 function isWatchedChange(state: WatchState, event: string, file: string): boolean {
   if (state.files.has(file)) {
@@ -372,7 +393,13 @@ export class Compiler {
   public async watch(opts?: NonBlockingWatchOptions): Promise<WatchHandle | never> {
     const status = watchStatus(opts?.reportWatchStatus ?? defaultWatchStatusReporter);
     const root = path.resolve(this.projectRoot);
-    const state: WatchState = { files: new Set(), directories: [], outputDirectories: [], emitted: new Set() };
+    const state: WatchState = {
+      files: new Set(),
+      configFiles: new Set(),
+      directories: [],
+      outputDirectories: [],
+      emitted: new Set(),
+    };
     const generatedTsconfig = this.userProvidedTypeScriptConfig ? undefined : path.resolve(this.configPath);
 
     let timer: NodeJS.Timeout | undefined;
@@ -386,6 +413,13 @@ export class Compiler {
     };
     // The project root is watched first, so a change made during the first compilation is not missed.
     const watchers = new Map([[watcherKey(root, true), watchDirectory(root, true, onEvent)]]);
+    const polledConfigFiles = new Set<string>();
+    const onConfigFileChange = (curr: fs.Stats, prev: fs.Stats) => {
+      if (curr.mtimeMs !== prev.mtimeMs) {
+        clearTimeout(timer);
+        timer = setTimeout(rebuild, 250);
+      }
+    };
 
     let firstBuild = true;
     const compile = () => {
@@ -398,6 +432,7 @@ export class Compiler {
       if (this.watchInputs != null) {
         updateWatchState(state, this.watchInputs, generatedTsconfig);
         updateWatchers(watchers, outsideDirectories(state, root), root, onEvent);
+        updatePolledConfigFiles(polledConfigFiles, state.configFiles, onConfigFileChange);
       }
       state.emitted = new Set((emitResult.emittedFiles ?? []).map((f) => path.resolve(f)));
       reportWatchBuild(emitResult, startTime, this.projectRoot, status, opts);
@@ -410,6 +445,7 @@ export class Compiler {
           watcher.close();
         }
         watchers.clear();
+        updatePolledConfigFiles(polledConfigFiles, new Set(), onConfigFileChange);
       },
     };
 
@@ -739,8 +775,10 @@ export interface BuildProjectResult {
 
 /** What a change of makes watch mode build again (absolute paths). */
 export interface WatchInputs {
-  /** The source files of the program, the tsconfig and the files it `extends`. */
+  /** The source files of the program. */
   readonly files: readonly string[];
+  /** The tsconfig and the files it `extends`, also those that do not exist yet. */
+  readonly configFiles: readonly string[];
   /** The directories of the `include` patterns: a new source file there is a change. */
   readonly directories: ReadonlyArray<{ readonly path: string; readonly recursive: boolean }>;
   /** Where the build writes its output (`outDir`, `declarationDir`): new files there are not changes. */
@@ -761,7 +799,8 @@ function watchInputs(project: TypeScriptProject): WatchInputs {
   const raw = project.parsedCommandLine.raw ?? {};
   const include: readonly string[] = raw.include ?? (raw.files == null ? ['**/*'] : []);
   return {
-    files: [...program.getSourceFileNames(), ...configFileNames].map((f) => path.resolve(f)),
+    files: program.getSourceFileNames().map((f: string) => path.resolve(f)),
+    configFiles: configFileNames.map((f) => path.resolve(f)),
     directories: include.map((pattern) => {
       const segments = pattern.split(/[\\/]/);
       const wildcard = segments.findIndex((s) => /[*?]/.test(s));
