@@ -1,4 +1,4 @@
-import { compileJsiiForTest } from '../../../lib';
+import { compileJsiiForTest } from '../../../src';
 
 // The rtti is spliced into the emitted `.js`, and the source map of the file is edited to match. These tests compile a
 // project with each kind of source map and check that the map still points each line of the edited file to the line of

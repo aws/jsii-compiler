@@ -1,4 +1,4 @@
-import { compileJsiiForTest } from '../../../lib';
+import { compileJsiiForTest } from '../../../src';
 
 // The runtime type information is spliced into the emitted JavaScript in the form TypeScript 6 made for the target of
 // the compilation (see src/transforms/runtime-info.ts). Each target has its own form; these tests
