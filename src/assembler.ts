@@ -823,8 +823,10 @@ export class Assembler {
 
   // Perf caches: memoize per-symbol doc reads (each is an RPC), keyed by
   // the symbol's declaration coordinate (path:index), which is stable.
-  private readonly _jsDocTagsCache = new Map<string, any[]>();
-  private readonly _docCommentCache = new Map<string, any>();
+  private readonly _jsDocTagsCache = new DeclarationMap<any[]>();
+  private readonly _docCommentCache = new DeclarationMap<any>();
+  /** The name of each source file relative to the project root, as `locationInModule` gives it. */
+  private readonly _relativeFileNames = new WeakMap<object, string>();
   private readonly _sourceTextCache = new Map<string, string>();
   private readonly _typeOfSymbolAtCache = new Map<string, any>();
   private readonly _signatureCache = new Map<string, any>();
@@ -1510,13 +1512,10 @@ export class Assembler {
     return doc;
   }
 
-  /** Stable per-symbol key from its first declaration's (path, index); undefined if none. */
-  private _symbolDocKey(sym: any): string | undefined {
+  /** The first declaration of a symbol, which keys its docs in the caches; undefined if it has none. */
+  private _symbolDocKey(sym: any): DeclarationHandle | undefined {
     const d0 = sym?.declarations?.[0];
-    if (!d0 || d0.path == null || d0.index == null) {
-      return undefined;
-    }
-    return `${d0.path}:${d0.index}`;
+    return d0 != null && d0.path != null && d0.index != null ? d0 : undefined;
   }
 
   /**
@@ -1525,14 +1524,14 @@ export class Assembler {
    * are the ones `_jsDocTags` and `_docComment` would read.
    */
   private _prefetchDocs(syms: any[]): void {
-    const todo: Array<{ tags: boolean; sym: any; key: string }> = [];
-    const seen = new Set<string>();
+    const todo: Array<{ tags: boolean; sym: any; key: DeclarationHandle }> = [];
+    const seen = new DeclarationMap<true>();
     for (const sym of syms) {
       const key = this._symbolDocKey(sym);
       if (key == null || seen.has(key)) {
         continue;
       }
-      seen.add(key);
+      seen.set(key, true);
       if (!this._jsDocTagsCache.has(key)) {
         todo.push({ tags: true, sym, key });
       }
@@ -1599,6 +1598,17 @@ export class Assembler {
     }
     this.checker.getTypeOfSymbolAtLocation.readAhead(argLists);
     return argLists;
+  }
+
+  /** Read ahead the type of each setter's value, which `_checkSeparateWriteType` compares with its getter's type. */
+  private _prefetchSetterValueTypes(typeDecls: readonly any[]): void {
+    const { SyntaxKind } = this.ts;
+    const valueTypeNodes = typeDecls
+      .flatMap((d) => d.members ?? [])
+      .filter((m: any) => m.kind === SyntaxKind.SetAccessor)
+      .map((m: any) => m.parameters?.[0]?.type)
+      .filter((t: any) => t != null);
+    this.checker.getTypeFromTypeNode.readAhead(valueTypeNodes.map((t: any) => [t]));
   }
 
   /**
@@ -1668,6 +1678,7 @@ export class Assembler {
       this._typeOfSymbolAt(p, node),
     );
     this._prefetchUnionMemberTypes(decls);
+    this._prefetchSetterValueTypes(decls);
     const signatureKinds = [SyntaxKind.Constructor, SyntaxKind.MethodDeclaration, SyntaxKind.MethodSignature];
     const withSignatures = decls.flatMap((d) => (d.members ?? []).filter((m: any) => signatureKinds.includes(m.kind)));
     for (let i = 0; i < withSignatures.length; i += PREFETCH_CHUNK) {
@@ -5769,7 +5780,13 @@ export class Assembler {
   private _locationOf(decl: any): spec.SourceLocation {
     const sf = decl.getSourceFile();
     const { line } = sf.getLineAndCharacterOfPosition(decl.getStart(sf));
-    return { filename: path.relative(this.root, sf.fileName), line: line + 1 };
+    // The file name is decoded and made relative once per source file, not once per location.
+    let filename = this._relativeFileNames.get(sf);
+    if (filename == null) {
+      filename = path.relative(this.root, sf.fileName);
+      this._relativeFileNames.set(sf, filename);
+    }
+    return { filename, line: line + 1 };
   }
 
   /**
@@ -6082,6 +6099,37 @@ export function isInterfaceName(name: string): boolean {
 }
 
 /** Whether a declaration path points into a TypeScript standard-library `lib.*.d.ts`. */
+/** Where a declaration is: its file and its index in that file, as the TypeScript 7 API gives them. */
+interface DeclarationHandle {
+  readonly path: string;
+  readonly index: number;
+}
+
+/**
+ * A map keyed by a declaration: its file, then its index in the file. It finds a declaration without building a string
+ * key from its long file path each time, which the doc caches would do for every member of every type.
+ */
+class DeclarationMap<T> {
+  private readonly byFile = new Map<string, Map<number, T>>();
+
+  public get(decl: DeclarationHandle): T | undefined {
+    return this.byFile.get(decl.path)?.get(decl.index);
+  }
+
+  public has(decl: DeclarationHandle): boolean {
+    return this.byFile.get(decl.path)?.has(decl.index) ?? false;
+  }
+
+  public set(decl: DeclarationHandle, value: T): void {
+    let inFile = this.byFile.get(decl.path);
+    if (inFile == null) {
+      inFile = new Map();
+      this.byFile.set(decl.path, inFile);
+    }
+    inFile.set(decl.index, value);
+  }
+}
+
 export function isStdlibDeclPath(declPath: string): boolean {
   return /(^|\/)lib\.[^/]+\.d\.ts$/.test(declPath);
 }

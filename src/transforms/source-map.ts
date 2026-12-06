@@ -33,17 +33,22 @@ export function insertIntoEmittedJs(jsFile: string, text: string, insertions: re
   // From the last to the first; at the same offset, a deletion before an insertion.
   const sorted = [...insertions].sort((l, r) => r.offset - l.offset || (r.length ?? 0) - (l.length ?? 0));
 
-  const result = applyInsertions(text, sorted);
-
-  const url = SOURCE_MAPPING_URL.exec(text)?.[1]?.trim();
+  const found = SOURCE_MAPPING_URL.exec(text);
+  const url = found?.[1]?.trim();
   if (url == null) {
-    return result;
+    return applyInsertions(text, sorted);
   }
   if (url.startsWith(DATA_URL_PREFIX)) {
-    const json = Buffer.from(url.slice(DATA_URL_PREFIX.length), 'base64').toString('utf-8');
-    const updated = Buffer.from(updateMapJson(json, text, sorted), 'utf-8').toString('base64');
-    return result.replace(url, `${DATA_URL_PREFIX}${updated}`);
+    const map = Buffer.from(url.slice(DATA_URL_PREFIX.length), 'base64');
+    const newUrl = `${DATA_URL_PREFIX}${updateMapBytes(map, text, sorted).toString('base64')}`;
+    // The URL is on the last line. When the edits end before it, it is replaced as one more edit, so the whole text is
+    // not copied once more to replace it.
+    const urlAt = text.indexOf(url, found!.index);
+    return sorted.every((ins) => ins.offset + (ins.length ?? 0) <= urlAt)
+      ? applyInsertions(text, [{ offset: urlAt, length: url.length, text: newUrl }, ...sorted])
+      : applyInsertions(text, sorted).replace(url, newUrl);
   }
+  const result = applyInsertions(text, sorted);
   const mapFile = path.resolve(path.dirname(jsFile), url);
   if (fs.existsSync(mapFile)) {
     fs.writeFileSync(mapFile, updateMapJson(fs.readFileSync(mapFile, 'utf-8'), text, sorted));
@@ -79,9 +84,36 @@ function applyInsertions(text: string, descending: readonly Insertion[]): string
   return pieces.join('');
 }
 
+/** Replace the `mappings` of a source map JSON text, leaving the rest of the text as it is. */
+function updateMapJson(json: string, text: string, descending: readonly Insertion[]): string {
+  const mappings = mappingsOf(json);
+  return json.replace(
+    `"mappings":${JSON.stringify(mappings)}`,
+    `"mappings":${JSON.stringify(updateMappings(mappings, text, descending))}`,
+  );
+}
+
 /**
- * Replace the `mappings` of a source map JSON text, leaving the rest of the
- * text as it is.
+ * `updateMapJson` on the bytes of an inline source map. With its sources inlined, the map is mostly the text of the
+ * sources: only the `mappings` are turned into a string, and the rest of the bytes are copied as they are.
+ */
+function updateMapBytes(map: Buffer, text: string, descending: readonly Insertion[]): Buffer {
+  const key = '"mappings":"';
+  const start = map.indexOf(key);
+  const end = start < 0 ? -1 : map.indexOf('"', start + key.length);
+  const mappings = end < 0 ? undefined : map.toString('latin1', start + key.length, end);
+  if (mappings == null || !/^[A-Za-z0-9+/,;]*$/.test(mappings)) {
+    return Buffer.from(updateMapJson(map.toString('utf-8'), text, descending), 'utf-8');
+  }
+  return Buffer.concat([
+    map.subarray(0, start + key.length),
+    Buffer.from(updateMappings(mappings, text, descending), 'latin1'),
+    map.subarray(end),
+  ]);
+}
+
+/**
+ * The `mappings` of a source map after the edits.
  *
  * Only the lines the edits touch are decoded and encoded again; the others are
  * copied. The segments of the other lines are relative to the ones before them,
@@ -89,8 +121,7 @@ function applyInsertions(text: string, descending: readonly Insertion[]): string
  * segments, the lines after it are decoded and encoded again up to the first
  * segment that points to a source (the next ones are relative to that one).
  */
-function updateMapJson(json: string, text: string, descending: readonly Insertion[]): string {
-  const mappings = mappingsOf(json);
+function updateMappings(mappings: string, text: string, descending: readonly Insertion[]): string {
   const lineStarts = lineStartsOf(text);
   const raw = mappings.split(';');
 
@@ -163,7 +194,7 @@ function updateMapJson(json: string, text: string, descending: readonly Insertio
       line = next;
     }
   }
-  return json.replace(`"mappings":${JSON.stringify(mappings)}`, `"mappings":${JSON.stringify(output.join(';'))}`);
+  return output.join(';');
 }
 
 /** The `mappings` of a source map JSON text. */
