@@ -194,3 +194,55 @@ describe('JSII5001 language-compatibility/potential-java-setter-conflict', () =>
     expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(5001);
   });
 });
+
+describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructor', () => {
+  // https://github.com/aws/jsii/issues/3259
+  test('is reported for a type named like the Go constructor of a class', () => {
+    const diagnostics = compileJsiiForDiagnostics(`
+      export class Project {}
+      export interface NewProjectOptions { readonly name: string }
+      export interface NewProject { readonly name: string }
+    `);
+
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        jsiiCode: 5022,
+        messageText:
+          'The type "NewProject" has the same name as the function "NewProject" that Go generates to construct class "Project". This would result in invalid code in Go. Consider renaming "NewProject".',
+      }),
+    );
+    expect(diagnostics.filter((d) => d.jsiiCode === 5022)).toHaveLength(1);
+  });
+
+  // Go names a nested type after its nesting type: NewBase.Override is NewBase_Override.
+  test('is reported for a nested type named like the Go function that overrides a subclassable class', () => {
+    const diagnostics = compileJsiiForDiagnostics(`
+      export abstract class Base {}
+      export class NewBase {}
+      export namespace NewBase {
+        export interface Override { readonly name: string }
+      }
+    `);
+
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        jsiiCode: 5022,
+        messageText: expect.stringContaining(
+          'the function "NewBase_Override" that Go generates to construct class "Base"',
+        ),
+      }),
+    );
+  });
+
+  test.each([
+    ['an abstract class', 'export abstract class Project {}\nexport class NewProject {}'],
+    [
+      'a class without a public constructor',
+      'export class Project { private constructor() {} }\nexport class NewProject {}',
+    ],
+  ])('is not reported for %s', (_, source) => {
+    const diagnostics = compileJsiiForDiagnostics(source);
+
+    expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(5022);
+  });
+});
