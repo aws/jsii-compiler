@@ -1,5 +1,11 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { SPEC_FILE_NAME } from '@jsii/spec';
+import { DiagnosticCategory } from 'typescript';
 import { compileForDiagnostics } from './helpers';
 import { compileJsiiForTest } from '../../src';
+import { TestWorkspace } from '../../src/helpers';
+import { JsiiDiagnostic } from '../../src/jsii-diagnostic';
 
 describe('JSII3005 type-model/type-used-as-interface', () => {
   test('is reported when an interface extends a collection type', () => {
@@ -51,6 +57,52 @@ describe('unresolvable heritage clauses', () => {
       ),
       "TS2304: Cannot find name 'Unknown'.",
     ]);
+  });
+
+  describe('that TypeScript does not report', () => {
+    /**
+     * Asserts that the build fails with a jsii error and writes no assembly.
+     *
+     * This deliberately does not pin the diagnostic code or message.
+     */
+    function expectBuildFailure(source: { 'index.ts': string; [name: string]: string }) {
+      TestWorkspace.withWorkspace((ws) => {
+        const result = compileJsiiForTest(source, { captureDiagnostics: true, compilationDirectory: ws.rootDirectory });
+
+        expect(result.type).toBe('failure');
+        expect(
+          result.diagnostics.some((d) => JsiiDiagnostic.isJsiiDiagnostic(d) && d.category === DiagnosticCategory.Error),
+        ).toBe(true);
+        expect(fs.existsSync(path.join(ws.rootDirectory, SPEC_FILE_NAME))).toBe(false);
+      });
+    }
+
+    test.each(['@ts-expect-error', '@ts-ignore'])(
+      'a class implementing a type with a suppressed error (%s)',
+      (directive) => {
+        expectBuildFailure({
+          'index.ts': `
+          export interface IKnown { readonly value: string; }
+          export class Klass implements
+            // ${directive}
+            Unknown, IKnown {
+            public readonly value = 'value';
+          }
+        `,
+        });
+      },
+    );
+
+    test('a class implementing a type that is unresolved in a declaration file (skipLibCheck)', () => {
+      expectBuildFailure({
+        'dep.d.ts': "export { IFoo } from 'not-installed-pkg';",
+        'index.ts': `
+          import { IFoo } from './dep';
+          export interface IKnown { readonly value: string; }
+          export class Klass implements IFoo, IKnown { public readonly value = 'value'; }
+        `,
+      });
+    });
   });
 });
 
