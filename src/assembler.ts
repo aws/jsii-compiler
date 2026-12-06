@@ -271,7 +271,10 @@ function closeAtLineBreak(
       replaced: `${link.text}\n${nextLine}${joinsNext ? '\n' : ''}`,
       // The next line can itself hold a `{@link}` that TypeScript read as this link's label (#3282). It is closed on
       // its own line, or it stays open and swallows the text that follows it.
-      replacement: `${closed} ${closeUnterminatedLinkOnLine(nextLine).trim()}${joinsNext ? ' ' : ''}`,
+      // Main joins the carried text with single spaces, so a tab in it becomes a space.
+      replacement: `${closed} ${closeUnterminatedLinkOnLine(nextLine).replace(/\s+/g, ' ').trim()}${
+        joinsNext ? ' ' : ''
+      }`,
       carriedUntil: lineEnd < 0 ? rawComment.length : lineEnd,
     };
   }
@@ -332,9 +335,27 @@ function rawDocComment(lines: readonly string[]): { text: string; rejoined: bool
     commentLines.push(line);
   }
   let rejoined = false;
-  const text = commentLines.join('\n').replace(/\{@(?:link|linkcode|linkplain)\b[^{}]*\n[^{}]*\}/g, (link) => {
+  // An unlabeled link whose next line opens a second link that is closed on the line after that. Main garbles this:
+  // it repeats the first link's target and the second line, and leaves the first link open (#3409).
+  const garbled = commentLines
+    .join('\n')
+    .replace(
+      /\{@(link|linkcode|linkplain)\s+([^\s{}|]+)\n([^\n{}]*)(\{@(?:link|linkcode|linkplain)\b[^\n{}]*)\n([^\n{}]*)\}/g,
+      (_, kind: string, target: string, before: string, opener: string, closing: string) => {
+        rejoined = true;
+        return `{@${kind} ${target} | * ${before}{@${kind} ${target} ${before}${opener} ${closing}}`;
+      },
+    );
+  const text = garbled.replace(/\{@(?:link|linkcode|linkplain)\b[^{}]*\n[^{}]*\}/g, (link) => {
     rejoined = true;
-    return link.replace(/\s*\n\s*/g, ' ').replace(/\s+\}$/, '}');
+    const joined = link.replace(/\s*\n\s*/g, ' ').replace(/\s+\}$/, '}');
+    // A link with only its target on the first line, closed on the next line, keeps the `*` of that line in its label
+    // on main (https://github.com/aws/jsii-compiler/issues/3409).
+    // shortcut: only a link over two lines; a longer one is joined without the `*`, add it if main differs there too.
+    const [first, ...rest] = link.split('\n');
+    return rest.length === 1 && /^\{@\w+\s+\S+\s*$/.test(first)
+      ? `${first.trim()} * ${joined.slice(first.trim().length + 1)}`
+      : joined;
   });
   return { text, rejoined };
 }
