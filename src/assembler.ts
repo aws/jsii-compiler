@@ -1601,6 +1601,17 @@ export class Assembler {
     return argLists;
   }
 
+  /** Read ahead the type of each setter's value, which `_checkSeparateWriteType` compares with its getter's type. */
+  private _prefetchSetterValueTypes(typeDecls: readonly any[]): void {
+    const { SyntaxKind } = this.ts;
+    const valueTypeNodes = typeDecls
+      .flatMap((d) => d.members ?? [])
+      .filter((m: any) => m.kind === SyntaxKind.SetAccessor)
+      .map((m: any) => m.parameters?.[0]?.type)
+      .filter((t: any) => t != null);
+    this.checker.getTypeFromTypeNode.readAhead(valueTypeNodes.map((t: any) => [t]));
+  }
+
   /**
    * Read the member types of each union among `types` (`type.getTypes()`) in a few batches, instead of one request
    * per union when `_unionTypeReference` meets it. The client keeps them on the type object.
@@ -1668,6 +1679,7 @@ export class Assembler {
       this._typeOfSymbolAt(p, node),
     );
     this._prefetchUnionMemberTypes(decls);
+    this._prefetchSetterValueTypes(decls);
     const signatureKinds = [SyntaxKind.Constructor, SyntaxKind.MethodDeclaration, SyntaxKind.MethodSignature];
     const withSignatures = decls.flatMap((d) => (d.members ?? []).filter((m: any) => signatureKinds.includes(m.kind)));
     for (let i = 0; i < withSignatures.length; i += PREFETCH_CHUNK) {
