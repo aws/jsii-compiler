@@ -3616,9 +3616,12 @@ export class Assembler {
           walk.ownHeritageSymbols.set(t, s);
         }
         if (!s) {
-          if (own && isExt && !this.checker.getTypeAtLocation(t)?.isErrorType?.()) {
+          const isErrorType = !!this.checker.getTypeAtLocation(t)?.isErrorType?.();
+          if (own && isExt && !isErrorType) {
             // A base class without a symbol (`extends make()`) cannot be named.
             this._report(JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE, t, 'extends', 'unnamed base type');
+          } else if (own && !isExt && isErrorType) {
+            this._throwUnresolvedImplements(t);
           }
           continue;
         }
@@ -3640,6 +3643,19 @@ export class Assembler {
     for (const d0 of deferredBases) {
       this._collectHeritage(walk, d0.decl, d0.raw);
     }
+  }
+
+  /**
+   * Fail the build for a class that implements a type TypeScript cannot resolve. Main does the same, with the same
+   * message, even when TypeScript reports nothing, for example after `@ts-ignore`.
+   */
+  private _throwUnresolvedImplements(node: any): never {
+    // @TODO(NEXT): main's JSII9997 crash for a class implementing an unresolved type; report a clear diagnostic
+    // instead (https://github.com/aws/jsii-compiler/issues/3166)
+    const fullText = this._sourceTextOf(node.getSourceFile()).slice(node.pos, node.end);
+    throw new JsiiError(
+      `Unable to resolve type: ${fullText}. This typically happens if something is wrong with your dependency closure.`,
+    );
   }
 
   /**
