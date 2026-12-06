@@ -185,7 +185,10 @@ class Helper {
     }
 
     if (this.packageInfo.has(packageJsonDir)) {
-      return this.packageInfo.get(packageJsonDir);
+      const known = this.packageInfo.get(packageJsonDir);
+      // Remember the start directory too, so the next file in it does not look for its `package.json` again.
+      this.packageInfo.set(from, known);
+      return known;
     }
 
     const { jsii } = JSON.parse(fs.readFileSync(path.join(packageJsonDir, 'package.json'), 'utf-8'));
