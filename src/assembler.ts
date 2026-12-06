@@ -825,6 +825,8 @@ export class Assembler {
   // the symbol's declaration coordinate (path:index), which is stable.
   private readonly _jsDocTagsCache = new DeclarationMap<any[]>();
   private readonly _docCommentCache = new DeclarationMap<any>();
+  /** The name of each source file relative to the project root, as `locationInModule` gives it. */
+  private readonly _relativeFileNames = new WeakMap<object, string>();
   private readonly _sourceTextCache = new Map<string, string>();
   private readonly _typeOfSymbolAtCache = new Map<string, any>();
   private readonly _signatureCache = new Map<string, any>();
@@ -5778,7 +5780,13 @@ export class Assembler {
   private _locationOf(decl: any): spec.SourceLocation {
     const sf = decl.getSourceFile();
     const { line } = sf.getLineAndCharacterOfPosition(decl.getStart(sf));
-    return { filename: path.relative(this.root, sf.fileName), line: line + 1 };
+    // The file name is decoded and made relative once per source file, not once per location.
+    let filename = this._relativeFileNames.get(sf);
+    if (filename == null) {
+      filename = path.relative(this.root, sf.fileName);
+      this._relativeFileNames.set(sf, filename);
+    }
+    return { filename, line: line + 1 };
   }
 
   /**
