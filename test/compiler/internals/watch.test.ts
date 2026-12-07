@@ -5,6 +5,21 @@ import { join } from 'node:path';
 import { makeProjectInfo } from './make-project-info';
 import { Compiler } from '../../../src/compiler';
 
+// Directory watches here report no `.json` file, as FSEvents on macOS can miss a change. The tsconfig and the files
+// it extends must then still start a build.
+jest.mock('node:fs', () => {
+  const fs = jest.requireActual('node:fs');
+  return {
+    ...fs,
+    watch: (dir: string, options: object, listener: (event: string, name: string | null) => void) =>
+      fs.watch(dir, options, (event: string, name: string | null) => {
+        if (!name?.endsWith('.json')) {
+          listener(event, name);
+        }
+      }),
+  };
+});
+
 const base = (extra: Record<string, unknown> = {}) =>
   JSON.stringify({
     compilerOptions: { target: 'es2022', module: 'commonjs', declaration: true, strict: true, ...extra },

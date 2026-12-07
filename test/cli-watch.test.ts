@@ -12,21 +12,30 @@ jest.setTimeout(120_000);
 const TSX_IMPORT = pathToFileURL(path.join(__dirname, '..', 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
 const MAIN = path.join(__dirname, '..', 'src', 'main.ts');
 
-async function eventually(condition: () => boolean, what: string, timeoutMs = 60_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting for ${what}`);
-    }
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
 describe('jsii --watch', () => {
   let dir: string;
   let child: ReturnType<typeof spawn> | undefined;
   let output = '';
+
+  /**
+   * Waits for the condition. With `change`, the change is made again every second until then, because a file system may
+   * drop or delay the event of a change made right after the watch started. Such a change must be safe to repeat.
+   */
+  async function eventually(condition: () => boolean, what: string, change?: () => void) {
+    const deadline = Date.now() + 60_000;
+    let lastChange = 0;
+    while (!condition()) {
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for ${what}. The output so far:\n${output}`);
+      }
+      if (change != null && Date.now() - lastChange >= 1_000) {
+        lastChange = Date.now();
+        change();
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 
   beforeEach(() => {
     dir = makeCliProject();
@@ -87,12 +96,18 @@ describe('jsii --watch', () => {
 
     expect(output.match(/TS5083/g)).toHaveLength(1);
 
+    const strictBase = fs.readFileSync(path.join(__dirname, '..', 'tsconfig-bases', 'tsconfig.strict.json'));
     output = '';
-    fs.copyFileSync(path.join(__dirname, '..', 'tsconfig-bases', 'tsconfig.strict.json'), path.join(dir, 'base.json'));
-    await eventually(() => output.includes('Watching for file changes.'), 'the validation error to be reported');
+    await eventually(
+      () => output.includes('Watching for file changes.'),
+      'the validation error to be reported',
+      () => fs.writeFileSync(path.join(dir, 'base.json'), strictBase),
+    );
 
-    expect(output.match(/JSII4000/g)).toHaveLength(1);
-    expect(output).not.toContain('TS5083');
+    // Copying the file again can start more builds; only the first one counts.
+    const firstBuild = output.slice(0, output.indexOf('Watching for file changes.'));
+    expect(firstBuild.match(/JSII4000/g)).toHaveLength(1);
+    expect(firstBuild).not.toContain('TS5083');
     expect(child?.exitCode).toBeNull();
   });
 
@@ -102,9 +117,11 @@ describe('jsii --watch', () => {
     await eventually(() => hasType('cli-test-package.Klass'), 'the first compilation');
     expect(child?.exitCode).toBeNull();
 
-    fs.writeFileSync(path.join(dir, 'index.ts'), 'export class Klass {}\nexport class Added {}\n');
-
-    await eventually(() => hasType('cli-test-package.Added'), 'the recompilation');
+    await eventually(
+      () => hasType('cli-test-package.Added'),
+      'the recompilation',
+      () => fs.writeFileSync(path.join(dir, 'index.ts'), 'export class Klass {}\nexport class Added {}\n'),
+    );
     expect(child?.exitCode).toBeNull();
   });
 
@@ -112,11 +129,17 @@ describe('jsii --watch', () => {
     start('--watch');
     await eventually(() => hasType('cli-test-package.Klass'), 'the first compilation');
 
-    fs.writeFileSync(path.join(dir, 'index.ts'), 'export class Klass extends Missing {}\n');
-    await eventually(() => output.includes("Cannot find name 'Missing'"), 'the error to be reported');
+    await eventually(
+      () => output.includes("Cannot find name 'Missing'"),
+      'the error to be reported',
+      () => fs.writeFileSync(path.join(dir, 'index.ts'), 'export class Klass extends Missing {}\n'),
+    );
     expect(child?.exitCode).toBeNull();
 
-    fs.writeFileSync(path.join(dir, 'index.ts'), 'export class Klass {}\nexport class Fixed {}\n');
-    await eventually(() => hasType('cli-test-package.Fixed'), 'the compilation after the fix');
+    await eventually(
+      () => hasType('cli-test-package.Fixed'),
+      'the compilation after the fix',
+      () => fs.writeFileSync(path.join(dir, 'index.ts'), 'export class Klass {}\nexport class Fixed {}\n'),
+    );
   });
 });
