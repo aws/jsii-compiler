@@ -545,6 +545,78 @@ function addHeritageInterface(walk: HeritageWalk, raw: UnstrippedHeritage | unde
 }
 
 /**
+ * The doc comment and tags as TypeScript 6 parses them. TypeScript 6 starts a tag at more places than TypeScript 7: at
+ * an `@` before a character that cannot start a name (`@.`, `@1`, `@-`), which gives a tag with an empty name, and at
+ * an `@` between backticks in the doc comment (`npm install @scope/pkg`). TypeScript 7 keeps those as text, so the
+ * comment and each tag text are split there.
+ */
+// @TODO(NEXT): main's split cuts the docs short and adds an empty-named custom tag
+// (https://github.com/aws/jsii-compiler/issues/3444). After 7.1's first release: keep the `@` as text.
+function splitAtTypeScript6Tags(comment: any, tags: any[]): { comment: any; tags: any[] } {
+  if (!(typeof comment === 'string' && comment.includes('@')) && !tags.some((t) => tagTextOf(t).includes('@'))) {
+    return { comment, tags };
+  }
+  const split = typeof comment === 'string' ? splitTextAtTypeScript6Tags(comment, false) : { text: comment, tags: [] };
+  const result = [...split.tags];
+  for (const tag of tags) {
+    const text = tagTextOf(tag);
+    const { text: own, tags: more } = splitTextAtTypeScript6Tags(text, true);
+    result.push(more.length > 0 ? { ...tag, text: own } : tag, ...more);
+  }
+  return { comment: split.text, tags: result };
+}
+
+/** The text of a TypeScript tag, which is either a string or a list of parts. */
+function tagTextOf(tag: any): string {
+  return typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((p: any) => p.text).join('');
+}
+
+/**
+ * Split `text` at each `@` where TypeScript 6 starts a tag: after a space, a tab or a line start, and before a
+ * character that is not whitespace. An `@` right after such an `@` starts a tag too. In the text of a tag (`inTag`, or
+ * once a tag has started), an `@` between backticks on the same line does not start one. The `@` signs that
+ * TypeScript 7 already read as tags are not in `text`, so only the ones it kept as text are found.
+ */
+function splitTextAtTypeScript6Tags(
+  text: string,
+  inTag: boolean,
+): { text: string; tags: Array<{ name: string; text: string }> } {
+  if (!text.includes('@')) {
+    return { text, tags: [] };
+  }
+  const starts: number[] = [];
+  let tagged = inTag;
+  let inBackticks = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\n') {
+      inBackticks = false;
+    } else if (ch === '`' && tagged) {
+      inBackticks = !inBackticks;
+    } else if (ch === '@' && !inBackticks) {
+      const afterSpace = i === 0 || /[ \t\n]/.test(text[i - 1]);
+      const next = text[i + 1];
+      if ((afterSpace && next != null && !/\s/.test(next)) || starts[starts.length - 1] === i - 1) {
+        starts.push(i);
+        tagged = true;
+        inBackticks = false;
+      }
+    }
+  }
+  if (starts.length === 0) {
+    return { text, tags: [] };
+  }
+  const tags = starts.map((start, i) => {
+    const body = text.slice(start + 1, starts[i + 1] ?? text.length);
+    const name = /^[$A-Za-z_][\w$-]*/.exec(body)?.[0] ?? '';
+    // shortcut: TypeScript 6 trims the indentation of the later lines of the tag text by the column of the tag's `@`,
+    // which this text no longer has. Read it from the JSDoc source if an indented later line shows up.
+    return { name, text: body.slice(name.length).replace(/^\s+/, '').trimEnd() };
+  });
+  return { text: text.slice(0, starts[0]).trimEnd(), tags };
+}
+
+/**
  * The text of each JSDoc tag of a symbol, by tag name, as main's `parseDocParts` (src/docs.ts) collects them. A tag
  * that comes twice keeps its last text. `@param` is read with the parameter itself, and `@jsii` is internal, so
  * neither is listed.
@@ -555,9 +627,7 @@ function docTagValues(tags: readonly any[]): Map<string, string> {
     if (tag.name === 'param' || tag.name === 'jsii') {
       continue;
     }
-    let tagText =
-      tag.renderedText ??
-      renderTagLinks(typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((p: any) => p.text).join(''));
+    let tagText = tag.renderedText ?? renderTagLinks(tagTextOf(tag));
     if (tag.name === 'see' && /^[^\s$A-Za-z_{]/.test(tagText)) {
       // Main's parser reads a name first when `@see` starts with an identifier. Other texts get a leading space.
       tagText = ` ${tagText}`;
@@ -4784,16 +4854,11 @@ export class Assembler {
     const out: string[] = [];
     let capturing = false;
     let done = false;
-    // A new `@tag` starts even MID-LINE in the TS JSDoc parser (e.g.
-    // "...Lambda function. @see Permission for details." ends the @param text
-    // before "@see"), except inside an inline `{@link ...}`.
+    // A new tag starts even mid-line in TypeScript 6's JSDoc parser ("...Lambda function. @see Permission for
+    // details." ends the @param text before "@see"), with the same rules as in any other tag text.
     const cutInlineTag = (s: string): { text: string; cut: boolean } => {
-      const m = /(?:^|[^{\S])@[A-Za-z]/.exec(s);
-      if (!m) {
-        return { text: s, cut: false };
-      }
-      const at = s.indexOf('@', m.index);
-      return { text: s.slice(0, at).replace(/\s+$/, ''), cut: true };
+      const { text, tags } = splitTextAtTypeScript6Tags(s, true);
+      return { text, cut: tags.length > 0 };
     };
     for (const line of this._jsDocLines(block)) {
       if (done) {
@@ -5688,7 +5753,7 @@ export class Assembler {
    * but not when its docs are only read for documentation inheritance.
    */
   private _visitDocumentation(sym: any, diagnose = true): any | undefined {
-    const summaryRaw = this._docCommentWithLinks(sym);
+    const { comment: summaryRaw, tags } = splitAtTypeScript6Tags(this._docCommentWithLinks(sym), this._jsDocTags(sym));
     const docs: any = {};
     if (summaryRaw) {
       const text = typeof summaryRaw === 'string' ? summaryRaw.trim() : String(summaryRaw).trim();
@@ -5698,7 +5763,7 @@ export class Assembler {
       }
       docs.summary = summary;
     }
-    const tagValues = docTagValues(this._reabsorbExampleTags(this._jsDocTags(sym), sym));
+    const tagValues = docTagValues(this._reabsorbExampleTags(tags, sym));
     // `@struct` is a hint for the datatype detection, not documentation.
     if (takeTag(tagValues, 'struct') !== undefined && diagnose) {
       this._checkStructHint(sym);
