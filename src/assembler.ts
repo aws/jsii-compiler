@@ -1261,6 +1261,7 @@ export class Assembler implements Emitter {
       jsiiType.abstract = true;
     }
 
+    this._assertExtendsResolvable(classDeclaration);
     const erasedBases = new Array<ts.BaseType>();
     for (let base of type.getBaseTypes() ?? []) {
       if (jsiiType.base) {
@@ -1564,11 +1565,26 @@ export class Assembler implements Emitter {
   private _getTypeFromTypeNode(t: ts.TypeNode) {
     const type = this._typeChecker.getTypeFromTypeNode(t);
     if (isErrorType(type)) {
-      throw new JsiiError(
-        `Unable to resolve type: ${t.getFullText()}. This typically happens if something is wrong with your dependency closure.`,
-      );
+      throw unresolvedTypeError(t);
     }
     return type;
+  }
+
+  /**
+   * Fail like `_getTypeFromTypeNode` if an `extends` type cannot be resolved. TypeScript leaves such a type out of
+   * `getBaseTypes()`, so when its error is suppressed it would otherwise be dropped from the assembly silently.
+   */
+  private _assertExtendsResolvable(decl: ts.ClassLikeDeclaration | ts.InterfaceDeclaration) {
+    for (const clause of decl.heritageClauses ?? []) {
+      if (clause.token !== ts.SyntaxKind.ExtendsKeyword) {
+        continue;
+      }
+      for (const t of clause.types) {
+        if (isErrorType(this._typeChecker.getTypeAtLocation(t))) {
+          throw unresolvedTypeError(t);
+        }
+      }
+    }
   }
 
   /**
@@ -1991,6 +2007,11 @@ export class Assembler implements Emitter {
       type.symbol.declarations?.[0] as ts.InterfaceDeclaration | undefined,
     );
 
+    for (const decl of type.symbol.declarations ?? []) {
+      if (ts.isInterfaceDeclaration(decl)) {
+        this._assertExtendsResolvable(decl);
+      }
+    }
     const { interfaces, erasedBases } = this._processBaseInterfaces(fqn, type.getBaseTypes());
     jsiiType.interfaces = apply(interfaces, (arr) => arr.map((i) => i.fqn));
 
@@ -3496,6 +3517,12 @@ function toSubmoduleDeclarations(submodules: Iterable<SubmoduleSpec>): spec.Asse
  */
 function isErrorType(t: ts.Type) {
   return (t as any).intrinsicName === 'error';
+}
+
+function unresolvedTypeError(t: ts.Node) {
+  return new JsiiError(
+    `Unable to resolve type: ${t.getFullText()}. This typically happens if something is wrong with your dependency closure.`,
+  );
 }
 
 /**

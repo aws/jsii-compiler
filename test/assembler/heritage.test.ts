@@ -103,6 +103,57 @@ describe('unresolvable heritage clauses', () => {
         `,
       });
     });
+
+    test.each(['@ts-expect-error', '@ts-ignore'])(
+      'a class extending a type with a suppressed error (%s)',
+      (directive) => {
+        expectBuildFailure({
+          'index.ts': `
+          export class Klass extends
+            // ${directive}
+            Unknown {
+            public readonly value = 'value';
+          }
+        `,
+        });
+      },
+    );
+
+    test.each(['@ts-expect-error', '@ts-ignore'])(
+      'an interface extending a type with a suppressed error (%s)',
+      (directive) => {
+        expectBuildFailure({
+          'index.ts': `
+          export interface IKnown { readonly other: string; }
+          export interface IKlass extends
+            // ${directive}
+            Unknown, IKnown {
+            readonly value: string;
+          }
+        `,
+        });
+      },
+    );
+
+    test('a class extending a type that is unresolved in a declaration file (skipLibCheck)', () => {
+      expectBuildFailure({
+        'dep.d.ts': "export { Foo } from 'not-installed-pkg';",
+        'index.ts': `
+          import { Foo } from './dep';
+          export class Klass extends Foo { public readonly value = 'value'; }
+        `,
+      });
+    });
+
+    test('an interface extending a type that is unresolved in a declaration file (skipLibCheck)', () => {
+      expectBuildFailure({
+        'dep.d.ts': "export { IFoo } from 'not-installed-pkg';",
+        'index.ts': `
+          import { IFoo } from './dep';
+          export interface IKlass extends IFoo { readonly value: string; }
+        `,
+      });
+    });
   });
 });
 
