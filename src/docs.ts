@@ -61,14 +61,13 @@ const RECOGNIZED_TAGS: ReadonlySet<String> = new Set(Object.values(DocTag));
  * Parse all doc comments that apply to a symbol into JSIIDocs format
  */
 export function parseSymbolDocumentation(sym: ts.Symbol, typeChecker: ts.TypeChecker): DocsParsingResult {
-  const comment = rejoinMultilineInlineLinks(
-    documentationDisplayPartsToString(sym.getDocumentationComment(typeChecker)).trim(),
+  const { comment, tags } = rejoinDocTags(
     sym,
+    documentationDisplayPartsToString(sym.getDocumentationComment(typeChecker)),
   );
-  const tags = reabsorbExampleTags(sym);
 
   // Right here we'll just guess that the first declaration site is the most important one.
-  return parseDocParts(comment, tags);
+  return parseDocParts(rejoinMultilineInlineLinks(comment.trim(), sym), tags);
 }
 
 /**
@@ -76,7 +75,7 @@ export function parseSymbolDocumentation(sym: ts.Symbol, typeChecker: ts.TypeChe
  */
 export function getReferencedDocParams(sym: ts.Symbol): string[] {
   const ret = new Array<string>();
-  for (const tag of sym.getJsDocTags()) {
+  for (const tag of rejoinDocTags(sym).tags) {
     if (tag.name === DocTag.PARAM) {
       const parts = ts.displayPartsToString(tag.text).split(' ');
       ret.push(parts[0]);
@@ -501,35 +500,51 @@ function normalizeInlineLink(link: string): string {
 }
 
 /**
- * Unrecognized tags that follow an '@ example' tag will be absorbed back into the example value
+ * Put text TypeScript read as a tag back into its code span or example.
  *
- * The TypeScript parser by itself is naive and will start parsing a new tag there.
- *
- * We do this until we encounter a supported @ keyword.
+ * Unrecognized tags following @example belong to the example until a supported tag is encountered.
  */
-function reabsorbExampleTags(symbol: ts.Symbol): ts.JSDocTagInfo[] {
+function rejoinDocTags(symbol: ts.Symbol, comment = ''): { comment: string; tags: ts.JSDocTagInfo[] } {
   const tags = symbol.getJsDocTags();
+  if (!tags.length) {
+    return { comment, tags };
+  }
+
   const result: ts.JSDocTagInfo[] = [];
-  let sourceTags: ts.JSDocTag[] | undefined;
+  const sourceTags = symbol.getDeclarations()?.flatMap((declaration) => ts.getJSDocTags(declaration)) ?? [];
+  let previousSource: ts.JSDocTag | undefined;
 
   for (const [index, tag] of tags.entries()) {
+    const source =
+      sourceTags.length === tags.length && sourceTags[index].tagName.text === tag.name ? sourceTags[index] : undefined;
     const previous = result.at(-1);
+    const code = source && codeSpanTagText(source);
+    if (code !== undefined) {
+      if (previous && previousSource?.parent === source?.parent) {
+        result[result.length - 1] = {
+          ...previous,
+          text: [...(previous.text ?? []), { text: code, kind: 'text' }],
+        };
+      } else {
+        comment += code;
+      }
+      continue;
+    }
+
     if (previous?.name !== DocTag.EXAMPLE || RECOGNIZED_TAGS.has(tag.name)) {
       result.push(tag);
+      previousSource = source;
       continue;
     }
 
     // The display parts have lost the whitespace between the tag name and its body.
-    sourceTags ??= symbol.getDeclarations()?.flatMap((declaration) => ts.getJSDocTags(declaration)) ?? [];
-    const source = sourceTags.length === tags.length ? sourceTags[index] : undefined;
     const body = ts.displayPartsToString(tag.text);
-    const text =
-      source?.tagName.text === tag.name
-        ? source
-            .getText()
-            .replace(/\r?\n[ \t]*\* ?/g, '\n')
-            .trimEnd()
-        : `@${tag.name}${body && !body.startsWith('(') ? '\n' : ''}${body}`;
+    const text = source
+      ? source
+          .getText()
+          .replace(/\r?\n[ \t]*\* ?/g, '\n')
+          .trimEnd()
+      : `@${tag.name}${body && !body.startsWith('(') ? '\n' : ''}${body}`;
     const example = previous.text ?? [];
     result[result.length - 1] = {
       ...previous,
@@ -537,5 +552,31 @@ function reabsorbExampleTags(symbol: ts.Symbol): ts.JSDocTagInfo[] {
     };
   }
 
-  return result;
+  return { comment, tags: result };
+}
+
+function codeSpanTagText(tag: ts.JSDocTag): string | undefined {
+  const doc = tag.parent;
+  if (!tag.tagName.text || !ts.isJSDoc(doc)) {
+    return undefined;
+  }
+
+  const source = doc.getText();
+  const offset = tag.getStart() - doc.getStart();
+  // Match equal-length backtick runs within a paragraph, ignoring escaped openers.
+  const spans = /(?<![\\`])(`+)(?!`)(?:(?!\r?\n[ \t]*\*[ \t]*\r?\n)[\s\S])*?(?<!`)\1(?!`)/g;
+  for (const span of source.matchAll(spans)) {
+    if (span.index < offset && offset < span.index + span[0].length) {
+      const before = source.slice(0, offset).replace(/\r?\n[ \t]*\* ?/g, '\n');
+      const whitespace = before.slice(before.trimEnd().length);
+      return (
+        whitespace +
+        tag
+          .getText()
+          .replace(/\r?\n[ \t]*\* ?/g, '\n')
+          .trimEnd()
+      );
+    }
+  }
+  return undefined;
 }
