@@ -1,6 +1,10 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as spec from '@jsii/spec';
+import { Diagnostic, DiagnosticCategory, flattenDiagnosticMessageText } from 'typescript';
 
-import { compileJsiiForTest } from '../../src/helpers';
+import { compileJsiiForTest, TestWorkspace } from '../../src/helpers';
+import { JsiiDiagnostic } from '../../src/jsii-diagnostic';
 
 function classOf(source: string, name = 'Klass'): spec.ClassType {
   const type = compileJsiiForTest(source).assembly.types?.[`testpkg.${name}`];
@@ -285,3 +289,147 @@ describe('inheritance', () => {
     expect(classOf(source, 'Base').base).toBeUndefined();
   });
 });
+
+describe('unresolvable extends clauses', () => {
+  test('a class extending an unknown type reports only the TypeScript error', () => {
+    expect(compileForDiagnostics('export class Klass extends Unknown {}')).toEqual([
+      "TS2304: Cannot find name 'Unknown'.",
+    ]);
+  });
+
+  test('an interface extending an unknown type reports only the TypeScript error', () => {
+    expect(compileForDiagnostics('export interface IKlass extends Unknown { readonly value: string; }')).toEqual([
+      "TS2304: Cannot find name 'Unknown'.",
+    ]);
+  });
+
+  test.each(['null', '(null)'])('a class extending %s compiles without a base', (base) => {
+    const result = compileJsiiForTest(`export class Klass extends ${base} {}`);
+
+    expect(result.assembly.types!['testpkg.Klass']).not.toHaveProperty('base');
+  });
+
+  test.each([
+    ['a class', 'export class Klass extends Foo {}'],
+    ['an interface', 'export interface IKlass extends Foo { readonly value: string; }'],
+  ])('%s extending a type from a missing module reports only the TypeScript error', (_kind, declaration) => {
+    expect(compileForDiagnostics(`import { Foo } from 'not-installed-pkg';\n${declaration}`)).toEqual([
+      "TS2307: Cannot find module 'not-installed-pkg' or its corresponding type declarations.",
+    ]);
+  });
+
+  describe('that TypeScript does not report', () => {
+    /**
+     * Asserts that the build fails with a jsii error and writes no assembly.
+     *
+     * This deliberately does not pin the diagnostic code or message.
+     */
+    function expectBuildFailure(
+      source: { 'index.ts': string; [name: string]: string },
+      declarations: Record<string, string> = {},
+    ) {
+      TestWorkspace.withWorkspace((ws) => {
+        // Written next to the sources instead of passed as sources, so a passing build does not look for their .js
+        for (const [name, content] of Object.entries(declarations)) {
+          fs.writeFileSync(path.join(ws.rootDirectory, name), content);
+        }
+        const result = compileJsiiForTest(source, { captureDiagnostics: true, compilationDirectory: ws.rootDirectory });
+
+        expect(result.type).toBe('failure');
+        expect(
+          result.diagnostics.some((d) => JsiiDiagnostic.isJsiiDiagnostic(d) && d.category === DiagnosticCategory.Error),
+        ).toBe(true);
+        expect(fs.existsSync(path.join(ws.rootDirectory, spec.SPEC_FILE_NAME))).toBe(false);
+      });
+    }
+
+    test.each(['@ts-expect-error', '@ts-ignore'])(
+      'a class extending a type with a suppressed error (%s)',
+      (directive) => {
+        expectBuildFailure({
+          'index.ts': `
+          export class Klass extends
+            // ${directive}
+            Unknown {
+            public readonly value = 'value';
+          }
+        `,
+        });
+      },
+    );
+
+    test.each(['@ts-expect-error', '@ts-ignore'])(
+      'an interface extending a type with a suppressed error (%s)',
+      (directive) => {
+        expectBuildFailure({
+          'index.ts': `
+          export interface IKnown { readonly other: string; }
+          export interface IKlass extends
+            // ${directive}
+            Unknown, IKnown {
+            readonly value: string;
+          }
+        `,
+        });
+      },
+    );
+
+    test('a class extending a type that is unresolved in a declaration file (skipLibCheck)', () => {
+      expectBuildFailure(
+        {
+          'index.ts': `
+          import { Foo } from './dep';
+          export class Klass extends Foo { public readonly value = 'value'; }
+        `,
+        },
+        { 'dep.d.ts': "export { Foo } from 'not-installed-pkg';" },
+      );
+    });
+
+    test('reports the unresolved type at its location and keeps checking other types', () => {
+      const result = compileJsiiForTest(
+        {
+          'index.ts': `
+          export class Klass extends
+            // @ts-expect-error
+            Unknown {}
+          export * from './other';
+        `,
+          'other.ts': 'export class Generic<T> { public value?: T; }',
+        },
+        { captureDiagnostics: true },
+      );
+
+      const jsiiErrors = result.diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic).filter((d) => d.jsiiCode > 3);
+      expect(jsiiErrors.map((d) => d.jsiiCode).sort()).toEqual([1006, 9997]);
+      expect(jsiiErrors.find((d) => d.jsiiCode === 9997)?.file?.fileName).toMatch(/index\.ts$/);
+    });
+
+    test('an interface extending a type that is unresolved in a declaration file (skipLibCheck)', () => {
+      expectBuildFailure(
+        {
+          'index.ts': `
+          import { IFoo } from './dep';
+          export interface IKlass extends IFoo { readonly value: string; }
+        `,
+        },
+        { 'dep.d.ts': "export { IFoo } from 'not-installed-pkg';" },
+      );
+    });
+  });
+});
+
+/**
+ * Compiles the given source and returns its diagnostics (of any category), as "<code>: <message>" strings.
+ *
+ * The warnings about missing package metadata (JSII0001 to JSII0003) that every test package gets are left out.
+ */
+function compileForDiagnostics(source: string | { 'index.ts': string; [name: string]: string }): string[] {
+  const result = compileJsiiForTest(source, { captureDiagnostics: true });
+  return result.diagnostics
+    .filter((d) => !JsiiDiagnostic.isJsiiDiagnostic(d) || d.jsiiCode > 3)
+    .map((d: Diagnostic) => {
+      const code = JsiiDiagnostic.isJsiiDiagnostic(d) ? `JSII${d.jsiiCode}` : `TS${d.code}`;
+      return `${code}: ${flattenDiagnosticMessageText(d.messageText, '\n')}`;
+    });
+}
