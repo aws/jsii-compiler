@@ -686,6 +686,32 @@ test('keeps the links of a getter doc when the setter doc has an unlabeled multi
 });
 
 // ----------------------------------------------------------------------
+test('keeps the links of an inherited doc when the own doc has an unlabeled multiline {@link}', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    export interface IThing {
+      /**
+       * A {@link Bar | lbl} ok.
+       */
+      readonly x: number;
+    }
+
+    export class Foo implements IThing {
+      /**
+       * B {@link Bar
+       * y}.
+       * @inheritDoc
+       */
+      public readonly x = 1;
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.properties![0].docs?.summary).toBe('A {@link Bar | lbl} ok.');
+});
+
+// ----------------------------------------------------------------------
 test('renders {@link} in docs of a property declared through a constructor parameter', () => {
   const assembly = compile(`
     export class Foo {

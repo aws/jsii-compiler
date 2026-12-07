@@ -393,6 +393,12 @@ function relabelLinksClosedOnLaterLineFromParts(
       continue;
     }
     const replacement = labelInlineLink(joinJsdocLines(source));
+    // Docs inherited with `@inheritDoc` come first in the comment: only replace the link
+    // TypeScript rendered from this part, never another doc's link.
+    const sameLink = (link: string) => link.replace(/[\s*|]/g, '');
+    if (sameLink(comment.slice(start, end + 1)) !== sameLink(replacement)) {
+      continue;
+    }
     comment = comment.slice(0, start) + replacement + comment.slice(end + 1);
     searchFrom = start + replacement.length;
   }
