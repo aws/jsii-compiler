@@ -32,7 +32,7 @@ export async function watchCompiler(compiler: Compiler): Promise<WatchedCompiler
     reportWatchStatus: () => undefined,
     compilationComplete: (build) => {
       builds.push(build);
-      onBuild.forEach((listener) => listener());
+      for (const listener of onBuild) listener();
     },
   });
 
@@ -68,7 +68,7 @@ export async function watchCompiler(compiler: Compiler): Promise<WatchedCompiler
       }),
     close: () => {
       watch.close();
-      stopWaiting.forEach((stop) => stop());
+      for (const stop of stopWaiting) stop();
     },
   };
 }
