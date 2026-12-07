@@ -91,6 +91,7 @@ const project = new typescript.TypeScriptProject({
     jestConfig: {
       moduleFileExtensions: ['ts', 'tsx', 'js', 'json'],
       globalSetup: '<rootDir>/projenrc/jest-global-setup.ts',
+      setupFilesAfterEnv: ['<rootDir>/projenrc/jest-setup.ts'],
       // Count every file in src/, including the ones no test loads.
       collectCoverageFrom: ['src/**/*.ts'],
       // Set a little below the measured values (v8 provider), so a real drop fails the tests.
