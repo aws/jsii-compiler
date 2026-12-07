@@ -18,7 +18,7 @@ import { ProjectInfo } from '../src/project-info';
 import { TypeScriptConfigValidationRuleSet } from '../src/tsconfig';
 import { TypeScriptConfigValidator } from '../src/tsconfig/tsconfig-validator';
 
-beforeEach(() => {
+afterEach(() => {
   jest.restoreAllMocks();
 });
 
