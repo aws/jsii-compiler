@@ -206,7 +206,7 @@ describe('the support policy notice', () => {
 
       const result = await runCliWithEnv({ JSII_SILENCE_SUPPORT_WARNING: undefined }, projectDir, '--version');
 
-      expect(result.stdout).toMatch(/^\d+\.\d+\.\d+ /);
+      expect(result.stdout).toMatch(/^\d+\.\d+\.\d+\S* /);
       expect(result.stderr).not.toContain('Could not download');
     });
 
