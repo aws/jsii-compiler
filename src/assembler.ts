@@ -1573,7 +1573,8 @@ export class Assembler implements Emitter {
   /**
    * Report an `extends` type that cannot be resolved. TypeScript leaves such a type out of `getBaseTypes()`, so when
    * its error is suppressed (or hidden in a declaration file by `skipLibCheck`) it would otherwise be dropped from the
-   * assembly silently. When TypeScript does report an error there, that error is enough.
+   * assembly silently. When TypeScript reports any error, the build fails anyway and that error is enough: it is often
+   * not at the `extends` node, for example a missing module is reported at the import.
    */
   private _reportUnresolvableExtends(decl: ts.ClassLikeDeclaration | ts.InterfaceDeclaration) {
     for (const clause of decl.heritageClauses ?? []) {
@@ -1582,10 +1583,14 @@ export class Assembler implements Emitter {
       }
       for (const t of clause.types) {
         // `extends null` declares a class without a base
-        if (t.expression.kind === ts.SyntaxKind.NullKeyword) {
+        let expression: ts.Expression = t.expression;
+        while (ts.isParenthesizedExpression(expression)) {
+          expression = expression.expression;
+        }
+        if (expression.kind === ts.SyntaxKind.NullKeyword) {
           continue;
         }
-        if (isErrorType(this._typeChecker.getTypeAtLocation(t)) && !this._hasTypeScriptErrorAt(t)) {
+        if (isErrorType(this._typeChecker.getTypeAtLocation(t)) && !this._hasTypeScriptErrors()) {
           this._diagnostics.push(
             JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.create(
               t,
@@ -1599,12 +1604,8 @@ export class Assembler implements Emitter {
     }
   }
 
-  private _hasTypeScriptErrorAt(node: ts.Node) {
-    const start = node.getStart();
-    const end = node.getEnd();
-    return this.program
-      .getSemanticDiagnostics(node.getSourceFile())
-      .some((d) => d.category === ts.DiagnosticCategory.Error && d.start != null && d.start >= start && d.start < end);
+  private _hasTypeScriptErrors() {
+    return ts.getPreEmitDiagnostics(this.program).some((d) => d.category === ts.DiagnosticCategory.Error);
   }
 
   /**

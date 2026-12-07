@@ -71,10 +71,19 @@ describe('unresolvable heritage clauses', () => {
     ]);
   });
 
-  test('a class extending null compiles without a base', () => {
-    const result = compileJsiiForTest('export class Klass extends null {}');
+  test.each(['null', '(null)'])('a class extending %s compiles without a base', (base) => {
+    const result = compileJsiiForTest(`export class Klass extends ${base} {}`);
 
     expect(result.assembly.types!['testpkg.Klass']).not.toHaveProperty('base');
+  });
+
+  test.each([
+    ['a class', 'export class Klass extends Foo {}'],
+    ['an interface', 'export interface IKlass extends Foo { readonly value: string; }'],
+  ])('%s extending a type from a missing module reports only the TypeScript error', (_kind, declaration) => {
+    expect(compileForDiagnostics(`import { Foo } from 'not-installed-pkg';\n${declaration}`)).toEqual([
+      "TS2307: Cannot find module 'not-installed-pkg' or its corresponding type declarations.",
+    ]);
   });
 
   describe('that TypeScript does not report', () => {
