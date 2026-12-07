@@ -44,16 +44,18 @@ describe('a link without a label that is closed on a later line', () => {
     expect(summaryOf('/**\n * See {@link Foo | lbl\n * end}.\n */')).toBe('See {@link Foo | lbl end}.');
   });
 
-  test('keeps the "*" of the next line in the label (current behavior, see #3409)', () => {
-    // Expected: 'See {@link Foo | end}.'
-    expect(summaryOf('/**\n * See {@link Foo\n * end}.\n */')).toBe('See {@link Foo | * end}.');
+  test('does not keep the "*" of the next line in the label (#3409)', () => {
+    expect(summaryOf('/**\n * See {@link Foo\n * end}.\n */')).toBe('See {@link Foo | end}.');
   });
 
-  test('keeps the "*" of the next line in the label of a second link (current behavior, see #3409)', () => {
-    // Expected: 'See {@link Foo | lbl} more {@link Bar | end}.'
+  test('does not keep the "*" of the next line in the label of a second link (#3409)', () => {
     expect(summaryOf('/**\n * See {@link Foo | lbl\n * more {@link Bar\n * end}.\n */')).toBe(
-      'See {@link Foo | lbl} more {@link Bar | * end}.',
+      'See {@link Foo | lbl} more {@link Bar | end}.',
     );
+  });
+
+  test('does not keep the "*" of the next line in the label of an unresolved link (#3409)', () => {
+    expect(summaryOf('/**\n * See {@link NotDefined\n * end}.\n */')).toBe('See {@link NotDefined | end}.');
   });
 
   test('repeats text and leaves the first link open (current behavior, see #3409)', () => {

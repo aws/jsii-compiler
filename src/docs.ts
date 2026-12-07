@@ -451,34 +451,76 @@ function leakedCloseIndex(text: string): number {
 
 function rejoinTruncatedLinksFromParts(comment: string, parts: readonly ts.JSDocComment[]): string {
   let searchFrom = 0;
+  let linksSeen = 0;
   for (let i = 0; i < parts.length - 1; i++) {
     const part = parts[i];
+    if (!ts.isJSDocLinkLike(part)) {
+      continue;
+    }
+    linksSeen += 1;
     const rest = parts[i + 1];
-    if (!ts.isJSDocLinkLike(part) || rest.kind !== ts.SyntaxKind.JSDocText) {
+    if (rest.kind !== ts.SyntaxKind.JSDocText) {
       continue;
     }
-    // A truncated tag's source does not include the closing `}`.
-    if (part.getText().includes('}')) {
-      continue;
+    const source = part.getText();
+    if (!source.includes('}')) {
+      // A truncated tag's source does not include the closing `}`.
+      const leakedClose = leakedCloseIndex(rest.text);
+      if (leakedClose < 0) {
+        continue;
+      }
+      const leaked = rest.text.slice(0, leakedClose + 1);
+      const leakedAt = comment.indexOf(`}${leaked}`, searchFrom);
+      if (leakedAt < 0) {
+        continue;
+      }
+      const linkStart = comment.lastIndexOf('{@', leakedAt);
+      if (linkStart < searchFrom) {
+        continue;
+      }
+      const repaired = formatInlineLinkFromSource(part);
+      comment = comment.slice(0, linkStart) + repaired + comment.slice(leakedAt + 1 + leaked.length);
+      searchFrom = linkStart + repaired.length;
+    } else if (source.includes('\n')) {
+      // The link is closed on a later JSDoc line. An unlabeled link takes that line as
+      // its label, and the line's `*` decoration leaks into it (#3409). Rewrite the
+      // rendered link with what the author actually wrote.
+      const start = nthLinkOpenerIndex(comment, linksSeen - 1);
+      const end = start >= 0 ? comment.indexOf('}', start) : -1;
+      if (end < 0) {
+        continue;
+      }
+      const repaired = withPipeSeparator(formatInlineLinkFromSource(part));
+      // Only rewrite when the located text is this link with a leaked decoration,
+      // so a mismatch (a rendered comment that does not line up with the AST) is
+      // left alone instead of corrupted.
+      if (comment.slice(start, end + 1) === repaired || !hasLeakedDecoration(comment.slice(start, end + 1), repaired)) {
+        continue;
+      }
+      comment = comment.slice(0, start) + repaired + comment.slice(end + 1);
+      searchFrom = start + repaired.length;
     }
-    const leakedClose = leakedCloseIndex(rest.text);
-    if (leakedClose < 0) {
-      continue;
-    }
-    const leaked = rest.text.slice(0, leakedClose + 1);
-    const leakedAt = comment.indexOf(`}${leaked}`, searchFrom);
-    if (leakedAt < 0) {
-      continue;
-    }
-    const linkStart = comment.lastIndexOf('{@', leakedAt);
-    if (linkStart < searchFrom) {
-      continue;
-    }
-    const repaired = formatInlineLinkFromSource(part);
-    comment = comment.slice(0, linkStart) + repaired + comment.slice(leakedAt + 1 + leaked.length);
-    searchFrom = linkStart + repaired.length;
   }
   return comment;
+}
+
+/**
+ * The index of the n-th `{@link}` opener in `comment`, or -1 when there are fewer.
+ */
+function nthLinkOpenerIndex(comment: string, n: number): number {
+  return comment.matchAll(/\{@link(?:code|plain)?\b/g).toArray()[n]?.index ?? -1;
+}
+
+/**
+ * Whether `rendered` is `repaired` with a leaked JSDoc line decoration (`* `) in it.
+ */
+function hasLeakedDecoration(rendered: string, repaired: string): boolean {
+  const strip = (s: string) =>
+    s
+      .replace(/\s*\*\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  return strip(rendered) === strip(repaired) && rendered !== repaired;
 }
 
 function formatInlineLinkFromSource(link: ts.JSDocLink | ts.JSDocLinkCode | ts.JSDocLinkPlain): string {
@@ -498,6 +540,14 @@ function formatInlineLinkFromSource(link: ts.JSDocLink | ts.JSDocLinkCode | ts.J
  */
 function normalizeInlineLink(link: string): string {
   return link.replace(/^\{@(link|linkcode|linkplain)\s+([^|]+?)\s*\|\s*/i, '{@$1 $2 | ').replace(/\s+}/, '}');
+}
+
+/**
+ * Insert the `|` separator into `{@link target label}` — JSDoc's alternative label syntax —
+ * so it renders like the equivalent `{@link target | label}`.
+ */
+function withPipeSeparator(link: string): string {
+  return link.replace(/^(\{@(?:link|linkcode|linkplain)\s+[^\s|}]+)\s+(?![|}])/, '$1 | ');
 }
 
 /**
