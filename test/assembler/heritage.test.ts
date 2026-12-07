@@ -50,12 +50,10 @@ describe('JSII3005 type-model/type-used-as-interface', () => {
 });
 
 describe('unresolvable heritage clauses', () => {
-  test('a class implementing an unknown type fails with JSII9997', () => {
+  test('a class implementing an unknown type reports JSII3004, not an internal error', () => {
     expect(compileForDiagnostics('export class Klass implements Unknown {}')).toEqual([
-      expect.stringMatching(
-        /^JSII9997: Unknown error: Unable to resolve type: {2}Unknown\. This typically happens if something is wrong with your dependency closure\./,
-      ),
       "TS2304: Cannot find name 'Unknown'.",
+      'JSII3004: Illegal implements clause for an exported API: unnamed base type',
     ]);
   });
 

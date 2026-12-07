@@ -1378,7 +1378,20 @@ export class Assembler implements Emitter {
     const baseInterfaces = implementsClauses.map((clause) =>
       this._processBaseInterfaces(
         fqn,
-        clause.types.map((t) => this._getTypeFromTypeNode(t)),
+        clause.types.flatMap((t) => {
+          const resolved = this._typeChecker.getTypeFromTypeNode(t);
+          if (isErrorType(resolved)) {
+            // TypeScript already reported the unresolvable name (TS2304 and friends).
+            // Report the clause instead of throwing, so the build fails on the
+            // TypeScript diagnostic alone (unless it was silenced, e.g. @ts-ignore,
+            // in which case this diagnostic is what fails the build), and never as
+            // an internal JSII9997 error.
+            // See https://github.com/aws/jsii-compiler/issues/3166
+            this._diagnostics.push(JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE.create(t, clause));
+            return [];
+          }
+          return [resolved];
+        }),
       ),
     );
     for (const { interfaces } of baseInterfaces) {
@@ -1556,19 +1569,6 @@ export class Assembler implements Emitter {
     this._verifyNoStaticMixing(jsiiType, type.symbol.valueDeclaration ?? type.symbol.declarations?.[0]);
 
     return _sortMembers(jsiiType);
-  }
-
-  /**
-   * Use the TypeChecker's getTypeFromTypeNode, but throw a descriptive error if it fails
-   */
-  private _getTypeFromTypeNode(t: ts.TypeNode) {
-    const type = this._typeChecker.getTypeFromTypeNode(t);
-    if (isErrorType(type)) {
-      throw new JsiiError(
-        `Unable to resolve type: ${t.getFullText()}. This typically happens if something is wrong with your dependency closure.`,
-      );
-    }
-    return type;
   }
 
   /**
