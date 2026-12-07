@@ -11,6 +11,7 @@ import {
 import * as ts from 'typescript';
 import { compileJsiiForErrors } from './compiler-helpers';
 import { compile, Lock } from './fixtures';
+import { assemblyHasType, watchCompiler, WatchedCompiler } from './watch-helpers';
 import { compileJsiiForTest } from '../src';
 import { Compiler } from '../src/compiler';
 import { JsiiDiagnostic } from '../src/jsii-diagnostic';
@@ -90,6 +91,7 @@ describe(Compiler, () => {
 
     test('"watch" mode', async () => {
       const sourceDir = mkdtempSync(join(tmpdir(), 'jsii-compiler-watch-mode-'));
+      let watch: WatchedCompiler | undefined;
 
       try {
         writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
@@ -102,42 +104,18 @@ describe(Compiler, () => {
           projectReferences: false,
         });
 
-        let firstCompilation = true;
-        let onWatchClosed: () => void;
-        let onWatchFailed: (err: unknown) => void;
-        const watchClosed = new Promise<void>((ok, ko) => {
-          onWatchClosed = ok;
-          onWatchFailed = ko;
-        });
-        const watch = await compiler.watch({
-          nonBlocking: true,
-          // Ignore diagnostics reporting (not to pollute test console output)
-          reportDiagnostics: () => null,
-          // Ignore watch status reporting (not to pollute test console output)
-          reportWatchStatus: () => null,
-          // Verify everything goes according to plan
-          compilationComplete: (emitResult) => {
-            try {
-              expect(emitResult.emitSkipped).toBeFalsy();
-              const output = JSON.stringify(loadAssemblyFromPath(sourceDir));
-              if (firstCompilation) {
-                firstCompilation = false;
-                expect(output).toContain('"MarkerA"');
-                setTimeout(() => writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerB {}'), 1000);
-                return;
-              }
-              expect(output).toContain('"MarkerB"');
-              watch.close();
-              // Tell the test suite we're done here!
-              onWatchClosed();
-            } catch (e) {
-              watch.close();
-              onWatchFailed(e);
-            }
-          },
-        });
-        await watchClosed;
+        watch = await watchCompiler(compiler);
+        const first = await watch.nextBuild();
+        expect(first.emitSkipped).toBeFalsy();
+        expect(assemblyHasType(sourceDir, 'jsii.MarkerA')).toBe(true);
+
+        const second = await watch.nextBuild(
+          () => assemblyHasType(sourceDir, 'jsii.MarkerB'),
+          () => writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerB {}'),
+        );
+        expect(second.emitSkipped).toBeFalsy();
       } finally {
+        watch?.close();
         rmSync(sourceDir, { force: true, recursive: true });
       }
     }, 100_000);
@@ -480,47 +458,25 @@ describe(Compiler, () => {
             : TypeScriptConfigValidationRuleSet.STRICT,
         });
 
-        let result: ts.EmitResult;
-        let onCompilation: (() => void) | undefined;
-        async function recompile(change: () => void): Promise<ts.EmitResult> {
-          let timer: NodeJS.Timeout;
-          const completed = new Promise<void>((resolve, reject) => {
-            onCompilation = resolve;
-            timer = setTimeout(() => reject(new Error('Timed out waiting for compilation')), 10_000);
-          });
-          try {
-            change();
-            await completed;
-            return result;
-          } finally {
-            clearTimeout(timer!);
-            onCompilation = undefined;
-          }
-        }
-
-        const watch = await compiler.watch({
-          nonBlocking: true,
-          reportDiagnostics: () => undefined,
-          reportWatchStatus: () => undefined,
-          compilationComplete: (emitted) => {
-            result = emitted;
-            onCompilation?.();
-          },
-        });
+        const watch = await watchCompiler(compiler);
         try {
-          expect(result!.emitSkipped).toBe(true);
-          expect(result!.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 5083 })]));
+          const first = await watch.nextBuild();
+          expect(first.emitSkipped).toBe(true);
+          expect(first.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 5083 })]));
 
-          let recovered = await recompile(() =>
-            writeFileSync(join(sourceDir, 'base.json'), JSON.stringify(tsconfigForNode18Strict())),
+          let recovered = await watch.nextBuild(
+            (build) => !build.diagnostics.some((d) => d.code === 5083),
+            () => writeFileSync(join(sourceDir, 'base.json'), JSON.stringify(tsconfigForNode18Strict())),
           );
-          expect(recovered.diagnostics).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 5083 })]));
           if (violation) {
             expect(recovered.emitSkipped).toBe(true);
             expect(recovered.diagnostics).toEqual([
               expect.objectContaining({ jsiiCode: 4000, messageText: expect.stringContaining(violation) }),
             ]);
-            recovered = await recompile(() => writeFileSync(configPath, JSON.stringify(config)));
+            recovered = await watch.nextBuild(
+              (build) => !build.emitSkipped,
+              () => writeFileSync(configPath, JSON.stringify(config)),
+            );
           }
 
           expect(recovered.emitSkipped).toBe(false);
@@ -536,56 +492,30 @@ describe(Compiler, () => {
 
     test('"watch" mode', async () => {
       writeFileSync(join(sourceDir, tsconfigPath), JSON.stringify(tsconfigForNode18Strict(), null, 2));
+      writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
+      // Intentionally using lower case name - it should be case-insensitive
+      writeFileSync(join(sourceDir, 'readme.md'), '# Test Package');
 
+      const compiler = new Compiler({
+        projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
+        failOnWarnings: true,
+        typeScriptConfig: tsconfigPath,
+        validateTypeScriptConfig: TypeScriptConfigValidationRuleSet.STRICT,
+      });
+
+      const watch = await watchCompiler(compiler);
       try {
-        writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerA {}');
-        // Intentionally using lower case name - it should be case-insensitive
-        writeFileSync(join(sourceDir, 'readme.md'), '# Test Package');
+        const first = await watch.nextBuild();
+        expect(first.emitSkipped).toBeFalsy();
+        expect(assemblyHasType(sourceDir, 'jsii.MarkerA')).toBe(true);
 
-        const compiler = new Compiler({
-          projectInfo: _makeProjectInfo(sourceDir, 'index.d.ts'),
-          failOnWarnings: true,
-          typeScriptConfig: tsconfigPath,
-          validateTypeScriptConfig: TypeScriptConfigValidationRuleSet.STRICT,
-        });
-
-        let firstCompilation = true;
-        let onWatchClosed: () => void;
-        let onWatchFailed: (err: unknown) => void;
-        const watchClosed = new Promise<void>((ok, ko) => {
-          onWatchClosed = ok;
-          onWatchFailed = ko;
-        });
-        const watch = await compiler.watch({
-          nonBlocking: true,
-          // Ignore diagnostics reporting (not to pollute test console output)
-          reportDiagnostics: () => null,
-          // Ignore watch status reporting (not to pollute test console output)
-          reportWatchStatus: () => null,
-          // Verify everything goes according to plan
-          compilationComplete: (emitResult) => {
-            try {
-              expect(emitResult.emitSkipped).toBeFalsy();
-              const output = JSON.stringify(loadAssemblyFromPath(sourceDir));
-              if (firstCompilation) {
-                firstCompilation = false;
-                expect(output).toContain('"MarkerA"');
-                setTimeout(() => writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerB {}'), 1000);
-                return;
-              }
-              expect(output).toContain('"MarkerB"');
-              watch.close();
-              // Tell the test suite we're done here!
-              onWatchClosed();
-            } catch (e) {
-              watch.close();
-              onWatchFailed(e);
-            }
-          },
-        });
-        await watchClosed;
+        const second = await watch.nextBuild(
+          () => assemblyHasType(sourceDir, 'jsii.MarkerB'),
+          () => writeFileSync(join(sourceDir, 'index.ts'), 'export class MarkerB {}'),
+        );
+        expect(second.emitSkipped).toBeFalsy();
       } finally {
-        rmSync(sourceDir, { force: true, recursive: true });
+        watch.close();
       }
     }, 25_000);
   });
