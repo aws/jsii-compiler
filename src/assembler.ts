@@ -2131,7 +2131,8 @@ export class Assembler {
   /**
    * The fqns to register each exported type under. A type of this assembly gets its canonical fqn first, and then an
    * entry for each other module that exports it. A type of a dependency that a module re-exports (`export * from
-   * 'dependency'`) is registered under that module's fqn, while references to it still point at the dependency.
+   * 'dependency'`) is registered under that module's fqn. References to it point at the dependency, unless
+   * `_submoduleOwnsForeignType` says they resolve to that entry.
    */
   private _typeRegistrations(walk: ExportWalk): TypeRegistration[] {
     const registrations: TypeRegistration[] = [];
@@ -2144,10 +2145,20 @@ export class Assembler {
     for (const c of walk.foreignCandidates) {
       const fqn = `${c.prefix}.${c.sym.name}`;
       if (this._isVisitedExport(c.aliasDeclH) && !registrations.some((r) => r.fqn === fqn)) {
-        registrations.push({ sym: c.sym, name: c.sym.name, fqn, seq: c.seq, foreign: true });
+        const foreign = !this._submoduleOwnsForeignType(c);
+        registrations.push({ sym: c.sym, name: c.sym.name, fqn, seq: c.seq, foreign });
       }
     }
     return registrations;
+  }
+
+  /**
+   * Whether references to a dependency's type resolve to its entry in a submodule of this assembly. jsii on TypeScript
+   * 6 does this for a type that a submodule re-exports with `export * from 'dependency'` (aws-cdk-lib's
+   * `cloud_assembly_schema`), but not for `export { X } from 'dependency'` or for a re-export from the entry point.
+   */
+  private _submoduleOwnsForeignType(c: TypeExport): boolean {
+    return c.aliasDeclH == null && this.submoduleSymbols.has(c.prefix);
   }
 
   /**
@@ -2384,7 +2395,7 @@ export class Assembler {
    * (`class X {} export { X };`, or a member of an exported ambient namespace). A type exported only under another
    * name (`export { X as Z }`) is left out.
    *
-   * @param foreign whether the type belongs to a dependency. References to such a type do not resolve to this entry.
+   * @param foreign whether the type is a dependency's type that references do not resolve to this entry for.
    */
   private _registerType(sym: any, name: string, fqn: string, foreign = false): void {
     const isFirst = !this.typeFqnBySymbolId.has(sym.id);
