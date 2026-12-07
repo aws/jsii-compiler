@@ -775,3 +775,121 @@ describe('@example followed by an unrecognized tag', () => {
     expect(docs.stability).toBe(Stability.Stable);
   });
 });
+
+// ----------------------------------------------------------------------
+describe('lone @ before a non-letter character', () => {
+  test('keeps a lone @ before a non-letter as plain text in remarks', () => {
+    const assembly = compile(`
+      export interface Props {
+        /**
+         * Summary.
+         *
+         * - Allowed characters: + - = . _ : / @.
+         * - Tag keys are case sensitive.
+         */
+        readonly tags?: string;
+      }
+    `);
+
+    const iface = assembly.types!['testpkg.Props'] as spec.InterfaceType;
+    expect(iface.properties![0].docs).toEqual({
+      summary: 'Summary.',
+      remarks: '- Allowed characters: + - = . _ : / @.\n- Tag keys are case sensitive.',
+    });
+  });
+
+  test('preserves paragraph breaks and leading lone @ in comment body', () => {
+    const assembly = compile(`
+      export interface Props {
+        /**
+         * Summary.
+         *
+         * @. starts a new paragraph.
+         */
+        readonly withBlankLine?: string;
+
+        /**
+         * @. at the start of the comment.
+         */
+        readonly atStart?: string;
+      }
+    `);
+
+    const iface = assembly.types!['testpkg.Props'] as spec.InterfaceType;
+    expect(iface.properties!.find((p) => p.name === 'withBlankLine')!.docs).toEqual({
+      summary: 'Summary.',
+      remarks: '@. starts a new paragraph.',
+    });
+    expect(iface.properties!.find((p) => p.name === 'atStart')!.docs).toEqual({
+      summary: '@.',
+      remarks: 'at the start of the comment.',
+    });
+  });
+
+  test('handles consecutive lone @ occurrences followed by a real tag', () => {
+    const assembly = compile(`
+      export interface Props {
+        /**
+         * Summary.
+         *
+         * First @. then @, done.
+         * @default + - = @. and more
+         */
+        readonly value?: string;
+      }
+    `);
+
+    const iface = assembly.types!['testpkg.Props'] as spec.InterfaceType;
+    expect(iface.properties![0].docs).toEqual({
+      summary: 'Summary.',
+      remarks: 'First @. then @, done.',
+      default: '+ - = @. and more',
+    });
+  });
+
+  test('preserves inline {@link} after a lone @', () => {
+    const assembly = compile(`
+      export class Target {}
+      export interface Props {
+        /**
+         * Allowed: + - @. See {@link Target | target}.
+         */
+        readonly value?: string;
+      }
+    `);
+
+    const iface = assembly.types!['testpkg.Props'] as spec.InterfaceType;
+    expect(iface.properties![0].docs).toEqual({
+      summary: 'Allowed: + - @.',
+      remarks: 'See {@link Target | target}.',
+    });
+  });
+
+  test('reabsorbs lone @ inside a tag without body and inside @example', () => {
+    const assembly = compile(`
+      export class Foo {
+        /**
+         * Summary.
+         *
+         * @default
+         * @. fallback
+         * @example
+         * const pattern = '@.';
+         * // Allowed: / @.
+         * @decorator
+         * class Bar {}
+         * @stable
+         */
+        public bar(): void {}
+      }
+    `);
+
+    const cls = assembly.types!['testpkg.Foo'] as spec.ClassType;
+    expect(cls.methods![0].docs).toEqual({
+      summary: 'Summary.',
+      default: '@. fallback',
+      example: "const pattern = '@.';\n// Allowed: / @.\n@decorator\nclass Bar {}",
+      stability: Stability.Stable,
+    });
+  });
+});

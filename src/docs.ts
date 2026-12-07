@@ -61,14 +61,12 @@ const RECOGNIZED_TAGS: ReadonlySet<String> = new Set(Object.values(DocTag));
  * Parse all doc comments that apply to a symbol into JSIIDocs format
  */
 export function parseSymbolDocumentation(sym: ts.Symbol, typeChecker: ts.TypeChecker): DocsParsingResult {
-  const comment = rejoinMultilineInlineLinks(
-    documentationDisplayPartsToString(sym.getDocumentationComment(typeChecker)).trim(),
-    sym,
-  );
-  const tags = reabsorbExampleTags(sym);
+  const { commentParts, tags, sourceTags } = reabsorbEmptyNameTags(sym, sym.getDocumentationComment(typeChecker));
+  const comment = rejoinMultilineInlineLinks(documentationDisplayPartsToString(commentParts).trim(), sym);
+  const reabsorbedTags = reabsorbExampleTags(sym, tags, sourceTags);
 
   // Right here we'll just guess that the first declaration site is the most important one.
-  return parseDocParts(comment, tags);
+  return parseDocParts(comment, reabsorbedTags);
 }
 
 /**
@@ -501,16 +499,79 @@ function normalizeInlineLink(link: string): string {
 }
 
 /**
+ * TypeScript 6 treats a lone `@` followed by a non-letter character as a JSDoc tag with an
+ * empty name, truncating the preceding comment or tag and moving the rest into `custom[""]`.
+ * Reabsorb such empty-name tags back into the preceding comment or tag as plain text.
+ */
+function reabsorbEmptyNameTags(
+  symbol: ts.Symbol,
+  initialCommentParts: readonly ts.SymbolDisplayPart[],
+): {
+  commentParts: ts.SymbolDisplayPart[];
+  tags: ts.JSDocTagInfo[];
+  sourceTags: readonly ts.JSDocTag[] | undefined;
+} {
+  const rawTags = symbol.getJsDocTags();
+  if (!rawTags.some((tag) => tag.name === '')) {
+    return { commentParts: [...initialCommentParts], tags: rawTags, sourceTags: undefined };
+  }
+
+  const allSourceTags = symbol.getDeclarations()?.flatMap((declaration) => ts.getJSDocTags(declaration)) ?? [];
+  const aligned = allSourceTags.length === rawTags.length;
+
+  const commentParts: ts.SymbolDisplayPart[] = [...initialCommentParts];
+  const tags: ts.JSDocTagInfo[] = [];
+  const keptSourceTags: ts.JSDocTag[] | undefined = aligned ? [] : undefined;
+
+  for (const [index, tag] of rawTags.entries()) {
+    if (tag.name !== '') {
+      tags.push(tag);
+      keptSourceTags?.push(allSourceTags[index]);
+      continue;
+    }
+
+    const separator = separatorBeforeTag(aligned ? allSourceTags[index] : undefined);
+    const tail: ts.SymbolDisplayPart[] = [{ kind: 'text', text: '@' }, ...(tag.text ?? [])];
+
+    const previous = tags.at(-1);
+    if (previous) {
+      const prevParts = previous.text ?? [];
+      tags[tags.length - 1] = {
+        ...previous,
+        text: [...prevParts, ...(prevParts.length > 0 ? [{ kind: 'text', text: separator }] : []), ...tail],
+      };
+    } else {
+      if (commentParts.length > 0) {
+        commentParts.push({ kind: 'text', text: separator });
+      }
+      commentParts.push(...tail);
+    }
+  }
+
+  return { commentParts, tags, sourceTags: keptSourceTags };
+}
+
+function separatorBeforeTag(source: ts.JSDocTag | undefined): string {
+  const before = source?.getSourceFile().text.slice(0, source.getStart());
+  const leading = before?.match(/(?:[ \t]*\r?\n[ \t]*\*?|[ \t])+$/);
+  const newlines = (leading?.[0].match(/\n/g) ?? []).length;
+  return newlines > 0 ? '\n'.repeat(newlines) : ' ';
+}
+
+/**
  * Unrecognized tags that follow an '@ example' tag will be absorbed back into the example value
  *
  * The TypeScript parser by itself is naive and will start parsing a new tag there.
  *
  * We do this until we encounter a supported @ keyword.
  */
-function reabsorbExampleTags(symbol: ts.Symbol): ts.JSDocTagInfo[] {
-  const tags = symbol.getJsDocTags();
+function reabsorbExampleTags(
+  symbol: ts.Symbol,
+  tags: ts.JSDocTagInfo[],
+  preloadedSourceTags?: readonly ts.JSDocTag[],
+): ts.JSDocTagInfo[] {
   const result: ts.JSDocTagInfo[] = [];
-  let sourceTags: ts.JSDocTag[] | undefined;
+  let sourceTags = preloadedSourceTags;
 
   for (const [index, tag] of tags.entries()) {
     const previous = result.at(-1);
