@@ -670,7 +670,7 @@ describe('jsii --version', () => {
   test('prints the jsii and typescript versions', async () => {
     const result = await runCli(process.cwd(), '--version');
 
-    expect(result.stdout).toMatch(/^\d+\.\d+\.\d+ \(build .+\), typescript \d+\.\d+\.\d+/);
+    expect(result.stdout).toMatch(/^\d+\.\d+\.\d+\S* \(build .+\), typescript \d+\.\d+\.\d+/);
   });
 });
 
