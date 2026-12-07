@@ -363,9 +363,9 @@ function relabelLinksClosedOnLaterLineFromParts(comment: string, parts: readonly
     }
     linkOpener.lastIndex = searchFrom;
     const start = linkOpener.exec(comment)?.index ?? -1;
-    // The rendered label can hold more openers (a link carried over as text), each with its own `}`
+    // The rendered link is `{@link target | text}`: skip the `}`s inside its text, not one per opener
     let end = start;
-    for (let n = countLinkOpeners(part.text); end >= 0 && n >= 0; n--) {
+    for (let n = part.text.match(/\}/g)?.length ?? 0; end >= 0 && n >= 0; n--) {
       end = comment.indexOf('}', end + 1);
     }
     if (start < 0 || end < 0) {
@@ -453,6 +453,12 @@ function closeUnterminatedLinksFromParts(comment: string, parts: readonly ts.JSD
     const lineBreak = source.indexOf('\n');
     const next = parts[i + 1];
     const closedLater = next?.kind === ts.SyntaxKind.JSDocText && leakedCloseIndex(next.text) >= 0;
+    if (closedLater) {
+      // rejoinTruncatedLinksFromParts restored the links carried by this one; step over them
+      for (let n = countLinkOpeners(source) - 1; n > 0 && searchFrom > 0; n--) {
+        searchFrom = comment.indexOf('}', searchFrom) + 1;
+      }
+    }
     if (source.includes('}') || lineBreak < 0 || closedLater) {
       continue;
     }
