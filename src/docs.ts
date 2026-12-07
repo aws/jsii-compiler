@@ -339,12 +339,91 @@ function rejoinMultilineInlineLinks(comment: string, symbol: ts.Symbol): string 
       if (!ts.isJSDoc(jsdoc) || !Array.isArray(jsdoc.comment)) {
         continue;
       }
+      comment = relabelLinksClosedOnLaterLineFromParts(comment, jsdoc.comment);
       comment = rejoinTruncatedLinksFromParts(comment, jsdoc.comment);
       comment = closeUnterminatedLinksFromParts(comment, jsdoc.comment);
     }
   }
 
   return comment;
+}
+
+/**
+ * An unlabeled `{@link Foo` whose `}` is on a later line is not cut at the line break: TypeScript
+ * reads the next line as the label, including the `*` that starts it (`{@link Foo | * end}`).
+ *
+ * Rebuild such links from source without the leading `*` of each continuation line.
+ */
+function relabelLinksClosedOnLaterLineFromParts(comment: string, parts: readonly ts.JSDocComment[]): string {
+  const linkOpener = /\{@link(?:code|plain)?\b/g;
+  let searchFrom = 0;
+  for (const part of parts) {
+    if (!ts.isJSDocLinkLike(part)) {
+      continue;
+    }
+    linkOpener.lastIndex = searchFrom;
+    const start = linkOpener.exec(comment)?.index ?? -1;
+    // The rendered label can hold more openers (a link carried over as text), each with its own `}`
+    let end = start;
+    for (let n = countLinkOpeners(part.text); end >= 0 && n >= 0; n--) {
+      end = comment.indexOf('}', end + 1);
+    }
+    if (start < 0 || end < 0) {
+      break;
+    }
+    searchFrom = end + 1;
+
+    const source = part.getText();
+    if (!source.includes('\n') || !source.trimEnd().endsWith('}') || countLinkOpeners(source) !== 1) {
+      continue;
+    }
+    const replacement = labelInlineLink(joinJsdocLines(source));
+    comment = comment.slice(0, start) + replacement + comment.slice(end + 1);
+    searchFrom = start + replacement.length;
+  }
+  return comment;
+}
+
+/**
+ * Join JSDoc lines into one, dropping the `*` that starts each continuation line.
+ */
+function joinJsdocLines(text: string): string {
+  return text
+    .split('\n')
+    .map((line, index) => {
+      const trimmed = line.trim();
+      return index > 0 && trimmed.startsWith('*') ? trimmed.slice(1).trim() : trimmed;
+    })
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Format every `{@link target label}` in `text` as `{@link target | label}`, the way a link
+ * written on one line is rendered. Links that already have a `|`, or no label, are kept.
+ */
+function labelInlineLink(text: string): string {
+  return text.replace(/\{@(link|linkcode|linkplain)\s+([^\s|}]+)\s*([^}]*)\}/g, (link, tag, target, rest) => {
+    const label = rest.trim();
+    if (label === '') {
+      return `{@${tag} ${target}}`;
+    }
+    return label.startsWith('|') ? normalizeInlineLink(link) : `{@${tag} ${target} | ${label}}`;
+  });
+}
+
+/** The index of the last `{@link`, `{@linkcode` or `{@linkplain` that starts before `before`, or -1. */
+function lastLinkOpenerBefore(text: string, before: number): number {
+  let last = -1;
+  for (const match of text.slice(0, before).matchAll(/\{@link(?:code|plain)?\b/g)) {
+    last = match.index;
+  }
+  return last;
+}
+
+function countLinkOpeners(text: string): number {
+  return text.match(/\{@link(?:code|plain)?\b/g)?.length ?? 0;
 }
 
 /**
@@ -470,8 +549,26 @@ function rejoinTruncatedLinksFromParts(comment: string, parts: readonly ts.JSDoc
     if (leakedAt < 0) {
       continue;
     }
-    const linkStart = comment.lastIndexOf('{@', leakedAt);
+    // TypeScript can read a whole line holding another link opener as the label of an
+    // unlabeled link (`{@link Foo` / `more {@link Bar` / `end}`). The leaked `}` then closes
+    // that inner link, and the rendered text holds one more opener per carried link.
+    const source = part.getText();
+    const carriedLinks = countLinkOpeners(source) - 1;
+    let linkStart = comment.lastIndexOf('{@', leakedAt);
+    for (let n = carriedLinks; n > 0 && linkStart >= 0; n--) {
+      linkStart = lastLinkOpenerBefore(comment, linkStart);
+    }
     if (linkStart < searchFrom) {
+      continue;
+    }
+    if (carriedLinks > 0) {
+      // The outer link ends at its line break; the carried line and the leaked text follow it.
+      const lineBreak = source.indexOf('\n');
+      const outer = normalizeInlineLink(`${source.slice(0, lineBreak).trim()}}`);
+      const carried = labelInlineLink(joinJsdocLines(`\n${source.slice(lineBreak + 1)}\n${leaked}`));
+      const repaired = `${outer} ${carried}`;
+      comment = comment.slice(0, linkStart) + repaired + comment.slice(leakedAt + 1 + leaked.length);
+      searchFrom = linkStart + repaired.length;
       continue;
     }
     const repaired = formatInlineLinkFromSource(part);
