@@ -1379,7 +1379,20 @@ export class Assembler implements Emitter {
     const baseInterfaces = implementsClauses.map((clause) =>
       this._processBaseInterfaces(
         fqn,
-        clause.types.map((t) => this._getTypeFromTypeNode(t)),
+        clause.types.flatMap((t) => {
+          if (isErrorType(this._typeChecker.getTypeFromTypeNode(t))) {
+            // Mirrors `_reportUnresolvableExtends`: when TypeScript reports the error the build
+            // fails anyway and its diagnostic is enough (it is often not at this node), so the
+            // type is skipped without re-raising it here; when TypeScript did not report it (a
+            // suppressed error, or skipLibCheck hid a declaration-file error) fail closed with
+            // a pointed diagnostic instead of the internal "Unknown error" wrap.
+            if (!this._hasTypeScriptErrors()) {
+              this._diagnostics.push(JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.create(t, unresolvedTypeError(t)));
+            }
+            return [];
+          }
+          return [this._getTypeFromTypeNode(t)];
+        }),
       ),
     );
     for (const { interfaces } of baseInterfaces) {
