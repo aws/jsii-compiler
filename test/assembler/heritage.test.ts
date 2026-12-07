@@ -50,12 +50,26 @@ describe('JSII3005 type-model/type-used-as-interface', () => {
 });
 
 describe('unresolvable heritage clauses', () => {
-  test('a class implementing an unknown type fails with JSII9997', () => {
+  test('a class implementing an unknown type reports a jsii diagnostic at the heritage clause', () => {
     expect(compileForDiagnostics('export class Klass implements Unknown {}')).toEqual([
-      expect.stringMatching(
-        /^JSII9997: Unknown error: Unable to resolve type: {2}Unknown\. This typically happens if something is wrong with your dependency closure\./,
-      ),
       "TS2304: Cannot find name 'Unknown'.",
+      'JSII9005: Type "Unknown" in a heritage clause could not be resolved. This typically happens if something is wrong with your dependency closure.',
+    ]);
+  });
+
+  test('a class implementing an unknown type next to a known one reports only the unknown type', () => {
+    expect(
+      compileForDiagnostics(`
+        export interface IKnown {
+          readonly value: string;
+        }
+        export class Klass implements IKnown, Unknown {
+          public readonly value = 'value';
+        }
+      `),
+    ).toEqual([
+      "TS2304: Cannot find name 'Unknown'.",
+      'JSII9005: Type "Unknown" in a heritage clause could not be resolved. This typically happens if something is wrong with your dependency closure.',
     ]);
   });
 

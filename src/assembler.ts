@@ -1378,7 +1378,18 @@ export class Assembler implements Emitter {
     const baseInterfaces = implementsClauses.map((clause) =>
       this._processBaseInterfaces(
         fqn,
-        clause.types.map((t) => this._getTypeFromTypeNode(t)),
+        clause.types.flatMap((t) => {
+          const resolved = this._typeChecker.getTypeFromTypeNode(t);
+          if (isErrorType(resolved)) {
+            // An unresolvable base interface must fail the build even when the TypeScript
+            // error was suppressed (for example with @ts-ignore), so this is reported as
+            // a jsii error pointing at the heritage clause, instead of throwing the
+            // internal JSII9997 "Unknown error".
+            this._diagnostics.push(JsiiDiagnostic.JSII_9005_UNRESOLVEABLE_HERITAGE_TYPE.create(t, t.getText()));
+            return [];
+          }
+          return [resolved];
+        }),
       ),
     );
     for (const { interfaces } of baseInterfaces) {
@@ -1556,19 +1567,6 @@ export class Assembler implements Emitter {
     this._verifyNoStaticMixing(jsiiType, type.symbol.valueDeclaration ?? type.symbol.declarations?.[0]);
 
     return _sortMembers(jsiiType);
-  }
-
-  /**
-   * Use the TypeChecker's getTypeFromTypeNode, but throw a descriptive error if it fails
-   */
-  private _getTypeFromTypeNode(t: ts.TypeNode) {
-    const type = this._typeChecker.getTypeFromTypeNode(t);
-    if (isErrorType(type)) {
-      throw new JsiiError(
-        `Unable to resolve type: ${t.getFullText()}. This typically happens if something is wrong with your dependency closure.`,
-      );
-    }
-    return type;
   }
 
   /**

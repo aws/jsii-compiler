@@ -852,6 +852,13 @@ export class JsiiDiagnostic implements ts.Diagnostic {
     name: 'miscellaneous/unable-to-compute-signature',
   });
 
+  public static readonly JSII_9005_UNRESOLVEABLE_HERITAGE_TYPE = Code.error({
+    code: 9005,
+    formatter: (typeName: string) =>
+      `Type "${typeName}" in a heritage clause could not be resolved. This typically happens if something is wrong with your dependency closure.`,
+    name: 'miscellaneous/unresolveable-heritage-type',
+  });
+
   public static readonly JSII_9996_UNNECESSARY_TOKEN = Code.message({
     code: 9996,
     formatter: () => 'Unnecessary token, consider removing it',
