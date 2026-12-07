@@ -334,12 +334,23 @@ function rejoinMultilineInlineLinks(comment: string, symbol: ts.Symbol): string 
     return comment;
   }
 
+  const jsdocParts = (symbol.getDeclarations() ?? []).flatMap((declaration) =>
+    ts
+      .getJSDocCommentsAndTags(declaration)
+      .flatMap((jsdoc) => (ts.isJSDoc(jsdoc) && Array.isArray(jsdoc.comment) ? [jsdoc.comment] : [])),
+  );
+  // The comment holds the doc of each declaration in turn (a getter and its setter):
+  // relabel each one's links after those of the declarations before it.
+  let from = 0;
+  for (const parts of jsdocParts) {
+    [comment, from] = relabelLinksClosedOnLaterLineFromParts(comment, parts, from);
+  }
+
   for (const declaration of symbol.getDeclarations() ?? []) {
     for (const jsdoc of ts.getJSDocCommentsAndTags(declaration)) {
       if (!ts.isJSDoc(jsdoc) || !Array.isArray(jsdoc.comment)) {
         continue;
       }
-      comment = relabelLinksClosedOnLaterLineFromParts(comment, jsdoc.comment);
       comment = rejoinTruncatedLinksFromParts(comment, jsdoc.comment);
       comment = closeUnterminatedLinksFromParts(comment, jsdoc.comment);
     }
@@ -354,9 +365,13 @@ function rejoinMultilineInlineLinks(comment: string, symbol: ts.Symbol): string 
  *
  * Rebuild such links from source without the leading `*` of each continuation line.
  */
-function relabelLinksClosedOnLaterLineFromParts(comment: string, parts: readonly ts.JSDocComment[]): string {
+function relabelLinksClosedOnLaterLineFromParts(
+  comment: string,
+  parts: readonly ts.JSDocComment[],
+  from: number,
+): [string, number] {
   const linkOpener = /\{@link(?:code|plain)?\b/g;
-  let searchFrom = 0;
+  let searchFrom = from;
   for (const part of parts) {
     if (!ts.isJSDocLinkLike(part)) {
       continue;
@@ -381,7 +396,7 @@ function relabelLinksClosedOnLaterLineFromParts(comment: string, parts: readonly
     comment = comment.slice(0, start) + replacement + comment.slice(end + 1);
     searchFrom = start + replacement.length;
   }
-  return comment;
+  return [comment, searchFrom];
 }
 
 /**

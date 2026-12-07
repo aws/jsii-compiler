@@ -654,6 +654,38 @@ test('repairs the links after an unlabeled {@link} that carries another link ope
 });
 
 // ----------------------------------------------------------------------
+test('keeps the links of a getter doc when the setter doc has an unlabeled multiline {@link}', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    export class Foo {
+      private _x = 1;
+
+      /**
+       * A {@link Foo | lbl} ok.
+       */
+      public get x(): number {
+        return this._x;
+      }
+
+      /**
+       * B {@link Bar
+       * y}.
+       */
+      public set x(v: number) {
+        this._x = v;
+      }
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.properties![0].docs).toEqual({
+    summary: 'A {@link Foo | lbl} ok.',
+    remarks: 'B {@link Bar | y}.',
+  });
+});
+
+// ----------------------------------------------------------------------
 test('renders {@link} in docs of a property declared through a constructor parameter', () => {
   const assembly = compile(`
     export class Foo {
