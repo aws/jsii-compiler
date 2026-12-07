@@ -65,7 +65,7 @@ describe('a submodule that re-exports a dependency with "export *"', () => {
   const compile = (subSource: string) =>
     TestWorkspace.withWorkspace((ws) => {
       ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
-      return compileJsiiForTest(
+      const result = compileJsiiForTest(
         {
           'index.ts': `
             import { Foreign } from 'dependency';
@@ -84,6 +84,10 @@ describe('a submodule that re-exports a dependency with "export *"', () => {
           captureDiagnostics: true,
         },
       );
+      if (result.type !== 'success') {
+        throw new Error('The compilation failed');
+      }
+      return result;
     });
   const returnFqn = (assembly: spec.Assembly, type: string, method: string) => {
     const klass = assembly.types![type] as spec.ClassType;
