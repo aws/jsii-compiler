@@ -1261,7 +1261,7 @@ export class Assembler implements Emitter {
       jsiiType.abstract = true;
     }
 
-    this._assertExtendsResolvable(classDeclaration);
+    this._reportUnresolvableExtends(classDeclaration);
     const erasedBases = new Array<ts.BaseType>();
     for (let base of type.getBaseTypes() ?? []) {
       if (jsiiType.base) {
@@ -1571,20 +1571,40 @@ export class Assembler implements Emitter {
   }
 
   /**
-   * Fail like `_getTypeFromTypeNode` if an `extends` type cannot be resolved. TypeScript leaves such a type out of
-   * `getBaseTypes()`, so when its error is suppressed it would otherwise be dropped from the assembly silently.
+   * Report an `extends` type that cannot be resolved. TypeScript leaves such a type out of `getBaseTypes()`, so when
+   * its error is suppressed (or hidden in a declaration file by `skipLibCheck`) it would otherwise be dropped from the
+   * assembly silently. When TypeScript does report an error there, that error is enough.
    */
-  private _assertExtendsResolvable(decl: ts.ClassLikeDeclaration | ts.InterfaceDeclaration) {
+  private _reportUnresolvableExtends(decl: ts.ClassLikeDeclaration | ts.InterfaceDeclaration) {
     for (const clause of decl.heritageClauses ?? []) {
       if (clause.token !== ts.SyntaxKind.ExtendsKeyword) {
         continue;
       }
       for (const t of clause.types) {
-        if (isErrorType(this._typeChecker.getTypeAtLocation(t))) {
-          throw unresolvedTypeError(t);
+        // `extends null` declares a class without a base
+        if (t.expression.kind === ts.SyntaxKind.NullKeyword) {
+          continue;
+        }
+        if (isErrorType(this._typeChecker.getTypeAtLocation(t)) && !this._hasTypeScriptErrorAt(t)) {
+          this._diagnostics.push(
+            JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.create(
+              t,
+              new Error(
+                `Unable to resolve type: ${t.getText()}. This typically happens if something is wrong with your dependency closure.`,
+              ),
+            ),
+          );
         }
       }
     }
+  }
+
+  private _hasTypeScriptErrorAt(node: ts.Node) {
+    const start = node.getStart();
+    const end = node.getEnd();
+    return this.program
+      .getSemanticDiagnostics(node.getSourceFile())
+      .some((d) => d.category === ts.DiagnosticCategory.Error && d.start != null && d.start >= start && d.start < end);
   }
 
   /**
@@ -2009,7 +2029,7 @@ export class Assembler implements Emitter {
 
     for (const decl of type.symbol.declarations ?? []) {
       if (ts.isInterfaceDeclaration(decl)) {
-        this._assertExtendsResolvable(decl);
+        this._reportUnresolvableExtends(decl);
       }
     }
     const { interfaces, erasedBases } = this._processBaseInterfaces(fqn, type.getBaseTypes());

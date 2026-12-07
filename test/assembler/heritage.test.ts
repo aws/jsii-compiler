@@ -59,6 +59,24 @@ describe('unresolvable heritage clauses', () => {
     ]);
   });
 
+  test('a class extending an unknown type reports only the TypeScript error', () => {
+    expect(compileForDiagnostics('export class Klass extends Unknown {}')).toEqual([
+      "TS2304: Cannot find name 'Unknown'.",
+    ]);
+  });
+
+  test('an interface extending an unknown type reports only the TypeScript error', () => {
+    expect(compileForDiagnostics('export interface IKlass extends Unknown { readonly value: string; }')).toEqual([
+      "TS2304: Cannot find name 'Unknown'.",
+    ]);
+  });
+
+  test('a class extending null compiles without a base', () => {
+    const result = compileJsiiForTest('export class Klass extends null {}');
+
+    expect(result.assembly.types!['testpkg.Klass']).not.toHaveProperty('base');
+  });
+
   describe('that TypeScript does not report', () => {
     /**
      * Asserts that the build fails with a jsii error and writes no assembly.
