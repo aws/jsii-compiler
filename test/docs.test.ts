@@ -314,6 +314,49 @@ test('can add arbitrary tags', () => {
 });
 
 // ----------------------------------------------------------------------
+test('a lone @ that starts no tag stays in the text (#3444)', () => {
+  const assembly = compile(`
+    /**
+     * Summary.
+     *
+     * - Allowed characters: + - = . _ : / @.
+     * - Tag keys are case sensitive.
+     */
+    export interface Props {
+      readonly tags?: string;
+    }
+  `);
+
+  // TypeScript starts a tag at an '@' that is not followed by a letter, which used to cut the text short
+  // and file the rest under a tag named "". TypeScript 7 keeps the text as written.
+  expect(assembly.types!['testpkg.Props'].docs).toEqual({
+    summary: 'Summary.',
+    remarks: '- Allowed characters: + - = . _ : / @.\n- Tag keys are case sensitive.',
+  });
+});
+
+// ----------------------------------------------------------------------
+test('a lone @ before a non-letter does not swallow the tags after it (#3444)', () => {
+  const assembly = compile(`
+    /**
+     * Summary.
+     *
+     * - Allowed characters: @, . and /.
+     * @see https://example.com/
+     */
+    export interface Props {
+      readonly tags?: string;
+    }
+  `);
+
+  expect(assembly.types!['testpkg.Props'].docs).toEqual({
+    summary: 'Summary.',
+    remarks: '- Allowed characters: @, . and /.',
+    see: 'https://example.com/',
+  });
+});
+
+// ----------------------------------------------------------------------
 test('stability is inherited from parent type', () => {
   const stabilities = [
     ['@deprecated Not good no more', Stability.Deprecated],

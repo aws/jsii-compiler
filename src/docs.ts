@@ -132,10 +132,33 @@ function formatCombinedLinkText(text: string): string {
   return `${text.slice(0, space)} | ${label}`;
 }
 
+/**
+ * Put a lone `@` back into the text it came from.
+ *
+ * TypeScript starts a JSDoc tag at an `@` that is not followed by a letter, so ordinary prose such as
+ * `- Allowed characters: + - = . _ : / @.` ends the text it is written in: everything after that `@`
+ * becomes the text of a tag with an empty name, named `""` in the assembly. TypeScript 7 keeps such an
+ * `@` as text, so read it the same way here and only real tags are left.
+ */
+function rejoinLoneAts(comments: string | undefined, tags: ts.JSDocTagInfo[]): [string | undefined, ts.JSDocTagInfo[]] {
+  const loneAts = tags.filter((tag) => tag.name === '');
+  if (loneAts.length === 0) {
+    return [comments, tags];
+  }
+  const text = loneAts.map((tag) => `@${documentationDisplayPartsToString(tag.text)}`).join('');
+  // TypeScript drops the whitespace in front of the '@' with the rest of the line's edges, so put one back
+  // unless the text already ends with some: prose writes ' / @.', never '/@.'.
+  const before = comments ?? '';
+  const space = before !== '' && !/\s$/.test(before) ? ' ' : '';
+  return [before + space + text, tags.filter((tag) => tag.name !== '')];
+}
+
 function parseDocParts(comments: string | undefined, tags: ts.JSDocTagInfo[]): DocsParsingResult {
   const diagnostics = new Array<string>();
   const docs: spec.Docs = {};
   const hints: TypeSystemHints = {};
+
+  [comments, tags] = rejoinLoneAts(comments, tags);
 
   [docs.summary, docs.remarks] = splitSummary(comments);
 
