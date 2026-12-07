@@ -83,8 +83,15 @@ describe('unresolvable heritage clauses', () => {
      *
      * This deliberately does not pin the diagnostic code or message.
      */
-    function expectBuildFailure(source: { 'index.ts': string; [name: string]: string }) {
+    function expectBuildFailure(
+      source: { 'index.ts': string; [name: string]: string },
+      declarations: Record<string, string> = {},
+    ) {
       TestWorkspace.withWorkspace((ws) => {
+        // Written next to the sources instead of passed as sources, so a passing build does not look for their .js
+        for (const [name, content] of Object.entries(declarations)) {
+          fs.writeFileSync(path.join(ws.rootDirectory, name), content);
+        }
         const result = compileJsiiForTest(source, { captureDiagnostics: true, compilationDirectory: ws.rootDirectory });
 
         expect(result.type).toBe('failure');
@@ -154,23 +161,46 @@ describe('unresolvable heritage clauses', () => {
     );
 
     test('a class extending a type that is unresolved in a declaration file (skipLibCheck)', () => {
-      expectBuildFailure({
-        'dep.d.ts': "export { Foo } from 'not-installed-pkg';",
-        'index.ts': `
+      expectBuildFailure(
+        {
+          'index.ts': `
           import { Foo } from './dep';
           export class Klass extends Foo { public readonly value = 'value'; }
         `,
-      });
+        },
+        { 'dep.d.ts': "export { Foo } from 'not-installed-pkg';" },
+      );
+    });
+
+    test('reports the unresolved type at its location and keeps checking other types', () => {
+      const result = compileJsiiForTest(
+        {
+          'index.ts': `
+          export class Klass extends
+            // @ts-expect-error
+            Unknown {}
+          export * from './other';
+        `,
+          'other.ts': 'export class Generic<T> { public value?: T; }',
+        },
+        { captureDiagnostics: true },
+      );
+
+      const jsiiErrors = result.diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic).filter((d) => d.jsiiCode > 3);
+      expect(jsiiErrors.map((d) => d.jsiiCode).sort()).toEqual([1006, 9997]);
+      expect(jsiiErrors.find((d) => d.jsiiCode === 9997)?.file?.fileName).toMatch(/index\.ts$/);
     });
 
     test('an interface extending a type that is unresolved in a declaration file (skipLibCheck)', () => {
-      expectBuildFailure({
-        'dep.d.ts': "export { IFoo } from 'not-installed-pkg';",
-        'index.ts': `
+      expectBuildFailure(
+        {
+          'index.ts': `
           import { IFoo } from './dep';
           export interface IKlass extends IFoo { readonly value: string; }
         `,
-      });
+        },
+        { 'dep.d.ts': "export { IFoo } from 'not-installed-pkg';" },
+      );
     });
   });
 });
