@@ -81,6 +81,7 @@ describe('compileJsiiForTest', () => {
 
       expect(result.type).toBe('success');
       expect(result.assembly.types).toBeDefined();
+      expect(result.files['dep.d.ts']).toBe('export interface IDep { readonly value: string; }');
     });
   });
 });

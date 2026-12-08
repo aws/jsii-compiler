@@ -168,9 +168,15 @@ export function compileJsiiForTest<O extends TestCompilationOptions>(
     const assembly = loadAssemblyFromPath(process.cwd(), false, ASSEMBLY_FEATURES_SUPPORTED);
     const files: Record<string, string> = {};
 
-    // Declaration files are not emitted, so they have no output files of their own.
-    const emittedSources = Object.keys(source).filter((filename) => !filename.endsWith('.d.ts'));
-    for (const filename of emittedSources) {
+    for (const filename of Object.keys(source)) {
+      if (filename.endsWith('.d.ts')) {
+        // Declaration sources are not emitted. Return them as-is, next to the emitted
+        // declarations that import them, so addDependency() installs them too.
+        const declFile = projectInfo.tsc?.outDir ? path.join(projectInfo.tsc.outDir, filename) : filename;
+        files[declFile] = source[filename];
+        continue;
+      }
+
       let jsFile = filename.replace(/\.ts$/, '.js');
       let dtsFile = filename.replace(/\.ts$/, '.d.ts');
       if (projectInfo.tsc?.outDir && filename !== 'README.md') {
