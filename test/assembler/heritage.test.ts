@@ -50,11 +50,8 @@ describe('JSII3005 type-model/type-used-as-interface', () => {
 });
 
 describe('unresolvable heritage clauses', () => {
-  test('a class implementing an unknown type fails with JSII9997', () => {
+  test('a class implementing an unknown type reports only the TypeScript error', () => {
     expect(compileForDiagnostics('export class Klass implements Unknown {}')).toEqual([
-      expect.stringMatching(
-        /^JSII9997: Unknown error: Unable to resolve type: {2}Unknown\. This typically happens if something is wrong with your dependency closure\./,
-      ),
       "TS2304: Cannot find name 'Unknown'.",
     ]);
   });
@@ -136,6 +133,28 @@ describe('unresolvable heritage clauses', () => {
           export class Klass implements IFoo, IKnown { public readonly value = 'value'; }
         `,
       });
+    });
+
+    test('reports an unresolved implements type at its location and keeps checking other types', () => {
+      const result = compileJsiiForTest(
+        {
+          'index.ts': `
+          export interface IKnown { readonly value: string; }
+          export class Klass implements
+            // @ts-expect-error
+            Unknown, IKnown {
+            public readonly value = 'value';
+          }
+          export * from './other';
+        `,
+          'other.ts': 'export class Generic<T> { public value?: T; }',
+        },
+        { captureDiagnostics: true },
+      );
+
+      const jsiiErrors = result.diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic).filter((d) => d.jsiiCode > 3);
+      expect(jsiiErrors.map((d) => d.jsiiCode).sort()).toEqual([1006, 9997]);
+      expect(jsiiErrors.find((d) => d.jsiiCode === 9997)?.file?.fileName).toMatch(/index\.ts$/);
     });
 
     test.each(['@ts-expect-error', '@ts-ignore'])(
