@@ -379,6 +379,30 @@ test('a lone @ rejoins the text with the line breaks it had in the source (#3444
 });
 
 // ----------------------------------------------------------------------
+test('an @ followed by whitespace at the start of a line still starts a tag (#3444)', () => {
+  const assembly = compile(`
+    export class Foo {
+      /**
+       * Does things.
+       * @returns the value
+       * @ note
+       */
+      public bar(): string {
+        return 'x';
+      }
+    }
+  `);
+
+  // TypeScript 7 also reads this '@' as a tag, so it is not text to give back.
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.methods![0].docs).toEqual({
+    summary: 'Does things.',
+    returns: 'the value',
+    custom: { '': 'note' },
+  });
+});
+
+// ----------------------------------------------------------------------
 test('two lone @s keep the whitespace that was between them (#3444)', () => {
   const assembly = compile(`
     /**

@@ -150,15 +150,17 @@ function formatCombinedLinkText(text: string): string {
 function rejoinLoneAts(
   comments: string,
   tags: ts.JSDocTagInfo[],
-  separators: Map<ts.JSDocTagInfo, string>,
+  separators: Map<ts.JSDocTagInfo, string | undefined>,
 ): [string, ts.JSDocTagInfo[]] {
   const result: ts.JSDocTagInfo[] = [];
   for (const tag of tags) {
-    if (tag.name !== '') {
+    const separator = separators.has(tag) ? separators.get(tag) : ' ';
+    // TypeScript 7 still starts a tag at an '@' followed by whitespace, so leave that one a tag.
+    if (tag.name !== '' || separator === undefined) {
       result.push(tag);
       continue;
     }
-    const at = `${separators.get(tag) ?? ' '}@`;
+    const at = `${separator}@`;
     const previous = result.at(-1);
     if (previous) {
       result[result.length - 1] = {
@@ -181,13 +183,22 @@ function rejoinLoneAts(
  * one, as the newlines it contains (a blank line stays a blank line), or a single space when the
  * `@` was written inline. Only available when the declarations' tags and the symbol's tags line up.
  */
-function loneAtSeparators(symbol: ts.Symbol, tags: ts.JSDocTagInfo[]): Map<ts.JSDocTagInfo, string> {
-  const separators = new Map<ts.JSDocTagInfo, string>();
+function loneAtSeparators(symbol: ts.Symbol, tags: ts.JSDocTagInfo[]): Map<ts.JSDocTagInfo, string | undefined> {
+  const separators = new Map<ts.JSDocTagInfo, string | undefined>();
   const sourceTags = symbol.getDeclarations()?.flatMap((d) => ts.getJSDocTags(d)) ?? [];
   if (sourceTags.length === tags.length) {
-    for (const [i, tag] of tags.entries()) tag.name === '' && separators.set(tag, separatorBefore(sourceTags[i]));
+    for (const [i, tag] of tags.entries()) {
+      if (tag.name === '') {
+        separators.set(tag, startsTag(sourceTags[i]) ? undefined : separatorBefore(sourceTags[i]));
+      }
+    }
   }
   return separators;
+}
+
+/** Whether the `@` of an empty-named tag is followed by whitespace or ends the comment. */
+function startsTag(tag: ts.JSDocTag): boolean {
+  return /^(?:\s|\*\/|$)/.test(tag.getSourceFile().text.slice(tag.getStart() + 1, tag.getStart() + 3));
 }
 
 function separatorBefore(tag: ts.JSDocTag): string {
@@ -212,7 +223,7 @@ function loneAtsAfterParamTag(symbol: ts.Symbol): string {
   for (const paramTag of ts.getJSDocParameterTags(declaration)) {
     const siblings: readonly ts.JSDocTag[] = ts.isJSDoc(paramTag.parent) ? paramTag.parent.tags ?? [] : [];
     for (const next of siblings.slice(siblings.indexOf(paramTag) + 1)) {
-      if (next.tagName.text !== '') {
+      if (next.tagName.text !== '' || startsTag(next)) {
         break;
       }
       text += `${separatorBefore(next)}@${ts.getTextOfJSDocComment(next.comment) ?? ''}`;
