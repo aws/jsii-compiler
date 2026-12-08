@@ -329,7 +329,7 @@ function lastLinkOpener(text: string): number {
  * `rejoined` says so: TypeScript 7 renders such a link wrongly, and the raw comment is used instead.
  *
  * @param keepStar keep the `*` of the next line in the label of an unlabeled link over two lines, as main does in
- *   some docs (https://github.com/aws/jsii-compiler/issues/3468)
+ *   some docs (https://github.com/aws/jsii-compiler/issues/3465)
  */
 function rawDocComment(
   lines: readonly string[],
@@ -4478,7 +4478,7 @@ export class Assembler {
   private _withInheritedDocText(own: any, baseSym: any, sym: any): any {
     const baseText = String(this._docCommentWithLinks(baseSym) ?? '').trim();
     // @TODO(NEXT): main keeps the `*` in the own doc's links when the base doc has a link; drop `keepStar` once main
-    // is fixed (https://github.com/aws/jsii-compiler/issues/3468)
+    // is fixed (https://github.com/aws/jsii-compiler/issues/3465)
     const ownText = String(this._docCommentWithLinks(sym, /\{@link/.test(baseText)) ?? '').trim();
     const { summary, remarks } = this._splitSummary(`${baseText}\n${ownText}`);
     const { summary: _summary, remarks: _remarks, ...tags } = own;
