@@ -586,6 +586,180 @@ test('closes a second {@link} carried over as the label of an unterminated {@lin
 });
 
 // ----------------------------------------------------------------------
+test('does not keep the "*" of the next line in the label of an unlabeled multiline {@link}', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    /**
+     * Use {@link Bar
+     * the bar} to start.
+     *
+     * Then call {@link Foo.go | go
+     * with} {@link Bar
+     * a bar}, or {@link Bar
+     * read {@link Foo
+     * the docs}.
+     */
+    export class Foo {
+      /**
+       * Runs {@link Bar
+       * once}.
+       */
+      public go() {}
+
+      /**
+       * See {@linkcode Bar
+       * the code}.
+       */
+      public readonly name: string = 'x';
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.docs).toEqual({
+    summary: 'Use {@link Bar | the bar} to start.',
+    remarks: 'Then call {@link Foo.go | go with} {@link Bar | a bar}, or {@link Bar} read {@link Foo | the docs}.',
+  });
+  expect(classType.methods![0].docs?.summary).toBe('Runs {@link Bar | once}.');
+  expect(classType.properties![0].docs?.summary).toBe('See {@linkcode Bar | the code}.');
+});
+
+// ----------------------------------------------------------------------
+test('repairs the links after an unlabeled {@link} that carries another link opener', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    /**
+     * One {@link Foo
+     * more {@link Bar
+     * end} then {@link Foo
+     * tail.
+     */
+    export class Foo {
+      /**
+       * See {@link Foo
+       * one {@link Bar
+       * two {@link Foo
+       * end}.
+       */
+      public go() {}
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.docs).toEqual({
+    summary: 'One {@link Foo} more {@link Bar | end} then {@link Foo} tail.',
+  });
+  expect(classType.methods![0].docs?.summary).toBe('See {@link Foo} one {@link Bar} two {@link Foo | end}.');
+});
+
+// ----------------------------------------------------------------------
+test('keeps the links of a getter doc when the setter doc has an unlabeled multiline {@link}', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    export class Foo {
+      private _x = 1;
+
+      /**
+       * A {@link Foo | lbl} ok.
+       */
+      public get x(): number {
+        return this._x;
+      }
+
+      /**
+       * B {@link Bar
+       * y}.
+       */
+      public set x(v: number) {
+        this._x = v;
+      }
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.properties![0].docs).toEqual({
+    summary: 'A {@link Foo | lbl} ok.',
+    remarks: 'B {@link Bar | y}.',
+  });
+});
+
+// ----------------------------------------------------------------------
+test('keeps the links of an inherited doc when the own doc has an unlabeled multiline {@link}', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    export interface IThing {
+      /**
+       * A {@link Bar | lbl} ok.
+       */
+      readonly x: number;
+    }
+
+    export class Foo implements IThing {
+      /**
+       * B {@link Bar
+       * y}.
+       * @inheritDoc
+       */
+      public readonly x = 1;
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.properties![0].docs?.summary).toBe('A {@link Bar | lbl} ok.');
+});
+
+// ----------------------------------------------------------------------
+// https://github.com/aws/jsii-compiler/issues/3409
+describe('a link without a label that is closed on a later line', () => {
+  function summaryOf(comment: string): string | undefined {
+    const assembly = compile(`${comment}\nexport class Subject {}`);
+    return assembly.types!['testpkg.Subject'].docs?.summary;
+  }
+
+  test('drops the "*" of the next line from the label', () => {
+    expect(summaryOf('/**\n * See {@link Foo\n * end}.\n */')).toBe('See {@link Foo | end}.');
+  });
+
+  test('drops the "*" of the next line from the label of a second link', () => {
+    expect(summaryOf('/**\n * See {@link Foo | lbl\n * more {@link Bar\n * end}.\n */')).toBe(
+      'See {@link Foo | lbl} more {@link Bar | end}.',
+    );
+  });
+
+  test('closes the first link at the line break when the next line opens a link closed later', () => {
+    expect(summaryOf('/**\n * See {@link Foo\n * more {@link Bar\n * end}.\n */')).toBe(
+      'See {@link Foo} more {@link Bar | end}.',
+    );
+  });
+
+  test('drops the "*" for an unresolved target, {@linkcode} and {@linkplain}', () => {
+    expect(
+      summaryOf('/**\n * See {@link Nope\n * end} and {@linkcode Foo\n * code} and {@linkplain Bar\n * plain}.\n */'),
+    ).toBe('See {@link Nope | end} and {@linkcode Foo | code} and {@linkplain Bar | plain}.');
+  });
+
+  test('keeps the links before and after the repaired one in place', () => {
+    expect(
+      summaryOf('/**\n * One {@link Foo\n * a} two {@link Bar | b} three {@link Foo\n * c} four {@link Subject}.\n */'),
+    ).toBe('One {@link Foo | a} two {@link Bar | b} three {@link Foo | c} four {@link Subject}.');
+    expect(summaryOf('/**\n * Uses {@code x} then {@link Foo\n * end} ok.\n */')).toBe(
+      'Uses {@code x} then {@link Foo | end} ok.',
+    );
+  });
+
+  test('repairs every link that follows a link closed at the line break', () => {
+    expect(
+      summaryOf(
+        '/**\n * See {@link Foo\n * more {@link Bar\n * end} then {@link Foo | x\n * y} and {@link Bar\n * z}.\n */',
+      ),
+    ).toBe('See {@link Foo} more {@link Bar | end} then {@link Foo | x y} and {@link Bar | z}.');
+  });
+});
+
+// ----------------------------------------------------------------------
 describe('@example followed by an unrecognized tag', () => {
   test('preserves the decorator and the code that follows it', () => {
     const assembly = compile(`
