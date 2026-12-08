@@ -88,6 +88,8 @@ export interface AssemblerOptions {
   readonly tscOutDir?: string;
   /** Whether the assembly is compressed (only for the log line; the file is written by the compiler). */
   readonly compressAssembly?: boolean;
+  /** Whether TypeScript reports an error anywhere in the program. It waits for the type check when that is still running. */
+  readonly hasTypeScriptErrors: () => boolean;
 }
 
 interface RegisteredType {
@@ -325,8 +327,11 @@ function lastLinkOpener(text: string): number {
  * The comment part of a JSDoc block, the lines before its first tag. TypeScript ends a `{@link}` at a line break and
  * leaks the rest of its label as text. So a label that goes on to the next line is put back on one line, and
  * `rejoined` says so: TypeScript 7 renders such a link wrongly, and the raw comment is used instead.
+ *
+ * @param keepStar keep the `*` of the next line in the label of an unlabeled link over two lines, as main does in
+ *   some docs (https://github.com/aws/jsii-compiler/issues/3468)
  */
-function rawDocComment(lines: readonly string[]): { text: string; rejoined: boolean } {
+function rawDocComment(lines: readonly string[], keepStar = false): { text: string; rejoined: boolean } {
   const commentLines: string[] = [];
   for (const line of lines) {
     if (/^@/.test(line)) {
@@ -335,27 +340,17 @@ function rawDocComment(lines: readonly string[]): { text: string; rejoined: bool
     commentLines.push(line);
   }
   let rejoined = false;
-  // An unlabeled link whose next line opens a second link that is closed on the line after that. Main garbles this:
-  // it repeats the first link's target and the second line, and leaves the first link open (#3409).
-  const garbled = commentLines
-    .join('\n')
-    .replace(
-      /\{@(link|linkcode|linkplain)\s+([^\s{}|]+)\n([^\n{}]*)(\{@(?:link|linkcode|linkplain)\b[^\n{}]*)\n([^\n{}]*)\}/g,
-      (_, kind: string, target: string, before: string, opener: string, closing: string) => {
-        rejoined = true;
-        return `{@${kind} ${target} | * ${before}{@${kind} ${target} ${before}${opener} ${closing}}`;
-      },
-    );
-  const text = garbled.replace(/\{@(?:link|linkcode|linkplain)\b[^{}]*\n[^{}]*\}/g, (link) => {
+  const text = commentLines.join('\n').replace(/\{@(?:link|linkcode|linkplain)\b[^{}]*\n[^{}]*\}/g, (link) => {
     rejoined = true;
-    const joined = link.replace(/\s*\n\s*/g, ' ').replace(/\s+\}$/, '}');
-    // A link with only its target on the first line, closed on the next line, keeps the `*` of that line in its label
-    // on main (https://github.com/aws/jsii-compiler/issues/3409).
-    // shortcut: only a link over two lines; a longer one is joined without the `*`, add it if main differs there too.
     const [first, ...rest] = link.split('\n');
-    return rest.length === 1 && /^\{@\w+\s+\S+\s*$/.test(first)
-      ? `${first.trim()} * ${joined.slice(first.trim().length + 1)}`
-      : joined;
+    if (keepStar && rest.length === 1 && /^\{@\w+\s+\S+\s*$/.test(first)) {
+      return `${first.trim()} | * ${rest[0].trim()}`;
+    }
+    // As on main, the label of the joined link follows a `|`, as if the link was written on one line.
+    return link
+      .replace(/\s*\n\s*/g, ' ')
+      .replace(/\s+\}$/, '}')
+      .replace(/^(\{@\w+\s+[^\s|}]+)\s+([^\s|}][^}]*)\}$/, '$1 | $2}');
   });
   return { text, rejoined };
 }
@@ -1371,17 +1366,23 @@ export class Assembler {
    */
   // @TODO(NEXT): this re-renders `{@link}` like TS6's language service, trailing space in `{@link Foo }` included;
   // TS7 renders links as plain text. After 7.1's first release: use TS7's rendering and drop the raw-JSDoc pass.
-  private _docCommentWithLinks(sym: any): any {
+  private _docCommentWithLinks(sym: any, keepStar = false): any {
     const comment = this._docComment(sym);
     if (typeof comment !== 'string' || comment === '') {
       return comment;
     }
     const decl = sym.declarations?.[0]?.resolve(this.project);
-    const block = decl ? this._leadingJsDocBlock(decl) : undefined;
-    if (!block) {
+    // The comment holds the doc of each declaration in turn (a getter, then its setter), one per line.
+    const decls = (sym.declarations?.length ?? 0) > 1 ? declarationsOf(sym, decl, this.project) : [decl];
+    const raws = decls.flatMap((d) => {
+      const block = d ? this._leadingJsDocBlock(d) : undefined;
+      return block ? [rawDocComment(this._jsDocLines(block), keepStar)] : [];
+    });
+    if (raws.length === 0) {
       return comment;
     }
-    const { text: rawComment, rejoined } = rawDocComment(this._jsDocLines(block));
+    const rawComment = raws.length === 1 ? raws[0].text : raws.map((r) => r.text.trim()).join('\n');
+    const rejoined = raws.some((r) => r.rejoined);
     if (!/\{@link(code|plain)?\b/.test(rawComment)) {
       return comment;
     }
@@ -3032,6 +3033,7 @@ export class Assembler {
       // Only when a base can be invalid: the check asks TypeScript for the type of each heritage clause.
       this._validateHeritageClauses(decl, () => undefined);
     }
+    this._reportUnresolvedInterfaceBases(sym, decl, baseTypes?.length ?? 0);
     this._verifySupertypes(jsiiType);
 
     this._reportTypeParameters(decl);
@@ -3631,10 +3633,14 @@ export class Assembler {
           if (own && isExt && !isErrorType) {
             // A base class without a symbol (`extends make()`) cannot be named.
             this._report(JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE, t, 'extends', 'unnamed base type');
-          } else if (own && !isExt && isErrorType) {
-            this._throwUnresolvedImplements(t);
+          } else if (own && (isExt || isErrorType)) {
+            this._reportUnresolvedHeritage(t);
           }
           continue;
+        }
+        if (own && !s.declarations?.length) {
+          // An export that cannot be resolved (hidden by `skipLibCheck`) resolves to a symbol with no declaration.
+          this._reportUnresolvedHeritage(t);
         }
         const ownFqnRef = this.typeFqnBySymbolId.get(s.id);
         const fqnRef = ownFqnRef ?? this._externalFqnOf(s);
@@ -3657,16 +3663,44 @@ export class Assembler {
   }
 
   /**
-   * Fail the build for a class that implements a type TypeScript cannot resolve. Main does the same, with the same
-   * message, even when TypeScript reports nothing, for example after `@ts-ignore`.
+   * Report an `extends` or `implements` type that TypeScript cannot resolve. It would otherwise be dropped from the
+   * assembly without a trace when its error is suppressed or hidden by `skipLibCheck`. Any TypeScript error fails the
+   * build already, and is often not at this node (a missing module is reported at the import).
    */
-  private _throwUnresolvedImplements(node: any): never {
-    // @TODO(NEXT): main's JSII9997 crash for a class implementing an unresolved type; report a clear diagnostic
-    // instead (https://github.com/aws/jsii-compiler/issues/3166)
-    const fullText = this._sourceTextOf(node.getSourceFile()).slice(node.pos, node.end);
-    throw new JsiiError(
-      `Unable to resolve type: ${fullText}. This typically happens if something is wrong with your dependency closure.`,
-    );
+  private _reportUnresolvedHeritage(node: any): void {
+    // `extends null` declares a class without a base class.
+    let expression = node.expression;
+    while (expression?.kind === this.ts.SyntaxKind.ParenthesizedExpression) {
+      expression = expression.expression;
+    }
+    if (expression?.kind === this.ts.SyntaxKind.NullKeyword) {
+      return;
+    }
+    if (!this.options.hasTypeScriptErrors()) {
+      const typeText = this._sourceTextOf(node.getSourceFile()).slice(node.getStart(), node.end);
+      this._report(
+        JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR,
+        node,
+        new Error(
+          `Unable to resolve type: ${typeText}. This typically happens if something is wrong with your dependency closure.`,
+        ),
+      );
+    }
+  }
+
+  /** An unresolved base is missing from `getBaseTypes()`, so only an interface with fewer bases than `extends` types is asked. */
+  private _reportUnresolvedInterfaceBases(sym: any, decl: any, baseCount: number): void {
+    const extendsNodes = declarationsOf(sym, decl, this.project)
+      .filter((d) => d.kind === this.ts.SyntaxKind.InterfaceDeclaration)
+      .flatMap((d) => (d.heritageClauses ?? []).flatMap((h: any) => h.types));
+    if (extendsNodes.length === baseCount) {
+      return;
+    }
+    for (const node of extendsNodes) {
+      if (this.checker.getTypeAtLocation(node)?.isErrorType?.()) {
+        this._reportUnresolvedHeritage(node);
+      }
+    }
   }
 
   /**
@@ -4359,16 +4393,17 @@ export class Assembler {
    * takes the documentation of the same-named member of the first super type
    * (`extends` then `implements`, recursively) that documents it. The TypeScript 7
    * checker already follows base classes, but not implemented interfaces, so the
-   * walk is done here when the checker returns nothing.
+   * walk is done here when the checker returns nothing. A member with an `@inheritDoc` tag takes it before its own.
    */
   private _visitMemberDocumentation(msym: any, decl: any): any | undefined {
     const own = this._visitDocumentation(msym) ?? {};
-    if (own.summary != null || own.remarks != null) {
+    const ownText = own.summary != null || own.remarks != null;
+    if (ownText && !this._hasInheritDocTag(msym)) {
       return own;
     }
     const { SyntaxKind } = this.ts;
     const seen = new Set<unknown>();
-    const inherited = (typeDecl: any): any | undefined => {
+    const inherited = (typeDecl: any): { prop: any; docs: any } | undefined => {
       if (typeDecl == null || seen.has(typeDecl)) {
         return undefined;
       }
@@ -4381,7 +4416,7 @@ export class Assembler {
         }
         const docs = this._visitDocumentation(prop, false);
         if (docs?.summary != null || docs?.remarks != null) {
-          return docs;
+          return { prop, docs };
         }
         const propDecl = prop.declarations?.[0]?.resolve(this.project);
         const found = inherited(propDecl?.parent);
@@ -4394,12 +4429,34 @@ export class Assembler {
     // Only the summary and remarks are inherited, not the tags.
     // A parameter property is declared in the constructor; its type is the class.
     const base = inherited(decl?.kind === SyntaxKind.Parameter ? decl.parent?.parent : decl?.parent);
+    if (ownText) {
+      return base == null ? own : this._withInheritedDocText(own, base.prop, msym);
+    }
     const result = {
-      ...(base?.summary != null ? { summary: base.summary } : {}),
-      ...(base?.remarks != null ? { remarks: base.remarks } : {}),
+      ...(base?.docs.summary != null ? { summary: base.docs.summary } : {}),
+      ...(base?.docs.remarks != null ? { remarks: base.docs.remarks } : {}),
       ...own,
     };
     return Object.keys(result).length ? result : undefined;
+  }
+
+  /** Whether a symbol has an `@inheritDoc` tag, which TypeScript 6 also accepts as `@inheritdoc`. */
+  private _hasInheritDocTag(sym: any): boolean {
+    return this._jsDocTags(sym).some((t: any) => t.name === 'inheritDoc' || t.name === 'inheritdoc');
+  }
+
+  /**
+   * The docs of a member with an `@inheritDoc` tag and a doc of its own. As TypeScript 6 did, its doc comment is the
+   * doc comment of the base member, then a line break, then its own.
+   */
+  private _withInheritedDocText(own: any, baseSym: any, sym: any): any {
+    const baseText = String(this._docCommentWithLinks(baseSym) ?? '').trim();
+    // @TODO(NEXT): main keeps the `*` in the own doc's links when the base doc has a link; drop `keepStar` once main
+    // is fixed (https://github.com/aws/jsii-compiler/issues/3468)
+    const ownText = String(this._docCommentWithLinks(sym, /\{@link/.test(baseText)) ?? '').trim();
+    const { summary, remarks } = this._splitSummary(`${baseText}\n${ownText}`);
+    const { summary: _summary, remarks: _remarks, ...tags } = own;
+    return { ...(remarks ? { remarks } : {}), summary, ...tags };
   }
 
   /** The type nodes of the `extends` clauses of a class or interface declaration, then those of `implements`. */
@@ -4428,7 +4485,7 @@ export class Assembler {
       const lookups: Array<{ node: any; name: string }> = [];
       for (const { sym, typeDecl } of todo) {
         const doc = this._docComment(sym);
-        if (typeof doc === 'string' && doc.trim() !== '') {
+        if (typeof doc === 'string' && doc.trim() !== '' && !this._hasInheritDocTag(sym)) {
           continue;
         }
         for (const node of this._superTypeNodes(typeDecl)) {

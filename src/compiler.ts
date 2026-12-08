@@ -1140,6 +1140,10 @@ class ProjectBuild {
       tscOutDir: this.layout.tscOutDir,
       readme: loadReadme(projectRoot),
       compressAssembly: this.options.compressAssembly,
+      hasTypeScriptErrors: () => {
+        this.settleTsDiagnostics();
+        return this.tsHasErrors;
+      },
     });
   }
 
