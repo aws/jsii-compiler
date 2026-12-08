@@ -291,6 +291,34 @@ describe('inheritance', () => {
 });
 
 describe('unresolvable extends clauses', () => {
+  // https://github.com/aws/jsii-compiler/issues/3166
+  test('a class implementing an unknown type reports only the TypeScript error', () => {
+    expect(compileForDiagnostics('export class Klass implements Unknown {}')).toEqual([
+      "TS2304: Cannot find name 'Unknown'.",
+    ]);
+  });
+
+  test('reports a suppressed unresolved implements type at its location and keeps checking other types', () => {
+    const result = compileJsiiForTest(
+      {
+        'index.ts': `
+        export interface IKnown { readonly value: string; }
+        export class Klass implements
+          // @ts-expect-error
+          Unknown, IKnown {
+          public readonly value = 'value';
+        }
+        export * from './other';
+      `,
+        'other.ts': 'export class Generic<T> { public value?: T; }',
+      },
+      { captureDiagnostics: true },
+    );
+
+    const jsiiErrors = result.diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic).filter((d) => d.jsiiCode > 3);
+    expect(jsiiErrors.map((d) => d.jsiiCode).sort()).toEqual([1006, 9997]);
+    expect(jsiiErrors.find((d) => d.jsiiCode === 9997)?.file?.fileName).toMatch(/index\.ts$/);
+  });
   test('a class extending an unknown type reports only the TypeScript error', () => {
     expect(compileForDiagnostics('export class Klass extends Unknown {}')).toEqual([
       "TS2304: Cannot find name 'Unknown'.",
