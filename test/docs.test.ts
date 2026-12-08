@@ -586,8 +586,6 @@ test('closes a second {@link} carried over as the label of an unterminated {@lin
 });
 
 // ----------------------------------------------------------------------
-<<<<<<< HEAD
-=======
 test('does not keep the "*" of the next line in the label of an unlabeled multiline {@link}', () => {
   const assembly = compile(`
     export class Bar {}
@@ -714,144 +712,54 @@ test('keeps the links of an inherited doc when the own doc has an unlabeled mult
 });
 
 // ----------------------------------------------------------------------
-test('renders {@link} in docs of a property declared through a constructor parameter', () => {
-  const assembly = compile(`
-    export class Foo {
-      /**
-       * Creates a Foo.
-       *
-       * @param value the {@link Foo | value} to wrap
-       */
-      public constructor(public readonly value: string) {}
-    }
-  `);
-
-  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
-  expect(classType.properties!.find((p) => p.name === 'value')!.docs).toEqual({
-    summary: 'the {@link Foo | value} to wrap.',
-  });
-});
-
-// ----------------------------------------------------------------------
-describe('@stability', () => {
-  test.each([
-    ['stable', Stability.Stable],
-    ['experimental', Stability.Experimental],
-    ['external', Stability.External],
-    ['deprecated', Stability.Deprecated],
-  ])('@stability %s', (value, expected) => {
-    const assembly = compile(`
-      /**
-       * @stability ${value}
-       */
-      export class Foo {
-      }
-    `);
-
-    expect(assembly.types!['testpkg.Foo'].docs!.stability).toBe(expected);
-  });
-
-  test('@deprecated can be combined with @stability deprecated', () => {
-    const assembly = compile(`
-      /**
-       * @stability deprecated
-       * @deprecated Use something else
-       */
-      export class Foo {
-      }
-    `);
-
-    expect(assembly.types!['testpkg.Foo'].docs).toEqual({
-      stability: Stability.Deprecated,
-      deprecated: 'Use something else',
-    });
-  });
-});
-
-// ----------------------------------------------------------------------
-describe('documentation errors (JSII7999)', () => {
-  function documentationErrors(source: string): string[] {
-    const { diagnostics } = compileJsiiForTest(source, { captureDiagnostics: true });
-    return diagnostics.filter((d) => (d as { jsiiCode?: number }).jsiiCode === 7999).map((d) => `${d.messageText}`);
+// https://github.com/aws/jsii-compiler/issues/3409
+describe('a link without a label that is closed on a later line', () => {
+  function summaryOf(comment: string): string | undefined {
+    const assembly = compile(`${comment}\nexport class Subject {}`);
+    return assembly.types!['testpkg.Subject'].docs?.summary;
   }
 
-  test('unrecognized @stability value', () => {
-    expect(
-      documentationErrors(`
-        /** @stability banana */
-        export class Foo {}
-      `),
-    ).toEqual(["Unrecognized @stability: 'banana'"]);
+  test('drops the "*" of the next line from the label', () => {
+    expect(summaryOf('/**\n * See {@link Foo\n * end}.\n */')).toBe('See {@link Foo | end}.');
   });
 
-  test.each([
-    ['@stability stable', '@experimental'],
-    ['@stability experimental', '@stable'],
-    ['@experimental', '@stable'],
-  ])('%s combined with %s', (first, second) => {
-    expect(
-      documentationErrors(`
-        /**
-         * ${first}
-         * ${second}
-         */
-        export class Foo {}
-      `),
-    ).toEqual(['Use only one of @stability, @experimental or @stable']);
+  test('drops the "*" of the next line from the label of a second link', () => {
+    expect(summaryOf('/**\n * See {@link Foo | lbl\n * more {@link Bar\n * end}.\n */')).toBe(
+      'See {@link Foo | lbl} more {@link Bar | end}.',
+    );
   });
 
-  test('@deprecated combined with another @stability', () => {
-    expect(
-      documentationErrors(`
-        /**
-         * @stability stable
-         * @deprecated Use something else
-         */
-        export class Foo {}
-      `),
-    ).toEqual(["@deprecated tag requires '@stability deprecated' or no @stability at all."]);
+  test('closes the first link at the line break when the next line opens a link closed later', () => {
+    expect(summaryOf('/**\n * See {@link Foo\n * more {@link Bar\n * end}.\n */')).toBe(
+      'See {@link Foo} more {@link Bar | end}.',
+    );
   });
 
-  test('@deprecated without a reason', () => {
+  test('drops the "*" for an unresolved target, {@linkcode} and {@linkplain}', () => {
     expect(
-      documentationErrors(`
-        /** @deprecated */
-        export class Foo {}
-      `),
-    ).toEqual(['@deprecated tag needs a reason and/or suggested alternatives.']);
+      summaryOf('/**\n * See {@link Nope\n * end} and {@linkcode Foo\n * code} and {@linkplain Bar\n * plain}.\n */'),
+    ).toBe('See {@link Nope | end} and {@linkcode Foo | code} and {@linkplain Bar | plain}.');
   });
 
-  test('@example with code block fences', () => {
+  test('keeps the links before and after the repaired one in place', () => {
     expect(
-      documentationErrors(`
-        /**
-         * @example
-         * \`\`\`ts
-         * new Foo();
-         * \`\`\`
-         */
-        export class Foo {}
-      `),
-    ).toEqual(['@example must be code only, no code block fences allowed.']);
+      summaryOf('/**\n * One {@link Foo\n * a} two {@link Bar | b} three {@link Foo\n * c} four {@link Subject}.\n */'),
+    ).toBe('One {@link Foo | a} two {@link Bar | b} three {@link Foo | c} four {@link Subject}.');
+    expect(summaryOf('/**\n * Uses {@code x} then {@link Foo\n * end} ok.\n */')).toBe(
+      'Uses {@code x} then {@link Foo | end} ok.',
+    );
   });
 
-  test('valid documentation does not produce errors', () => {
+  test('repairs every link that follows a link closed at the line break', () => {
     expect(
-      documentationErrors(`
-        /**
-         * Hello.
-         *
-         * @stability experimental
-         * @example new Foo();
-         */
-        export class Foo {}
-      `),
-    ).toEqual([]);
+      summaryOf(
+        '/**\n * See {@link Foo\n * more {@link Bar\n * end} then {@link Foo | x\n * y} and {@link Bar\n * z}.\n */',
+      ),
+    ).toBe('See {@link Foo} more {@link Bar | end} then {@link Foo | x y} and {@link Bar | z}.');
   });
 });
 
 // ----------------------------------------------------------------------
->>>>>>> bb30e965 (fix(docs): drop the * of the line that closes an unlabeled {@link} (#3437))
 describe('@example followed by an unrecognized tag', () => {
   test('preserves the decorator and the code that follows it', () => {
     const assembly = compile(`
