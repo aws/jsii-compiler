@@ -88,6 +88,8 @@ export interface AssemblerOptions {
   readonly tscOutDir?: string;
   /** Whether the assembly is compressed (only for the log line; the file is written by the compiler). */
   readonly compressAssembly?: boolean;
+  /** Whether TypeScript reports an error anywhere in the program. It waits for the type check when that is still running. */
+  readonly hasTypeScriptErrors: () => boolean;
 }
 
 interface RegisteredType {
@@ -3032,6 +3034,7 @@ export class Assembler {
       // Only when a base can be invalid: the check asks TypeScript for the type of each heritage clause.
       this._validateHeritageClauses(decl, () => undefined);
     }
+    this._reportUnresolvedInterfaceBases(sym, decl, baseTypes?.length ?? 0);
     this._verifySupertypes(jsiiType);
 
     this._reportTypeParameters(decl);
@@ -3631,10 +3634,16 @@ export class Assembler {
           if (own && isExt && !isErrorType) {
             // A base class without a symbol (`extends make()`) cannot be named.
             this._report(JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE, t, 'extends', 'unnamed base type');
+          } else if (own && isExt) {
+            this._reportUnresolvedExtends(t);
           } else if (own && !isExt && isErrorType) {
             this._throwUnresolvedImplements(t);
           }
           continue;
+        }
+        if (own && isExt && !s.declarations?.length) {
+          // An export that cannot be resolved (hidden by `skipLibCheck`) resolves to a symbol with no declaration.
+          this._reportUnresolvedExtends(t);
         }
         const ownFqnRef = this.typeFqnBySymbolId.get(s.id);
         const fqnRef = ownFqnRef ?? this._externalFqnOf(s);
@@ -3653,6 +3662,47 @@ export class Assembler {
     }
     for (const d0 of deferredBases) {
       this._collectHeritage(walk, d0.decl, d0.raw);
+    }
+  }
+
+  /**
+   * Report an `extends` type that TypeScript cannot resolve and leaves out of `getBaseTypes()`. It would otherwise be
+   * dropped from the assembly without a trace when its error is suppressed or hidden by `skipLibCheck`. Any TypeScript
+   * error fails the build already, and is often not at this node (a missing module is reported at the import).
+   */
+  private _reportUnresolvedExtends(node: any): void {
+    // `extends null` declares a class without a base class.
+    let expression = node.expression;
+    while (expression?.kind === this.ts.SyntaxKind.ParenthesizedExpression) {
+      expression = expression.expression;
+    }
+    if (expression?.kind === this.ts.SyntaxKind.NullKeyword) {
+      return;
+    }
+    if (!this.options.hasTypeScriptErrors()) {
+      const typeText = this._sourceTextOf(node.getSourceFile()).slice(node.getStart(), node.end);
+      this._report(
+        JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR,
+        node,
+        new Error(
+          `Unable to resolve type: ${typeText}. This typically happens if something is wrong with your dependency closure.`,
+        ),
+      );
+    }
+  }
+
+  /** An unresolved base is missing from `getBaseTypes()`, so only an interface with fewer bases than `extends` types is asked. */
+  private _reportUnresolvedInterfaceBases(sym: any, decl: any, baseCount: number): void {
+    const extendsNodes = declarationsOf(sym, decl, this.project)
+      .filter((d) => d.kind === this.ts.SyntaxKind.InterfaceDeclaration)
+      .flatMap((d) => (d.heritageClauses ?? []).flatMap((h: any) => h.types));
+    if (extendsNodes.length === baseCount) {
+      return;
+    }
+    for (const node of extendsNodes) {
+      if (this.checker.getTypeAtLocation(node)?.isErrorType?.()) {
+        this._reportUnresolvedExtends(node);
+      }
     }
   }
 
