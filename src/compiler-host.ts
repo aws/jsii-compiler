@@ -271,6 +271,7 @@ function withMemoizedTypeAtLocation(checker: any, api: any): any {
     getAliasedSymbol: memoize(checker, api, 'getAliasedSymbol', (sym) => idsOf(sym)),
     getSymbolAtLocation: memoize(checker, api, 'getSymbolAtLocation', (node) => idsOf(node)),
     getTypeOfSymbolAtLocation: memoize(checker, api, 'getTypeOfSymbolAtLocation', (sym, node) => idsOf(sym, node)),
+    getTypeOfSymbol: memoize(checker, api, 'getTypeOfSymbol', (sym) => idsOf(sym)),
     getDeclaredTypeOfSymbol: memoize(checker, api, 'getDeclaredTypeOfSymbol', (sym) => idsOf(sym)),
     // Reading it ahead also fills the type object's own cache, which `type.getBaseTypes()` reads.
     getBaseTypes: memoize(checker, api, 'getBaseTypes', (type) => idsOf(type)),

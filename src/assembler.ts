@@ -1684,15 +1684,15 @@ export class Assembler {
       for (let i = 0; i < decls.length; i += PREFETCH_CHUNK) {
         const types: any[] = this.checker.getTypeAtLocation(decls.slice(i, i + PREFETCH_CHUNK));
         this.checker.getBaseTypes.readAhead(types.filter((t) => t != null).map((t) => [t]));
-        const memberLists: any[][] = this.project.api.batch(
-          ...types.map((t) => this.checker.getPropertiesOfType.gen(t)),
-        );
-        for (const list of memberLists) {
-          for (const m of list ?? []) {
-            members.add(m);
-          }
-        }
+        this._readPropertiesOfTypes(types).forEach((m) => members.add(m));
       }
+      // The static side of each class: its type, its properties and its members (the constructor is one of them).
+      const classSyms = this.exported.filter((e) => e.decl?.kind === SyntaxKind.ClassDeclaration).map((e) => e.sym);
+      this.checker.getTypeOfSymbol.readAhead(classSyms.map((s) => [s]));
+      const staticProps = this._readPropertiesOfTypes(classSyms.map((s) => this.checker.getTypeOfSymbol(s)));
+      // `prototype` has no declaration, so it has no docs to read.
+      staticProps.filter((m) => this._symbolDocKey(m) != null).forEach((m) => members.add(m));
+      this.project.api.batch(...classSyms.map((s) => s.getMembers.gen()));
     } catch {
       // shortcut: a failed request reads nothing more ahead; each type is then read when it is visited, as before.
       return;
@@ -1721,6 +1721,12 @@ export class Assembler {
     } catch {
       // shortcut: a failed request reads nothing more ahead; each member's super types are then read when it is visited.
     }
+  }
+
+  /** The properties of each type, read in one request. The client keeps them on the type object. */
+  private _readPropertiesOfTypes(types: readonly any[]): any[] {
+    const lists: any[][] = this.project.api.batch(...types.map((t) => this.checker.getPropertiesOfType.gen(t)));
+    return lists.flatMap((list) => list ?? []);
   }
 
   /**
