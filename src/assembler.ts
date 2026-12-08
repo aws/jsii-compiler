@@ -1038,6 +1038,7 @@ export class Assembler {
    */
   private _visitRegisteredTypes(): void {
     this._prefetchMembersOfTypes();
+    this._prefetchEnumMembers();
     // Each type's symbolId starts from TypeScript's fully qualified name of its symbol.
     this.checker.getFullyQualifiedName.readAhead(this.exported.map((e) => [e.sym]));
     let walked = 0;
@@ -2969,6 +2970,29 @@ export class Assembler {
       }
     }
     return enumMembers;
+  }
+
+  /**
+   * Read ahead the type of each exported enum, the types of its union members, their symbols and the docs of those,
+   * in a few requests instead of several per enum. `_enumMemberSymbols` and `_prefetchDocs` then find them cached.
+   */
+  private _prefetchEnumMembers(): void {
+    const { SyntaxKind } = this.ts;
+    const decls = this.exported.map((e) => e.decl).filter((d) => d?.kind === SyntaxKind.EnumDeclaration);
+    try {
+      const types: any[] = this.checker.getTypeAtLocation(decls).filter((t: any) => t != null);
+      const isUnion = (t: any) => typeof t.isUnionType === 'function' && t.isUnionType();
+      const unions: any[] = types.filter(isUnion);
+      const unionMembers: any[][] = this.project.api.batch(...unions.map((t) => t.getTypes.gen()));
+      const constituents = [...types.filter((t) => !isUnion(t)), ...unionMembers.flat()].filter((c) => c != null);
+      const symbols: any[] = this.project.api.batch(...constituents.map((c) => c.getSymbol.gen()));
+      const members = symbols.filter((s) => s?.declarations?.[0]?.kind === SyntaxKind.EnumMember);
+      for (let i = 0; i < members.length; i += PREFETCH_CHUNK) {
+        this._prefetchDocs(members.slice(i, i + PREFETCH_CHUNK));
+      }
+    } catch {
+      // shortcut: a failed request reads nothing more ahead; each enum is then read when it is visited, as before.
+    }
   }
 
   /** The jsii members of an enum, without the stripped ones. Their declarations are kept for the validator. */
