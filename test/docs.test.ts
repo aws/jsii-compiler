@@ -65,25 +65,21 @@ test('preserves scoped package commands in inline code spans', () => {
   });
 });
 
-test('preserves a scoped package in a multiline code span', () => {
+test('does not let a stray backtick hide a tag on a later line', () => {
   const assembly = compile(`
-    /**
-     * Summary.
-     *
-     * Try \`npm i
-     * @scope/package\` first.
-     *
-     * @custom Real tag
-     */
     export interface Props {
-      readonly name?: string;
+      /**
+       * The delimiter, for example \` (a backtick).
+       * @default - use \`,\`
+       */
+      readonly delimiter?: string;
     }
   `);
 
-  expect(assembly.types!['testpkg.Props'].docs).toEqual({
-    summary: 'Summary.',
-    remarks: 'Try `npm i\n@scope/package` first.',
-    custom: { custom: 'Real tag' },
+  const props = assembly.types!['testpkg.Props'] as spec.InterfaceType;
+  expect(props.properties![0].docs).toEqual({
+    summary: 'The delimiter, for example ` (a backtick).',
+    default: '- use `,`',
   });
 });
 

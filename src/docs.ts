@@ -563,8 +563,10 @@ function codeSpanTagText(tag: ts.JSDocTag): string | undefined {
 
   const source = doc.getText();
   const offset = tag.getStart() - doc.getStart();
-  // Match equal-length backtick runs within a paragraph, ignoring escaped openers.
-  const spans = /(?<![\\`])(`+)(?!`)(?:(?!\r?\n[ \t]*\*[ \t]*\r?\n)[\s\S])*?(?<!`)\1(?!`)/g;
+  // A code fence (three or more backticks) may span lines within a paragraph. A shorter code span ends
+  // at the end of its line, as in TypeScript 7, so a stray backtick cannot hide a tag on a later line.
+  const spans =
+    /(?<![\\`])(`{3,})(?!`)(?:(?!\r?\n[ \t]*\*[ \t]*\r?\n)[\s\S])*?(?<!`)\1(?!`)|(?<![\\`])(`{1,2})(?!`)[^\r\n]*?(?<!`)\2(?!`)/g;
   for (const span of source.matchAll(spans)) {
     if (span.index < offset && offset < span.index + span[0].length) {
       const before = source.slice(0, offset).replace(/\r?\n[ \t]*\* ?/g, '\n');
