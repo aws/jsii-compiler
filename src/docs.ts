@@ -436,29 +436,145 @@ function rejoinMultilineInlineLinks(comment: string, symbol: ts.Symbol): string 
     return comment;
   }
 
-  const jsdocParts = (symbol.getDeclarations() ?? []).flatMap((declaration) =>
+  const jsdocs = (symbol.getDeclarations() ?? []).flatMap((declaration) =>
     ts
       .getJSDocCommentsAndTags(declaration)
-      .flatMap((jsdoc) => (ts.isJSDoc(jsdoc) && Array.isArray(jsdoc.comment) ? [jsdoc.comment] : [])),
+      .filter(
+        (jsdoc): jsdoc is ts.JSDoc & { comment: ts.NodeArray<ts.JSDocComment> } =>
+          ts.isJSDoc(jsdoc) && Array.isArray(jsdoc.comment),
+      ),
   );
-  // The comment holds the doc of each declaration in turn (a getter and its setter):
-  // relabel each one's links after those of the declarations before it.
+  // Skip any inherited `@inheritDoc` prefix and earlier declarations (e.g. a getter
+  // before its setter) so each pass repairs only the links rendered from `jsdoc.comment`.
   let from = 0;
-  for (const parts of jsdocParts) {
-    [comment, from] = relabelLinksClosedOnLaterLineFromParts(comment, parts, from);
-  }
-
-  for (const declaration of symbol.getDeclarations() ?? []) {
-    for (const jsdoc of ts.getJSDocCommentsAndTags(declaration)) {
-      if (!ts.isJSDoc(jsdoc) || !Array.isArray(jsdoc.comment)) {
-        continue;
-      }
-      comment = rejoinTruncatedLinksFromParts(comment, jsdoc.comment);
-      comment = closeUnterminatedLinksFromParts(comment, jsdoc.comment);
-    }
+  for (let i = 0; i < jsdocs.length; i++) {
+    const parts = jsdocs[i].comment;
+    from = findJsdocPartsStart(comment, jsdocs, i, from);
+    [comment] = relabelLinksClosedOnLaterLineFromParts(comment, parts, from);
+    [comment] = rejoinTruncatedLinksFromParts(comment, parts, from);
+    [comment, from] = closeUnterminatedLinksFromParts(comment, parts, from);
   }
 
   return comment;
+}
+
+/** Find the closing `}` of a rendered `{@link}` starting at `start`, skipping any `}` inside `partText`. */
+function findLinkEnd(comment: string, start: number, partText: string): number {
+  let end = start;
+  for (let n = partText.match(/\}/g)?.length ?? 0; end >= 0 && n >= 0; n--) {
+    end = comment.indexOf('}', end + 1);
+  }
+  return end;
+}
+
+/** Whether a rendered `{@link ...}` slice matches the AST `part` modulo spacing, `*`, and `|`. */
+function linkMatchesPart(rendered: string, part: ts.JSDocLink | ts.JSDocLinkCode | ts.JSDocLinkPlain): boolean {
+  const tag =
+    part.kind === ts.SyntaxKind.JSDocLinkCode
+      ? 'linkcode'
+      : part.kind === ts.SyntaxKind.JSDocLinkPlain
+      ? 'linkplain'
+      : 'link';
+  const opener = new RegExp(`^\\{@${tag}(?=\\s|\\})`);
+  if (!opener.test(rendered)) {
+    return false;
+  }
+  const renderedBody = rendered
+    .slice(0, -1)
+    .replace(opener, '')
+    .replace(/[\s*|]/g, '');
+  const partBody = `${part.name ? part.name.getText() : ''}${part.text}`.replace(/[\s*|]/g, '');
+  return renderedBody === partBody;
+}
+
+/** Match all `parts` of a JSDoc comment starting at `startPos` inside `comment`. */
+function matchJsdocPartsAt(
+  comment: string,
+  parts: readonly ts.JSDocComment[],
+  startPos: number,
+): { start: number; end: number } | undefined {
+  let cursor = startPos;
+  for (const [i, part] of parts.entries()) {
+    if (!ts.isJSDocLinkLike(part)) {
+      const expected = i === 0 && cursor === 0 ? part.text.trimStart() : part.text;
+      if (!comment.startsWith(expected, cursor)) {
+        return undefined;
+      }
+      cursor += expected.length;
+      continue;
+    }
+
+    const end = findLinkEnd(comment, cursor, part.text);
+    if (end < 0 || !linkMatchesPart(comment.slice(cursor, end + 1), part)) {
+      return undefined;
+    }
+    cursor = end + 1;
+  }
+  return { start: startPos, end: cursor };
+}
+
+/** Collect all candidate line-aligned matches for `parts` at or after `minFrom`. */
+function findJsdocPartsMatches(
+  comment: string,
+  parts: readonly ts.JSDocComment[],
+  minFrom: number,
+): Array<{ start: number; end: number }> {
+  const matches: Array<{ start: number; end: number }> = [];
+  for (let pos = minFrom; pos >= 0 && pos <= comment.length; ) {
+    const match = matchJsdocPartsAt(comment, parts, pos);
+    if (match) {
+      matches.push(match);
+    }
+    const nextNewline = comment.indexOf('\n', pos);
+    if (nextNewline < 0) {
+      break;
+    }
+    pos = nextNewline + 1;
+  }
+  return matches;
+}
+
+/** Whether remaining `jsdocs` from `index` onward can still match sequentially after `minFrom`. */
+function canMatchRemainingJsdocs(
+  comment: string,
+  jsdocs: readonly (ts.JSDoc & { comment: ts.NodeArray<ts.JSDocComment> })[],
+  index: number,
+  minFrom: number,
+): boolean {
+  let cursor = minFrom;
+  for (let i = index; i < jsdocs.length; i++) {
+    const matches = findJsdocPartsMatches(comment, jsdocs[i].comment, cursor);
+    if (!matches.length) {
+      return false;
+    }
+    cursor = matches[0].end;
+  }
+  return true;
+}
+
+/**
+ * Find the start offset in `comment` corresponding to `jsdocs[index]`.
+ *
+ * When `@inheritDoc` is present, TypeScript places the inherited documentation first, so we
+ * select the last match that still leaves subsequent declarations able to match.
+ */
+function findJsdocPartsStart(
+  comment: string,
+  jsdocs: readonly (ts.JSDoc & { comment: ts.NodeArray<ts.JSDocComment> })[],
+  index: number,
+  minFrom: number,
+): number {
+  const jsdoc = jsdocs[index];
+  const matches = findJsdocPartsMatches(comment, jsdoc.comment, minFrom);
+  const hasInheritDoc = (jsdoc.tags ?? []).some((tag) => tag.tagName.text === 'inheritDoc');
+  if (hasInheritDoc && matches.length > 1) {
+    for (let i = matches.length - 1; i > 0; i--) {
+      if (canMatchRemainingJsdocs(comment, jsdocs, index + 1, matches[i].end)) {
+        return matches[i].start;
+      }
+    }
+  }
+  return matches[0]?.start ?? minFrom;
 }
 
 /**
@@ -481,10 +597,7 @@ function relabelLinksClosedOnLaterLineFromParts(
     linkOpener.lastIndex = searchFrom;
     const start = linkOpener.exec(comment)?.index ?? -1;
     // The rendered link is `{@link target | text}`: skip the `}`s inside its text, not one per opener
-    let end = start;
-    for (let n = part.text.match(/\}/g)?.length ?? 0; end >= 0 && n >= 0; n--) {
-      end = comment.indexOf('}', end + 1);
-    }
+    const end = findLinkEnd(comment, start, part.text);
     if (start < 0 || end < 0) {
       break;
     }
@@ -555,10 +668,14 @@ function countLinkOpeners(text: string): number {
  *
  * Close such links where TypeScript cut them and give the rest of the line back to the text.
  */
-function closeUnterminatedLinksFromParts(comment: string, parts: readonly ts.JSDocComment[]): string {
+function closeUnterminatedLinksFromParts(
+  comment: string,
+  parts: readonly ts.JSDocComment[],
+  from = 0,
+): [string, number] {
   // Only link tags are link parts. `{@code}`, `{@inheritDoc}` and the like are plain text.
   const linkOpener = /\{@link(?:code|plain)?\b/g;
-  let searchFrom = 0;
+  let searchFrom = from;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     if (!ts.isJSDocLinkLike(part)) {
@@ -602,7 +719,7 @@ function closeUnterminatedLinksFromParts(comment: string, parts: readonly ts.JSD
     comment = comment.slice(0, start) + replacement + after;
     searchFrom = start + replacement.length;
   }
-  return comment;
+  return [comment, searchFrom];
 }
 
 /**
@@ -657,8 +774,8 @@ function leakedCloseIndex(text: string): number {
   return open >= 0 && open < close ? -1 : close;
 }
 
-function rejoinTruncatedLinksFromParts(comment: string, parts: readonly ts.JSDocComment[]): string {
-  let searchFrom = 0;
+function rejoinTruncatedLinksFromParts(comment: string, parts: readonly ts.JSDocComment[], from = 0): [string, number] {
+  let searchFrom = from;
   for (let i = 0; i < parts.length - 1; i++) {
     const part = parts[i];
     const rest = parts[i + 1];
@@ -704,7 +821,7 @@ function rejoinTruncatedLinksFromParts(comment: string, parts: readonly ts.JSDoc
     comment = comment.slice(0, linkStart) + repaired + comment.slice(leakedAt + 1 + leaked.length);
     searchFrom = linkStart + repaired.length;
   }
-  return comment;
+  return [comment, searchFrom];
 }
 
 function formatInlineLinkFromSource(link: ts.JSDocLink | ts.JSDocLinkCode | ts.JSDocLinkPlain): string {
@@ -712,11 +829,7 @@ function formatInlineLinkFromSource(link: ts.JSDocLink | ts.JSDocLinkCode | ts.J
   const open = source.indexOf('{@', link.pos);
   const close = open >= 0 ? source.indexOf('}', open) : -1;
   const raw = close >= 0 ? source.slice(open, close + 1) : link.getText();
-  const flattened = raw
-    .replace(/\r?\n\s*\*\s?/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return normalizeInlineLink(flattened);
+  return labelInlineLink(joinJsdocLines(raw));
 }
 
 /**
