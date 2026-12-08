@@ -44,21 +44,60 @@ describe('a link without a label that is closed on a later line', () => {
     expect(summaryOf('/**\n * See {@link Foo | lbl\n * end}.\n */')).toBe('See {@link Foo | lbl end}.');
   });
 
-  test('keeps the "*" of the next line in the label (current behavior, see #3409)', () => {
-    // Expected: 'See {@link Foo | end}.'
-    expect(summaryOf('/**\n * See {@link Foo\n * end}.\n */')).toBe('See {@link Foo | * end}.');
+  test('drops the "*" of the next line from the label', () => {
+    expect(summaryOf('/**\n * See {@link Foo\n * end}.\n */')).toBe('See {@link Foo | end}.');
   });
 
-  test('keeps the "*" of the next line in the label of a second link (current behavior, see #3409)', () => {
-    // Expected: 'See {@link Foo | lbl} more {@link Bar | end}.'
+  test('drops the "*" of the next line from the label of a second link', () => {
     expect(summaryOf('/**\n * See {@link Foo | lbl\n * more {@link Bar\n * end}.\n */')).toBe(
-      'See {@link Foo | lbl} more {@link Bar | * end}.',
+      'See {@link Foo | lbl} more {@link Bar | end}.',
     );
   });
 
-  test('repeats text and leaves the first link open (current behavior, see #3409)', () => {
+  test('closes the first link at the line break when the next line opens a link closed later', () => {
     expect(summaryOf('/**\n * See {@link Foo\n * more {@link Bar\n * end}.\n */')).toBe(
-      'See {@link Foo | * more {@link Foo more {@link Bar end}.',
+      'See {@link Foo} more {@link Bar | end}.',
     );
+  });
+
+  test('drops the "*" for an unresolved target, {@linkcode} and {@linkplain}', () => {
+    expect(
+      summaryOf('/**\n * See {@link Nope\n * end} and {@linkcode Foo\n * code} and {@linkplain Bar\n * plain}.\n */'),
+    ).toBe('See {@link Nope | end} and {@linkcode Foo | code} and {@linkplain Bar | plain}.');
+  });
+
+  test('keeps the links before and after the repaired one in place', () => {
+    expect(
+      summaryOf('/**\n * One {@link Foo\n * a} two {@link Bar | b} three {@link Foo\n * c} four {@link Subject}.\n */'),
+    ).toBe('One {@link Foo | a} two {@link Bar | b} three {@link Foo | c} four {@link Subject}.');
+    expect(summaryOf('/**\n * Uses {@code x} then {@link Foo\n * end} ok.\n */')).toBe(
+      'Uses {@code x} then {@link Foo | end} ok.',
+    );
+  });
+
+  test('repairs every link that follows a link closed at the line break', () => {
+    expect(
+      summaryOf(
+        '/**\n * See {@link Foo\n * more {@link Bar\n * end} then {@link Foo | x\n * y} and {@link Bar\n * z}.\n */',
+      ),
+    ).toBe('See {@link Foo} more {@link Bar | end} then {@link Foo | x y} and {@link Bar | z}.');
+  });
+});
+
+describe('a link whose closing brace is alone on the next line', () => {
+  test('the link is closed without a label', () => {
+    expect(summaryOf('/** See {@link Foo\n * }. */')).toBe('See {@link Foo}.');
+  });
+});
+
+// https://github.com/aws/jsii-compiler/issues/3465
+// This pins the current behavior. The "*" of the empty comment line should not remain in the summary.
+describe('a link closed after an empty comment line', () => {
+  test('keeps a stray "*" in the text', () => {
+    expect(summaryOf('/**\n * See {@link Foo\n *\n * end}.\n */')).toBe('See {@link Foo * end}.');
+  });
+
+  test('keeps a stray "*" when the link has a label', () => {
+    expect(summaryOf('/**\n * See {@link Foo | lbl\n *\n * end}.\n */')).toBe('See {@link Foo | lbl * end}.');
   });
 });

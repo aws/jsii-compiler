@@ -1379,7 +1379,7 @@ export class Assembler implements Emitter {
     const baseInterfaces = implementsClauses.map((clause) =>
       this._processBaseInterfaces(
         fqn,
-        clause.types.map((t) => this._getTypeFromTypeNode(t)),
+        clause.types.map((t) => this._getTypeFromTypeNode(t)).filter((t): t is ts.Type => t != null),
       ),
     );
     for (const { interfaces } of baseInterfaces) {
@@ -1560,12 +1560,26 @@ export class Assembler implements Emitter {
   }
 
   /**
-   * Use the TypeChecker's getTypeFromTypeNode, but throw a descriptive error if it fails
+   * Use the TypeChecker's getTypeFromTypeNode, but report a located error instead of throwing an
+   * opaque one when it fails. The rule is `_reportUnresolvableExtends`'s: any TypeScript error already
+   * fails the build, so a jsii error is only needed when TypeScript stayed silent — when the error was
+   * suppressed (@ts-ignore, @ts-expect-error) or hidden in a `.d.ts` by `skipLibCheck`. The caller
+   * filters out the `undefined` it returns then.
    */
-  private _getTypeFromTypeNode(t: ts.TypeNode) {
+  private _getTypeFromTypeNode(t: ts.TypeNode): ts.Type | undefined {
     const type = this._typeChecker.getTypeFromTypeNode(t);
     if (isErrorType(type)) {
-      throw unresolvedTypeError(t);
+      if (!this._hasTypeScriptErrors()) {
+        this._diagnostics.push(
+          JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.create(
+            t,
+            new Error(
+              `Unable to resolve type: ${t.getText()}. This typically happens if something is wrong with your dependency closure.`,
+            ),
+          ),
+        );
+      }
+      return undefined;
     }
     return type;
   }
@@ -3538,12 +3552,6 @@ function toSubmoduleDeclarations(submodules: Iterable<SubmoduleSpec>): spec.Asse
  */
 function isErrorType(t: ts.Type) {
   return (t as any).intrinsicName === 'error';
-}
-
-function unresolvedTypeError(t: ts.Node) {
-  return new JsiiError(
-    `Unable to resolve type: ${t.getFullText()}. This typically happens if something is wrong with your dependency closure.`,
-  );
 }
 
 /**
