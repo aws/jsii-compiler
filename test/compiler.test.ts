@@ -14,6 +14,7 @@ import { compileJsiiForErrors } from './compiler-helpers';
 import { compile, Lock } from './fixtures';
 import { compileJsiiForTest } from '../src';
 import { Compiler } from '../src/compiler';
+import { TestWorkspace } from '../src/helpers';
 import { JsiiDiagnostic } from '../src/jsii-diagnostic';
 import { ProjectInfo } from '../src/project-info';
 import { TypeScriptConfigValidationRuleSet } from '../src/tsconfig';
@@ -1014,6 +1015,26 @@ const ARRAY_OF_STRING = {
     kind: CollectionKind.Array,
   },
 };
+
+describe('compileJsiiForTest', () => {
+  // https://github.com/aws/jsii-compiler/pull/3476
+  test('skips declaration sources, which have no emitted files, in a passing build', () => {
+    TestWorkspace.withWorkspace((workspace) => {
+      const result = compileJsiiForTest(
+        {
+          'dep.d.ts': 'export interface IDep { readonly value: string; }',
+          'index.ts':
+            "import type { IDep } from './dep';\nconst dep: IDep | undefined = undefined;\nexport class Klass { public readonly hasDep = dep !== undefined; }",
+        },
+        { compilationDirectory: workspace.rootDirectory },
+      );
+
+      expect(result.type).toBe('success');
+      expect(result.assembly.types).toBeDefined();
+      expect(result.files['dep.d.ts']).toBe('export interface IDep { readonly value: string; }');
+    });
+  });
+});
 
 describe('readonly arrays', () => {
   test('mutable string[] control compiles as an array collection', () => {
