@@ -586,6 +586,132 @@ test('closes a second {@link} carried over as the label of an unterminated {@lin
 });
 
 // ----------------------------------------------------------------------
+test('does not keep the "*" of the next line in the label of an unlabeled multiline {@link}', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    /**
+     * Use {@link Bar
+     * the bar} to start.
+     *
+     * Then call {@link Foo.go | go
+     * with} {@link Bar
+     * a bar}, or {@link Bar
+     * read {@link Foo
+     * the docs}.
+     */
+    export class Foo {
+      /**
+       * Runs {@link Bar
+       * once}.
+       */
+      public go() {}
+
+      /**
+       * See {@linkcode Bar
+       * the code}.
+       */
+      public readonly name: string = 'x';
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.docs).toEqual({
+    summary: 'Use {@link Bar | the bar} to start.',
+    remarks: 'Then call {@link Foo.go | go with} {@link Bar | a bar}, or {@link Bar} read {@link Foo | the docs}.',
+  });
+  expect(classType.methods![0].docs?.summary).toBe('Runs {@link Bar | once}.');
+  expect(classType.properties![0].docs?.summary).toBe('See {@linkcode Bar | the code}.');
+});
+
+// ----------------------------------------------------------------------
+test('repairs the links after an unlabeled {@link} that carries another link opener', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    /**
+     * One {@link Foo
+     * more {@link Bar
+     * end} then {@link Foo
+     * tail.
+     */
+    export class Foo {
+      /**
+       * See {@link Foo
+       * one {@link Bar
+       * two {@link Foo
+       * end}.
+       */
+      public go() {}
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.docs).toEqual({
+    summary: 'One {@link Foo} more {@link Bar | end} then {@link Foo} tail.',
+  });
+  expect(classType.methods![0].docs?.summary).toBe('See {@link Foo} one {@link Bar} two {@link Foo | end}.');
+});
+
+// ----------------------------------------------------------------------
+test('keeps the links of a getter doc when the setter doc has an unlabeled multiline {@link}', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    export class Foo {
+      private _x = 1;
+
+      /**
+       * A {@link Foo | lbl} ok.
+       */
+      public get x(): number {
+        return this._x;
+      }
+
+      /**
+       * B {@link Bar
+       * y}.
+       */
+      public set x(v: number) {
+        this._x = v;
+      }
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.properties![0].docs).toEqual({
+    summary: 'A {@link Foo | lbl} ok.',
+    remarks: 'B {@link Bar | y}.',
+  });
+});
+
+// ----------------------------------------------------------------------
+test('keeps the links of an inherited doc when the own doc has an unlabeled multiline {@link}', () => {
+  const assembly = compile(`
+    export class Bar {}
+
+    export interface IThing {
+      /**
+       * A {@link Bar | lbl} ok.
+       */
+      readonly x: number;
+    }
+
+    export class Foo implements IThing {
+      /**
+       * B {@link Bar
+       * y}.
+       * @inheritDoc
+       */
+      public readonly x = 1;
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.properties![0].docs?.summary).toBe('A {@link Bar | lbl} ok.');
+});
+
+// ----------------------------------------------------------------------
 test('renders {@link} in docs of a property declared through a constructor parameter', () => {
   const assembly = compile(`
     export class Foo {
