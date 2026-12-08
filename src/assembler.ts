@@ -1680,6 +1680,7 @@ export class Assembler {
       .map((e) => e.decl)
       .filter((d) => d?.kind === SyntaxKind.ClassDeclaration || d?.kind === SyntaxKind.InterfaceDeclaration);
     const members = new Set<any>();
+    const constructors: any[] = [];
     try {
       for (let i = 0; i < decls.length; i += PREFETCH_CHUNK) {
         const types: any[] = this.checker.getTypeAtLocation(decls.slice(i, i + PREFETCH_CHUNK));
@@ -1693,13 +1694,15 @@ export class Assembler {
       // `prototype` has no declaration, so it has no docs to read.
       staticProps.filter((m) => this._symbolDocKey(m) != null).forEach((m) => members.add(m));
       this.project.api.batch(...classSyms.map((s) => s.getMembers.gen()));
+      classSyms.forEach((s) => constructors.push(s.getMembers().get('__constructor')));
     } catch {
       // shortcut: a failed request reads nothing more ahead; each type is then read when it is visited, as before.
       return;
     }
     const all = [...members];
-    for (let i = 0; i < all.length; i += PREFETCH_CHUNK) {
-      this._prefetchDocs(all.slice(i, i + PREFETCH_CHUNK));
+    const withDocs = [...all, ...constructors.filter((c) => c != null)];
+    for (let i = 0; i < withDocs.length; i += PREFETCH_CHUNK) {
+      this._prefetchDocs(withDocs.slice(i, i + PREFETCH_CHUNK));
     }
     const propertyTypes = this._prefetchPropertyTypes(all, new Set(decls)).map(([p, node]) =>
       this._typeOfSymbolAt(p, node),
