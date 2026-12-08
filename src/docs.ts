@@ -65,10 +65,12 @@ export function parseSymbolDocumentation(sym: ts.Symbol, typeChecker: ts.TypeChe
     documentationDisplayPartsToString(sym.getDocumentationComment(typeChecker)).trim(),
     sym,
   );
-  const tags = reabsorbExampleTags(sym);
+  const allTags = sym.getJsDocTags();
+  const separators = loneAtSeparators(sym, allTags);
+  const tags = reabsorbExampleTags(sym, allTags);
 
   // Right here we'll just guess that the first declaration site is the most important one.
-  return parseDocParts(comment, tags);
+  return parseDocParts(...rejoinLoneAts(comment + loneAtsAfterParamTag(sym), tags, separators));
 }
 
 /**
@@ -130,6 +132,104 @@ function formatCombinedLinkText(text: string): string {
     return text;
   }
   return `${text.slice(0, space)} | ${label}`;
+}
+
+/**
+ * Give a lone `@` back to whatever it was cut from, with the whitespace it had in the source.
+ *
+ * TypeScript starts a JSDoc tag at an `@` that is not followed by a letter, so ordinary prose such as
+ * `- Allowed characters: + - = . _ : / @.` ends the text it is written in: everything after that `@`
+ * becomes the text of a tag with an empty name, named `""` in the assembly. TypeScript 7 keeps such an
+ * `@` as text, so read it the same way here and only real tags are left.
+ *
+ * The lone `@` is returned to the tag it was written in (TypeScript keeps it out of that tag's text),
+ * or to the leading comment when there is no tag before it, with the whitespace from the source —
+ * line breaks included — so a paragraph break does not collapse into a space. A parameter's own
+ * comment is repaired by `loneAtsAfterParamTag` before it gets here.
+ */
+function rejoinLoneAts(
+  comments: string,
+  tags: ts.JSDocTagInfo[],
+  separators: Map<ts.JSDocTagInfo, string | undefined>,
+): [string, ts.JSDocTagInfo[]] {
+  const result: ts.JSDocTagInfo[] = [];
+  for (const tag of tags) {
+    const separator = separators.has(tag) ? separators.get(tag) : ' ';
+    // TypeScript 7 still starts a tag at an '@' followed by whitespace, so leave that one a tag.
+    if (tag.name !== '' || separator === undefined) {
+      result.push(tag);
+      continue;
+    }
+    const at = `${separator}@`;
+    const previous = result.at(-1);
+    if (previous) {
+      result[result.length - 1] = {
+        ...previous,
+        text: [...(previous.text ?? []), { kind: 'text', text: at }, ...(tag.text ?? [])],
+      };
+    } else {
+      const text = at + documentationDisplayPartsToString(tag.text);
+      comments = comments === '' ? text.trimStart() : comments + text;
+    }
+  }
+  return [comments, result];
+}
+
+/**
+ * The whitespace a lone `@` had before it in the source, keyed by the tag TypeScript made of it.
+ *
+ * TypeScript's tag display parts lose the whitespace in front of the `@` (a line break becomes
+ * nothing), so read it from the source: the run of line starts between the previous tag and this
+ * one, as the newlines it contains (a blank line stays a blank line), or a single space when the
+ * `@` was written inline. Only available when the declarations' tags and the symbol's tags line up.
+ */
+function loneAtSeparators(symbol: ts.Symbol, tags: ts.JSDocTagInfo[]): Map<ts.JSDocTagInfo, string | undefined> {
+  const separators = new Map<ts.JSDocTagInfo, string | undefined>();
+  const sourceTags = symbol.getDeclarations()?.flatMap((d) => ts.getJSDocTags(d)) ?? [];
+  if (sourceTags.length === tags.length) {
+    for (const [i, tag] of tags.entries()) {
+      if (tag.name === '') {
+        separators.set(tag, startsTag(sourceTags[i]) ? undefined : separatorBefore(sourceTags[i]));
+      }
+    }
+  }
+  return separators;
+}
+
+/** Whether the `@` of an empty-named tag is followed by whitespace or ends the comment. */
+function startsTag(tag: ts.JSDocTag): boolean {
+  return /^(?:\s|\*\/|$)/.test(tag.getSourceFile().text.slice(tag.getStart() + 1, tag.getStart() + 3));
+}
+
+function separatorBefore(tag: ts.JSDocTag): string {
+  const text = tag.getSourceFile().text.slice(tag.parent.getStart(), tag.getStart());
+  const lineStarts = /(?:\r?\n[ \t]*\*?[ \t]*)+$/.exec(text);
+  return lineStarts ? lineStarts[0].match(/\r?\n/g)!.join('') : ' ';
+}
+
+/**
+ * The lone `@`s written after a `@param` tag, as text: they belong to the parameter's comment, but
+ * TypeScript cuts the parameter's documentation at the first one, so the rest has to be read from
+ * the source and handed back.
+ *
+ * Runs until the next real tag: a lone `@` after that belongs to whatever the comment says there.
+ */
+function loneAtsAfterParamTag(symbol: ts.Symbol): string {
+  const declaration = symbol.valueDeclaration;
+  if (!declaration || !ts.isParameter(declaration)) {
+    return '';
+  }
+  let text = '';
+  for (const paramTag of ts.getJSDocParameterTags(declaration)) {
+    const siblings: readonly ts.JSDocTag[] = ts.isJSDoc(paramTag.parent) ? paramTag.parent.tags ?? [] : [];
+    for (const next of siblings.slice(siblings.indexOf(paramTag) + 1)) {
+      if (next.tagName.text !== '' || startsTag(next)) {
+        break;
+      }
+      text += `${separatorBefore(next)}@${ts.getTextOfJSDocComment(next.comment) ?? ''}`;
+    }
+  }
+  return text;
 }
 
 function parseDocParts(comments: string | undefined, tags: ts.JSDocTagInfo[]): DocsParsingResult {
@@ -631,8 +731,7 @@ function normalizeInlineLink(link: string): string {
  *
  * We do this until we encounter a supported @ keyword.
  */
-function reabsorbExampleTags(symbol: ts.Symbol): ts.JSDocTagInfo[] {
-  const tags = symbol.getJsDocTags();
+function reabsorbExampleTags(symbol: ts.Symbol, tags: ts.JSDocTagInfo[]): ts.JSDocTagInfo[] {
   const result: ts.JSDocTagInfo[] = [];
   let sourceTags: ts.JSDocTag[] | undefined;
 
