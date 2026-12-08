@@ -314,6 +314,160 @@ test('can add arbitrary tags', () => {
 });
 
 // ----------------------------------------------------------------------
+test('a lone @ that starts no tag stays in the text (#3444)', () => {
+  const assembly = compile(`
+    /**
+     * Summary.
+     *
+     * - Allowed characters: + - = . _ : / @.
+     * - Tag keys are case sensitive.
+     */
+    export interface Props {
+      readonly tags?: string;
+    }
+  `);
+
+  // TypeScript starts a tag at an '@' that is not followed by a letter, which used to cut the text short
+  // and file the rest under a tag named "". TypeScript 7 keeps the text as written.
+  expect(assembly.types!['testpkg.Props'].docs).toEqual({
+    summary: 'Summary.',
+    remarks: '- Allowed characters: + - = . _ : / @.\n- Tag keys are case sensitive.',
+  });
+});
+
+// ----------------------------------------------------------------------
+test('a lone @ before a non-letter does not swallow the tags after it (#3444)', () => {
+  const assembly = compile(`
+    /**
+     * Summary.
+     *
+     * - Allowed characters: @, . and /.
+     * @see https://example.com/
+     */
+    export interface Props {
+      readonly tags?: string;
+    }
+  `);
+
+  expect(assembly.types!['testpkg.Props'].docs).toEqual({
+    summary: 'Summary.',
+    remarks: '- Allowed characters: @, . and /.',
+    see: 'https://example.com/',
+  });
+});
+
+// ----------------------------------------------------------------------
+test('a lone @ rejoins the text with the line breaks it had in the source (#3444)', () => {
+  const assembly = compile(`
+    /**
+     * Intro.
+     *
+     * Line one
+     * @. starts line two.
+     */
+    export interface Props {
+      readonly tags?: string;
+    }
+  `);
+
+  // A paragraph or line break before the '@' must not collapse into a space: TypeScript 7 keeps
+  // the comment as written, and so the line break survives into the remarks.
+  expect(assembly.types!['testpkg.Props'].docs).toEqual({
+    summary: 'Intro.',
+    remarks: 'Line one\n@. starts line two.',
+  });
+});
+
+// ----------------------------------------------------------------------
+test('an @ followed by whitespace at the start of a line still starts a tag (#3444)', () => {
+  const assembly = compile(`
+    export class Foo {
+      /**
+       * Does things.
+       * @returns the value
+       * @ note
+       */
+      public bar(): string {
+        return 'x';
+      }
+    }
+  `);
+
+  // TypeScript 7 also reads this '@' as a tag, so it is not text to give back.
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.methods![0].docs).toEqual({
+    summary: 'Does things.',
+    returns: 'the value',
+    custom: { '': 'note' },
+  });
+});
+
+// ----------------------------------------------------------------------
+test('two lone @s keep the whitespace that was between them (#3444)', () => {
+  const assembly = compile(`
+    /**
+     * Use @. or @: here.
+     */
+    export interface Props {
+      readonly tags?: string;
+    }
+  `);
+
+  // The second '@' was written after a space; rejoining must not glue it onto the first one's text.
+  expect(assembly.types!['testpkg.Props'].docs).toEqual({
+    summary: 'Use @.',
+    remarks: 'or @: here.',
+  });
+});
+
+// ----------------------------------------------------------------------
+test('a lone @ inside a tag stays in that tag (#3444)', () => {
+  const assembly = compile(`
+    export class Foo {
+      /**
+       * Does things.
+       * @returns the value, or @. when none
+       */
+      public bar(): string {
+        return 'x';
+      }
+    }
+  `);
+
+  // The '@' belongs to the tag's own text; it must not end the tag and leak into the remarks.
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.methods![0].docs).toEqual({
+    summary: 'Does things.',
+    returns: 'the value, or @. when none',
+  });
+});
+
+// ----------------------------------------------------------------------
+test('a lone @ after @param stays in the parameter docs (#3444)', () => {
+  const assembly = compile(`
+    export class Foo {
+      /**
+       * Does things.
+       * @param x allowed: + - @. and more
+       */
+      public bar(x: string): void {
+        if (x) {
+          return;
+        }
+      }
+    }
+  `);
+
+  // The parameter keeps the '@' and the text after it; only what follows the sentence lands in remarks.
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.methods![0].parameters![0].docs).toEqual({
+    summary: 'allowed: + - @.',
+    remarks: 'and more',
+  });
+  expect(classType.methods![0].docs).toEqual({ summary: 'Does things.' });
+});
+
+// ----------------------------------------------------------------------
 test('stability is inherited from parent type', () => {
   const stabilities = [
     ['@deprecated Not good no more', Stability.Deprecated],
