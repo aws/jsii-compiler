@@ -168,7 +168,9 @@ export function compileJsiiForTest<O extends TestCompilationOptions>(
     const assembly = loadAssemblyFromPath(process.cwd(), false, ASSEMBLY_FEATURES_SUPPORTED);
     const files: Record<string, string> = {};
 
-    for (const filename of Object.keys(source)) {
+    // Declaration files are not emitted, so they have no output files of their own.
+    const emittedSources = Object.keys(source).filter((filename) => !filename.endsWith('.d.ts'));
+    for (const filename of emittedSources) {
       let jsFile = filename.replace(/\.ts$/, '.js');
       let dtsFile = filename.replace(/\.ts$/, '.d.ts');
       if (projectInfo.tsc?.outDir && filename !== 'README.md') {
