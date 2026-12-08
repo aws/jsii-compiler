@@ -2371,9 +2371,33 @@ export class Assembler {
         for (const [i, m] of all.entries()) {
           this.exportsOfModules.set(m.id, answers[2 * i]);
         }
+        this._prefetchExportStars(all);
       }
     } catch {
       // shortcut: a failed batch reads nothing ahead; each answer is then asked for on its own, as before.
+    }
+  }
+
+  /**
+   * Read ahead the modules that the `export * from` declarations of the modules lead to, and their exports, one level
+   * of the chain per round, instead of two requests per module when `_exportsOfModule` follows the chain.
+   */
+  private _prefetchExportStars(modules: any[]): void {
+    const seen = new Set<unknown>(modules.map((m) => m.id));
+    let level = modules;
+    while (level.length > 0) {
+      const specifiers = level.flatMap((sym) =>
+        [...(sym.getExports() ?? [])]
+          .filter(([name]) => name === '__export')
+          .flatMap(([, star]) => star.declarations ?? [])
+          .map((handle) => handle.resolve(this.project)?.moduleSpecifier)
+          .filter((specifier) => specifier != null),
+      );
+      this.checker.getSymbolAtLocation.readAhead(specifiers.map((s) => [s]));
+      level = specifiers
+        .map((s) => this.checker.getSymbolAtLocation(s))
+        .filter((sym) => sym != null && !seen.has(sym.id) && seen.add(sym.id));
+      this.project.api.batch(...level.map((sym) => sym.getExports.gen()));
     }
   }
 
