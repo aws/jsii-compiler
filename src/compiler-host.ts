@@ -25,6 +25,29 @@ import * as semver from 'semver';
 export const TS7_MIN_VERSION = '7.1.0-0';
 
 /**
+ * How much the heap of the TypeScript 7 process may grow before it collects garbage again, in percent (the Go setting
+ * `GOGC`; its default is 100). The process holds the program of the whole project, so it collects rarely if it may
+ * grow: on aws-cdk-lib this saves about a second of the build and adds about 1.3 GB at the peak.
+ */
+const TS_SERVER_GOGC = '400';
+
+/**
+ * Runs `start`, which starts a TypeScript 7 process (directly or from a worker), with `GOGC` set for that process.
+ * A value the user set is kept. The setting is removed again afterwards so that no other child process inherits it.
+ */
+export function withTsServerGcSetting<T>(start: () => T): T {
+  if (process.env.GOGC !== undefined) {
+    return start();
+  }
+  process.env.GOGC = TS_SERVER_GOGC;
+  try {
+    return start();
+  } finally {
+    delete process.env.GOGC;
+  }
+}
+
+/**
  * A very small, intentionally loose view of the pieces of the TypeScript 7 API
  * surface that the compiler consumes. This favours a working `.jsii` over
  * precise typings (see the file header of `assembler.ts`).
@@ -175,7 +198,7 @@ export class CompilerHost {
     // collectTiming lets us report RPC request counts / bytes for perf work
     // (opt-in via JSII_TS7_TIMING; negligible overhead but off by default).
     const collectTiming = !!process.env.JSII_TS7_TIMING;
-    const api = new ts.API({ cwd: projectRoot, collectTiming });
+    const api = withTsServerGcSetting(() => new ts.API({ cwd: projectRoot, collectTiming }));
     const snapshot = api.createSnapshot({ openProjects: [tsconfigPath] });
 
     return new CompilerHost(ts, api, snapshot, tsconfigPath);

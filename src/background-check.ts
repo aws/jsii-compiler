@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import { isMainThread, MessageChannel, receiveMessageOnPort, Worker, workerData } from 'node:worker_threads';
 import type * as spec from '@jsii/spec';
 import * as log4js from 'log4js';
-import { loadTypeScriptApi } from './compiler-host';
+import { loadTypeScriptApi, withTsServerGcSetting } from './compiler-host';
 import { AssemblyFile, assemblyFiles, fingerprint } from './fingerprint';
 import { jsClassIndices, withoutSourceMapComment } from './transforms/emitted-js';
 
@@ -242,7 +242,8 @@ export class BackgroundCheck {
         LOG.debug(`no worker to start: ${file} does not exist`);
         return undefined;
       }
-      const worker = new Worker(file, { workerData: data, transferList: [port2] });
+      // The worker starts its own TypeScript 7 process, which reads the environment of the worker.
+      const worker = withTsServerGcSetting(() => new Worker(file, { workerData: data, transferList: [port2] }));
       // The worker does not keep the process alive; the build waits for it.
       worker.unref();
       return new BackgroundCheck(worker, done, port1);

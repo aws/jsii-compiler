@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { toDiagnostic } from '../../../src/compiler';
-import { resolveTypeScript7PackageDir } from '../../../src/compiler-host';
+import { resolveTypeScript7PackageDir, withTsServerGcSetting } from '../../../src/compiler-host';
 import { DiagnosticCategory } from '../../../src/diagnostic';
 import { _formatDiagnostic } from '../../../src/utils';
 
@@ -49,5 +49,38 @@ describe('toDiagnostic', () => {
     expect(d.file).toBeUndefined();
     expect(d.start).toBeUndefined();
     expect(d.messageText).toBe('Unknown compiler option.');
+  });
+});
+
+describe('withTsServerGcSetting', () => {
+  const saved = process.env.GOGC;
+  afterEach(() => {
+    if (saved === undefined) {
+      delete process.env.GOGC;
+    } else {
+      process.env.GOGC = saved;
+    }
+  });
+
+  test('sets GOGC while the process starts, and removes it afterwards', () => {
+    delete process.env.GOGC;
+    expect(withTsServerGcSetting(() => process.env.GOGC)).toBe('400');
+    expect(process.env.GOGC).toBeUndefined();
+  });
+
+  test('removes GOGC when the start fails', () => {
+    delete process.env.GOGC;
+    expect(() =>
+      withTsServerGcSetting(() => {
+        throw new Error('no server');
+      }),
+    ).toThrow('no server');
+    expect(process.env.GOGC).toBeUndefined();
+  });
+
+  test('keeps a value the user set', () => {
+    process.env.GOGC = '50';
+    expect(withTsServerGcSetting(() => process.env.GOGC)).toBe('50');
+    expect(process.env.GOGC).toBe('50');
   });
 });
