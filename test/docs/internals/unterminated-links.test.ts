@@ -83,3 +83,21 @@ describe('a link without a label that is closed on a later line', () => {
     ).toBe('See {@link Foo} more {@link Bar | end} then {@link Foo | x y} and {@link Bar | z}.');
   });
 });
+
+describe('a link whose closing brace is alone on the next line', () => {
+  test('the link is closed without a label', () => {
+    expect(summaryOf('/** See {@link Foo\n * }. */')).toBe('See {@link Foo}.');
+  });
+});
+
+// https://github.com/aws/jsii-compiler/issues/3465
+// This pins the current behavior. The "*" of the empty comment line should not remain in the summary.
+describe('a link closed after an empty comment line', () => {
+  test('keeps a stray "*" in the text', () => {
+    expect(summaryOf('/**\n * See {@link Foo\n *\n * end}.\n */')).toBe('See {@link Foo * end}.');
+  });
+
+  test('keeps a stray "*" when the link has a label', () => {
+    expect(summaryOf('/**\n * See {@link Foo | lbl\n *\n * end}.\n */')).toBe('See {@link Foo | lbl * end}.');
+  });
+});
