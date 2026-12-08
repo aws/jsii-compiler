@@ -41,6 +41,67 @@ test('extract remarks from whitespace-separated doc block', () => {
   );
 });
 
+test('preserves scoped package commands in inline code spans', () => {
+  const assembly = compile(`
+    /**
+     * Summary.
+     *
+     * Install \`@scope/package\`.
+     *
+     * - npm: \`npm i @scope/package\`
+     * - Yarn: \`yarn add @scope/package\`
+     *
+     * @custom Real tag
+     */
+    export interface Props {
+      readonly name?: string;
+    }
+  `);
+
+  expect(assembly.types!['testpkg.Props'].docs).toEqual({
+    summary: 'Summary.',
+    remarks: 'Install `@scope/package`.\n\n- npm: `npm i @scope/package`\n- Yarn: `yarn add @scope/package`',
+    custom: { custom: 'Real tag' },
+  });
+});
+
+test('does not let a stray backtick hide a tag on a later line', () => {
+  const assembly = compile(`
+    export interface Props {
+      /**
+       * The delimiter, for example \` (a backtick).
+       * @default - use \`,\`
+       */
+      readonly delimiter?: string;
+    }
+  `);
+
+  const props = assembly.types!['testpkg.Props'] as spec.InterfaceType;
+  expect(props.properties![0].docs).toEqual({
+    summary: 'The delimiter, for example ` (a backtick).',
+    default: '- use `,`',
+  });
+});
+
+test('does not validate a param-like word in inline code as a parameter tag', () => {
+  const assembly = compile(`
+    export class Foo {
+      /**
+       * Summary.
+       *
+       * Try \`cli @param value\`.
+       *
+       * @param arg Actual argument
+       */
+      public bar(arg: string) { Array.isArray(arg); }
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.methods![0].docs!.remarks).toBe('Try `cli @param value`.');
+  expect(classType.methods![0].parameters![0].docs!.summary).toBe('Actual argument.');
+});
+
 // ----------------------------------------------------------------------
 test('separate long doc comment into summary and remarks', () => {
   const assembly = compile(`
