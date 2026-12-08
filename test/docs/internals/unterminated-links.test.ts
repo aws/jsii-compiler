@@ -91,13 +91,27 @@ describe('a link whose closing brace is alone on the next line', () => {
 });
 
 // https://github.com/aws/jsii-compiler/issues/3465
-// This pins the current behavior. The "*" of the empty comment line should not remain in the summary.
 describe('a link closed after an empty comment line', () => {
-  test('keeps a stray "*" in the text', () => {
-    expect(summaryOf('/**\n * See {@link Foo\n *\n * end}.\n */')).toBe('See {@link Foo * end}.');
+  test('drops the "*" of empty comment lines from the label', () => {
+    expect(summaryOf('/**\n * See {@link Foo\n *\n * end}.\n */')).toBe('See {@link Foo | end}.');
   });
 
-  test('keeps a stray "*" when the link has a label', () => {
-    expect(summaryOf('/**\n * See {@link Foo | lbl\n *\n * end}.\n */')).toBe('See {@link Foo | lbl * end}.');
+  test('drops the "*" when the link already has a label', () => {
+    expect(summaryOf('/**\n * See {@link Foo | lbl\n *\n * end}.\n */')).toBe('See {@link Foo | lbl end}.');
+  });
+
+  test('drops the "*" across two to five consecutive empty comment lines', () => {
+    for (const emptyLines of [2, 3, 4, 5]) {
+      const gap = '\n *'.repeat(emptyLines);
+      expect(summaryOf(`/**\n * See {@link Foo${gap}\n * end}.\n */`)).toBe('See {@link Foo | end}.');
+      expect(summaryOf(`/**\n * See {@link Foo | lbl${gap}\n * end}.\n */`)).toBe('See {@link Foo | lbl end}.');
+    }
+  });
+
+  test('drops the "*" when a link with empty lines uses {@linkcode}, {@linkplain}, or closes cleanly', () => {
+    expect(summaryOf('/**\n * See {@linkcode Foo\n *\n * code} and {@linkplain Foo\n *\n * plain}.\n */')).toBe(
+      'See {@linkcode Foo | code} and {@linkplain Foo | plain}.',
+    );
+    expect(summaryOf('/**\n * See {@link Foo\n *\n * }.\n */')).toBe('See {@link Foo}.');
   });
 });
