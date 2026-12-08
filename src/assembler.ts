@@ -331,7 +331,10 @@ function lastLinkOpener(text: string): number {
  * @param keepStar keep the `*` of the next line in the label of an unlabeled link over two lines, as main does in
  *   some docs (https://github.com/aws/jsii-compiler/issues/3468)
  */
-function rawDocComment(lines: readonly string[], keepStar = false): { text: string; rejoined: boolean } {
+function rawDocComment(
+  lines: readonly string[],
+  keepStar = false,
+): { text: string; rejoined: boolean; asWritten: Set<string> } {
   const commentLines: string[] = [];
   for (const line of lines) {
     if (/^@/.test(line)) {
@@ -340,9 +343,29 @@ function rawDocComment(lines: readonly string[], keepStar = false): { text: stri
     commentLines.push(line);
   }
   let rejoined = false;
+  const asWritten = new Set<string>();
   const text = commentLines.join('\n').replace(/\{@(?:link|linkcode|linkplain)\b[^{}]*\n[^{}]*\}/g, (link) => {
     rejoined = true;
     const [first, ...rest] = link.split('\n');
+    if (rest.some((line) => line.trim() === '') || rest.join('').trim() === '}') {
+      // As on main, an empty line in the link stays as its `*` (#3465), and a `}` alone on the next line closes it.
+      // Main writes such a link as it reads it: no `|` before the label, no space before the `}`.
+      // Main keeps the `*` of every other line in a run of empty lines: 1 or 2 lines leave one `*`, 3 or 4 leave two.
+      let emptyRun = 0;
+      const kept = rest.flatMap((line) => {
+        if (line.trim() !== '') {
+          emptyRun = 0;
+          return [line];
+        }
+        return emptyRun++ % 2 === 0 ? ['*'] : [];
+      });
+      const written = [first, ...kept]
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .replace(/\s+\}$/, '}');
+      asWritten.add(written);
+      return written;
+    }
     if (keepStar && rest.length === 1 && /^\{@\w+\s+\S+\s*$/.test(first)) {
       return `${first.trim()} | * ${rest[0].trim()}`;
     }
@@ -352,7 +375,7 @@ function rawDocComment(lines: readonly string[], keepStar = false): { text: stri
       .replace(/\s+\}$/, '}')
       .replace(/^(\{@\w+\s+[^\s|}]+)\s+([^\s|}][^}]*)\}$/, '$1 | $2}');
   });
-  return { text, rejoined };
+  return { text, rejoined, asWritten };
 }
 
 /**
@@ -1413,6 +1436,9 @@ export class Assembler {
         rawRendered = rawRendered.replace(closing.replaced, closing.replacement);
         carriedUntil = closing.carriedUntil ?? carriedUntil;
         allFound = false;
+        continue;
+      }
+      if (raws.some((r) => r.asWritten.has(link.text))) {
         continue;
       }
       const ts6Text = this._ts6LinkText(link, decl);
