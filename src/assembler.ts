@@ -1686,16 +1686,16 @@ export class Assembler {
       for (let i = 0; i < decls.length; i += PREFETCH_CHUNK) {
         const types: any[] = this.checker.getTypeAtLocation(decls.slice(i, i + PREFETCH_CHUNK));
         this.checker.getBaseTypes.readAhead(types.filter((t) => t != null).map((t) => [t]));
-        this._readPropertiesOfTypes(types).forEach((m) => members.add(m));
+        for (const m of this._readPropertiesOfTypes(types)) members.add(m);
       }
       // The static side of each class: its type, its properties and its members (the constructor is one of them).
       const classSyms = this.exported.filter((e) => e.decl?.kind === SyntaxKind.ClassDeclaration).map((e) => e.sym);
       this.checker.getTypeOfSymbol.readAhead(classSyms.map((s) => [s]));
       const staticProps = this._readPropertiesOfTypes(classSyms.map((s) => this.checker.getTypeOfSymbol(s)));
       // `prototype` has no declaration, so it has no docs to read.
-      staticProps.filter((m) => this._symbolDocKey(m) != null).forEach((m) => members.add(m));
+      for (const m of staticProps.filter((p) => this._symbolDocKey(p) != null)) members.add(m);
       this.project.api.batch(...classSyms.map((s) => s.getMembers.gen()));
-      classSyms.forEach((s) => constructors.push(s.getMembers().get('__constructor')));
+      for (const s of classSyms) constructors.push(s.getMembers().get('__constructor'));
     } catch {
       // shortcut: a failed request reads nothing more ahead; each type is then read when it is visited, as before.
       return;
