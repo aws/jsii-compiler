@@ -3633,16 +3633,14 @@ export class Assembler {
           if (own && isExt && !isErrorType) {
             // A base class without a symbol (`extends make()`) cannot be named.
             this._report(JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE, t, 'extends', 'unnamed base type');
-          } else if (own && isExt) {
-            this._reportUnresolvedExtends(t);
-          } else if (own && !isExt && isErrorType) {
-            this._throwUnresolvedImplements(t);
+          } else if (own && (isExt || isErrorType)) {
+            this._reportUnresolvedHeritage(t);
           }
           continue;
         }
-        if (own && isExt && !s.declarations?.length) {
+        if (own && !s.declarations?.length) {
           // An export that cannot be resolved (hidden by `skipLibCheck`) resolves to a symbol with no declaration.
-          this._reportUnresolvedExtends(t);
+          this._reportUnresolvedHeritage(t);
         }
         const ownFqnRef = this.typeFqnBySymbolId.get(s.id);
         const fqnRef = ownFqnRef ?? this._externalFqnOf(s);
@@ -3665,11 +3663,11 @@ export class Assembler {
   }
 
   /**
-   * Report an `extends` type that TypeScript cannot resolve and leaves out of `getBaseTypes()`. It would otherwise be
-   * dropped from the assembly without a trace when its error is suppressed or hidden by `skipLibCheck`. Any TypeScript
-   * error fails the build already, and is often not at this node (a missing module is reported at the import).
+   * Report an `extends` or `implements` type that TypeScript cannot resolve. It would otherwise be dropped from the
+   * assembly without a trace when its error is suppressed or hidden by `skipLibCheck`. Any TypeScript error fails the
+   * build already, and is often not at this node (a missing module is reported at the import).
    */
-  private _reportUnresolvedExtends(node: any): void {
+  private _reportUnresolvedHeritage(node: any): void {
     // `extends null` declares a class without a base class.
     let expression = node.expression;
     while (expression?.kind === this.ts.SyntaxKind.ParenthesizedExpression) {
@@ -3700,22 +3698,9 @@ export class Assembler {
     }
     for (const node of extendsNodes) {
       if (this.checker.getTypeAtLocation(node)?.isErrorType?.()) {
-        this._reportUnresolvedExtends(node);
+        this._reportUnresolvedHeritage(node);
       }
     }
-  }
-
-  /**
-   * Fail the build for a class that implements a type TypeScript cannot resolve. Main does the same, with the same
-   * message, even when TypeScript reports nothing, for example after `@ts-ignore`.
-   */
-  private _throwUnresolvedImplements(node: any): never {
-    // @TODO(NEXT): main's JSII9997 crash for a class implementing an unresolved type; report a clear diagnostic
-    // instead (https://github.com/aws/jsii-compiler/issues/3166)
-    const fullText = this._sourceTextOf(node.getSourceFile()).slice(node.pos, node.end);
-    throw new JsiiError(
-      `Unable to resolve type: ${fullText}. This typically happens if something is wrong with your dependency closure.`,
-    );
   }
 
   /**
