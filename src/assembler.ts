@@ -1650,6 +1650,16 @@ export class Assembler {
     );
   }
 
+  /** Read ahead the symbol of each type a class extends or implements, instead of one request per heritage type. */
+  private _prefetchHeritageSymbols(typeDecls: readonly any[]): void {
+    const { SyntaxKind } = this.ts;
+    const expressions = typeDecls
+      .filter((d) => d.kind === SyntaxKind.ClassDeclaration)
+      .flatMap((d) => (d.heritageClauses ?? []).flatMap((h: any) => h.types))
+      .map((t: any) => [t.expression]);
+    this.checker.getSymbolAtLocation.readAhead(expressions);
+  }
+
   /**
    * Read ahead the symbol of the type name of each property whose type is a union and that is written as a name (an
    * enum, an alias of a union, or an optional type), instead of one request per property. `_unionNodeOf` asks for them.
@@ -1702,6 +1712,7 @@ export class Assembler {
     }
     const propertyNodes = this._prefetchPropertyTypes(all, new Set(decls));
     const propertyTypes = propertyNodes.map(([p, node]) => this._typeOfSymbolAt(p, node));
+    this._prefetchHeritageSymbols(decls);
     this._prefetchUnionMemberTypes(decls);
     this._prefetchUnionNameSymbols(propertyNodes, propertyTypes);
     this._prefetchSetterValueTypes(decls);
