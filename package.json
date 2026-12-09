@@ -34,7 +34,7 @@
   "devDependencies": {
     "@actions/core": "^3",
     "@actions/github": "^9",
-    "@swc/core": "^1.16.22",
+    "@swc/core": "^1.16.30",
     "@swc/jest": "^0.2.39",
     "@types/clone": "^2.1.4",
     "@types/deep-equal": "^1.0.4",
@@ -62,7 +62,7 @@
     "npm": "^12",
     "npm-check-updates": "^20",
     "prettier": "^2.8.8",
-    "projen": "^0.105.21",
+    "projen": "^0.105.24",
     "tar": "^7.5.24",
     "tsx": "^4.23.15"
   },
