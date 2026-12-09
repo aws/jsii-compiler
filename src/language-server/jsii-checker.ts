@@ -25,8 +25,10 @@ import {
   filesToRevisit,
   hasErrorsOutside,
   mergeDiagnostics,
+  PackageJsonChange,
+  packageJsonChange,
   RunResult,
-  sameTypeFiles,
+  sameJson,
   typesInFiles,
 } from './reuse';
 
@@ -44,7 +46,7 @@ export class JsiiChecker {
   /** Open the project. The `tsconfig.json` is the one on disk: jsii writes it, and the editor needs it as well. */
   public static open(projectRoot: string): JsiiChecker {
     const { projectInfo } = loadProjectInfo(projectRoot);
-    configureCategories(projectInfo.diagnostics ?? {});
+    const categoriesBefore = configureCategories(projectInfo.diagnostics ?? {});
     const tsconfigFileName = 'tsconfig.json';
     const generatedTsconfig = fs
       .readFileSync(path.join(projectRoot, tsconfigFileName), 'utf8')
@@ -52,6 +54,7 @@ export class JsiiChecker {
     return new JsiiChecker(
       projectRoot,
       projectInfo,
+      categoriesBefore,
       CompilerHost.open(projectRoot, tsconfigFileName),
       generatedTsconfig,
     );
@@ -62,7 +65,9 @@ export class JsiiChecker {
 
   private constructor(
     private readonly projectRoot: string,
-    private readonly projectInfo: ProjectInfo,
+    private projectInfo: ProjectInfo,
+    /** The categories the diagnostic codes had before `projectInfo` set them, to set them back. */
+    private categoriesBefore: Record<string, DiagnosticCategory>,
     private readonly host: CompilerHost,
     private readonly generatedTsconfig: boolean,
   ) {}
@@ -73,11 +78,15 @@ export class JsiiChecker {
    * After an edit, only the files the edit can change are checked again, and the result is the same as a full pass.
    */
   public check(overlay: Readonly<Record<string, string>>, changed: readonly string[]): JsiiDiagnosticsByUri {
+    const packageChange = this.reloadPackageJson();
+    if (packageChange === 'full') {
+      this.last = undefined;
+    }
     const last = this.last;
-    if (last != null && changed.length === 0) {
+    if (last != null && changed.length === 0 && packageChange === 'none') {
       return byUri(last.diagnostics);
     }
-    const textBefore = last != null ? this.textOutsideTypes(last, changed) : [];
+    const statementsBefore = last != null ? changed.map((file) => this.statementsOf(file)) : [];
     if (changed.length > 0) {
       this.host.update(overlay, changed);
     }
@@ -92,39 +101,82 @@ export class JsiiChecker {
       return new Map();
     }
     const run =
-      (last != null ? this.partialRun(project, layout, last, changed, textBefore) : undefined) ??
+      (last != null ? this.partialRun(project, layout, last, changed, statementsBefore) : undefined) ??
       this.run(project, layout);
     this.last = run.assembled ? run : undefined;
     return byUri(run.diagnostics);
   }
 
+  /** Read `package.json` again when it changed since the last run, and tell what the change needs. */
+  private reloadPackageJson(): PackageJsonChange {
+    const before = this.projectInfo.packageJson;
+    if (sameJson(before, JSON.parse(fs.readFileSync(path.join(this.projectRoot, 'package.json'), 'utf8')))) {
+      return 'none';
+    }
+    this.projectInfo = loadProjectInfo(this.projectRoot).projectInfo;
+    configureCategories(this.categoriesBefore);
+    this.categoriesBefore = configureCategories(this.projectInfo.diagnostics ?? {});
+    return packageJsonChange(before, this.projectInfo.packageJson);
+  }
+
   /**
-   * Check again only the files that the edit of `changed` can change, and keep the rest of `last`. Gives `undefined`
-   * when that is not the same as a full pass: when the edit changed more than the jsii types of the edited files (their
-   * list, or the text around them), or when this run validates the assembly and the last one did not.
+   * Check again only the files that the edit of `changed` can change, and keep the rest of `last`. When that would be
+   * most of the types, the run visits all of them, and is a full pass. Gives `undefined` when a partial run is not the
+   * same as a full pass: when the edit changed the edited files outside their jsii types and their imports and exports,
+   * when the submodules changed, or when this run validates the assembly and the last one did not.
    */
   private partialRun(
     project: TypeScriptProject,
     layout: ReturnType<typeof outputLayout>,
     last: Run,
     changed: readonly string[],
-    textBefore: readonly string[],
+    statementsBefore: ReadonlyArray<readonly Statement[]>,
   ): Run | undefined {
-    const revisitFiles = filesToRevisit(last, changed);
-    if (revisitFiles == null) {
-      return undefined;
-    }
-    const partial = this.run(project, layout, {
+    let revisitFiles: Set<string> | undefined;
+    const run = this.run(project, layout, {
       types: last.types,
-      revisit: new Set(typesInFiles(last, revisitFiles)),
-      errorsElsewhere: hasErrorsOutside(last, revisitFiles),
+      select: (declarations) => {
+        const { fileOfType } = typeLocations(declarations);
+        revisitFiles = filesToRevisit(last, changed, fileOfType, (fqns) =>
+          this.filesUsing(project, declarations, fqns),
+        );
+        return revisitFiles != null
+          ? {
+              revisit: new Set(typesInFiles(fileOfType, revisitFiles)),
+              errorsElsewhere: hasErrorsOutside(last, revisitFiles),
+            }
+          : undefined;
+      },
     });
+    if (revisitFiles == null) {
+      return run;
+    }
+    const typeNames = (file: string) => new Set([...typeNamesIn(last, file), ...typeNamesIn(run, file)]);
     const sameAsFullPass =
-      partial.assembled &&
-      (last.validated || !partial.validated) &&
-      sameTypeFiles(partial, last) &&
-      JSON.stringify(textBefore) === JSON.stringify(this.textOutsideTypes(partial, changed));
-    return sameAsFullPass ? { ...partial, diagnostics: mergeDiagnostics(last, partial, revisitFiles) } : undefined;
+      run.assembled &&
+      (last.validated || !run.validated) &&
+      sameJson(run.submodules, last.submodules) &&
+      changed.every((file, i) =>
+        sameJson(
+          withoutTypes(statementsBefore[i], typeNames(file)),
+          withoutTypes(this.statementsOf(file), typeNames(file)),
+        ),
+      );
+    return sameAsFullPass ? { ...run, diagnostics: mergeDiagnostics(last, run, revisitFiles) } : undefined;
+  }
+
+  /**
+   * The files that refer to the declarations of the types `fqns`, as TypeScript finds the references. TypeScript gives
+   * their paths in canonical form (lower case on a case-insensitive file system), so they are mapped to file names.
+   */
+  private filesUsing(project: TypeScriptProject, declarations: ReadonlyMap<string, any>, fqns: readonly string[]) {
+    const fileNameOf = new Map<string, string>();
+    for (const decl of declarations.values()) {
+      const fileName: string = decl.getSourceFile().fileName;
+      fileNameOf.set(project.api.getCanonicalFileName(fileName), fileName);
+    }
+    const names = fqns.map((fqn) => declarations.get(fqn)?.name).filter((name) => name != null);
+    return names.flatMap((name) => this.host.filesReferring(name)).map((p) => fileNameOf.get(p) ?? p);
   }
 
   /**
@@ -147,19 +199,20 @@ export class JsiiChecker {
       hasTypeScriptErrors: () => true,
       reuse,
     });
-    let types: spec.Assembly['types'];
+    let assembly: spec.Assembly | undefined;
     try {
-      types = assembler.assemble().types;
+      assembly = assembler.assemble();
     } catch {
       // A failure of the assembler is not a diagnostic for a file. The ones it reported before are still given.
     }
-    const { fileOfType, typeStarts } = typeLocations(assembler.typeDeclarations());
+    const { fileOfType, typeNames } = typeLocations(assembler.typeDeclarations());
     return {
-      assembled: types != null,
+      assembled: assembly != null,
       validated: !assembler.typeModelFailed,
-      types: types ?? {},
+      types: assembly?.types ?? {},
+      submodules: Object.keys(assembly?.submodules ?? {}),
       fileOfType,
-      typeStarts,
+      typeNames,
       diagnostics: assembler.diagnostics
         .filter((d) => !isSilenced(d))
         .map((d) => checkedDiagnostic(assembler, d, fileOfType)),
@@ -167,20 +220,20 @@ export class JsiiChecker {
   }
 
   /**
-   * The text of each of `files` outside the declarations of its jsii types and its imports. Another file can depend
-   * on that text (a type alias, a base class that is not exported), so a partial run is only right when it is the same.
+   * The statements of a file, but its imports and exports. Another file can depend on them, such as on a type alias or
+   * a base class that is not exported, so a partial run is only right when the statements are the same.
    */
-  private textOutsideTypes(run: Run, files: readonly string[]): string[] {
+  private statementsOf(file: string): Statement[] {
     const { SyntaxKind } = this.host.ts;
-    const program = this.host.getProject().program;
-    return files.map((file) => {
-      const sourceFile = program.getSourceFile(file);
-      const typeStarts = run.typeStarts.get(file);
-      return (sourceFile?.statements ?? [])
-        .filter((s: any) => s.kind !== SyntaxKind.ImportDeclaration && !typeStarts?.has(s.pos))
-        .map((s: any) => sourceFile.text.slice(s.pos, s.end))
-        .join('\n');
-    });
+    const sourceFile = this.host.getProject().program.getSourceFile(file);
+    const skipped = [SyntaxKind.ImportDeclaration, SyntaxKind.ImportEqualsDeclaration, SyntaxKind.ExportDeclaration];
+    const typeKinds = [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration];
+    return (sourceFile?.statements ?? [])
+      .filter((s: any) => !skipped.includes(s.kind))
+      .map((s: any) => ({
+        typeName: typeKinds.includes(s.kind) ? s.name?.text : undefined,
+        text: sourceFile.text.slice(s.pos, s.end),
+      }));
   }
 
   public close(): void {
@@ -188,23 +241,43 @@ export class JsiiChecker {
   }
 }
 
+/** A statement at the top level of a file: its text, and the name of the type it declares, if any. */
+interface Statement {
+  readonly typeName?: string;
+  readonly text: string;
+}
+
+/** The text of the statements that do not declare one of the types `typeNames`. */
+function withoutTypes(statements: readonly Statement[], typeNames: ReadonlySet<string>): string[] {
+  return statements.filter((s) => s.typeName == null || !typeNames.has(s.typeName)).map((s) => s.text);
+}
+
 interface Run extends RunResult {
   /** Whether the assembler finished. */
   readonly assembled: boolean;
-  /** Where the declarations of the jsii types start in each file. */
-  readonly typeStarts: ReadonlyMap<string, ReadonlySet<number>>;
+  /** The fqns of the submodules. */
+  readonly submodules: readonly string[];
+  /** The names of the declarations of the jsii types in each file. */
+  readonly typeNames: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
-/** The file of each type, and where the declarations of the types start in each file. */
+function typeNamesIn(run: Run, file: string): ReadonlySet<string> {
+  return run.typeNames.get(file) ?? new Set();
+}
+
+/** The file of each type, and the names of the declarations of the types in each file. */
 function typeLocations(declarations: ReadonlyMap<string, any>) {
   const fileOfType = new Map<string, string>();
-  const typeStarts = new Map<string, Set<number>>();
+  const typeNames = new Map<string, Set<string>>();
   for (const [fqn, decl] of declarations) {
-    const file: string = decl.getSourceFile().fileName;
+    const sourceFile = decl.getSourceFile();
+    const file: string = sourceFile.fileName;
     fileOfType.set(fqn, file);
-    typeStarts.set(file, (typeStarts.get(file) ?? new Set()).add(decl.pos));
+    if (decl.parent === sourceFile) {
+      typeNames.set(file, (typeNames.get(file) ?? new Set()).add(decl.name?.text));
+    }
   }
-  return { fileOfType, typeStarts };
+  return { fileOfType, typeNames };
 }
 
 function checkedDiagnostic(

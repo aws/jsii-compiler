@@ -276,7 +276,7 @@ test('an edit is checked when typing pauses', async () => {
   expect(t.checker.runs[1].overlay).toEqual({ [path.join(projectRoot, 'index.ts')]: 'three' });
 });
 
-test('a change of the settings of the project restarts its checker', async () => {
+test('a change of package.json runs the checks, and a change of tsconfig.json restarts the checker', async () => {
   const t = setUp();
   initialize(t, true);
   open(t);
@@ -285,20 +285,20 @@ test('a change of the settings of the project restarts its checker', async () =>
   const settingsUri = (name: string) => pathToFileURL(path.join(projectRoot, name)).href;
   t.fromClient({ method: 'textDocument/didSave', params: { textDocument: { uri: settingsUri('package.json') } } });
   await tick();
-  expect(t.checker.restarted).toBe(1);
+  expect(t.checker.restarted).toBe(0);
   expect(t.checker.runs).toHaveLength(2);
 
   // A run in progress is cancelled, and the next one reads its changed files again.
   const changes = [{ uri: settingsUri('tsconfig.json'), type: 2 }];
   t.fromClient({ method: 'workspace/didChangeWatchedFiles', params: { changes } });
   await tick();
-  expect(t.checker.restarted).toBe(2);
+  expect(t.checker.restarted).toBe(1);
   expect(t.checker.runs).toHaveLength(3);
 
   // Other files are not settings.
   t.fromClient({ method: 'textDocument/didSave', params: { textDocument: { uri: settingsUri('README.md') } } });
   await tick();
-  expect(t.checker.restarted).toBe(2);
+  expect(t.checker.restarted).toBe(1);
 });
 
 test('a save during a run waits for the run to end', async () => {

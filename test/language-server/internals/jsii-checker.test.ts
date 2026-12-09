@@ -105,7 +105,14 @@ test('the range of a doc tag ends right after the tag, not on the next line', ()
 describe('a check after an edit', () => {
   // `a.ts` declares the types that `b.ts` uses. `c.ts` is independent of both.
   const sources: Record<string, string> = {
-    'index.ts': "export { Base, IThing } from './a';\nexport * from './b';\nexport * from './c';\n",
+    'index.ts': [
+      "export { Base, IThing } from './a';",
+      "export * from './b';",
+      "export * from './c';",
+      "export { FromHidden } from './d';",
+      "export * from './e';",
+      '',
+    ].join('\n'),
     'a.ts': [
       'export type Name = string;',
       'export interface IThing { readonly name: string; }',
@@ -126,6 +133,22 @@ describe('a check after an edit', () => {
       '',
     ].join('\n'),
     'c.ts': 'export class Other {\n  public readonly default = 1;\n}\n',
+    // `Hidden` is not exported from the package, so `FromHidden` gets its members, and no base class.
+    'd.ts': [
+      'export class Hidden {',
+      '  public readonly hidden?: number;',
+      '}',
+      'export class FromHidden extends Hidden {}',
+      '',
+    ].join('\n'),
+    // Once `Hidden` is a jsii type, this class changes the optionality of the property it overrides (JSII5009).
+    'e.ts': [
+      "import { Hidden } from './d';",
+      'export class AlsoFromHidden extends Hidden {',
+      '  public readonly hidden: number = 2;',
+      '}',
+      '',
+    ].join('\n'),
   };
   const fileOf = (name: string) => path.join(projectRoot, name);
 
@@ -140,6 +163,24 @@ describe('a check after an edit', () => {
    * Gives the last result, and the kinds of run the checker made.
    */
   function checkAfterEdits(name: string, ...changes: Array<(text: string) => string>) {
+    let text = sources[name];
+    return checkAfterSteps(
+      changes.map((change) => (checker) => {
+        text = change(text);
+        return checker.check({ [fileOf(name)]: text }, [fileOf(name)]);
+      }),
+      () => ({ [fileOf(name)]: text }),
+    );
+  }
+
+  /**
+   * Make each step with a checker that ran a full pass first. After each step, the result must be the one of a fresh
+   * full pass with the text of `overlay`. Gives the last result, and the kinds of run the checker made.
+   */
+  function checkAfterSteps(
+    steps: Array<(checker: JsiiChecker) => JsiiDiagnosticsByUri>,
+    overlay: () => Record<string, string> = () => ({}),
+  ) {
     const runs: string[] = [];
     const run = (JsiiChecker.prototype as any).run;
     const checker = JsiiChecker.open(projectRoot);
@@ -151,14 +192,12 @@ describe('a check after an edit', () => {
     });
     try {
       checker.check({}, []);
-      let text = sources[name];
       let result: JsiiDiagnosticsByUri = new Map();
-      for (const change of changes) {
-        text = change(text);
-        result = checker.check({ [fileOf(name)]: text }, [fileOf(name)]);
+      for (const step of steps) {
+        result = step(checker);
         const fresh = JsiiChecker.open(projectRoot);
         try {
-          expect(result).toEqual(fresh.check({ [fileOf(name)]: text }, [fileOf(name)]));
+          expect(result).toEqual(fresh.check(overlay(), Object.keys(overlay())));
         } finally {
           fresh.close();
         }
@@ -189,14 +228,28 @@ describe('a check after an edit', () => {
     expect(codesIn(result, 'b.ts')).toEqual(['JSII5004']);
   });
 
-  test('that removes the export of a type used by another file reports it there, after a full pass', () => {
-    const removed = checkAfterEdits('index.ts', (text) => text.replace('IThing', 'Name'));
-    expect(removed.runs).toEqual(['full', 'partial', 'full']);
+  test('that removes the export of a type used by another file reports it there', () => {
+    const removed = checkAfterEdits('index.ts', (text) => text.replace('Base, IThing', 'Base'));
+    expect(removed.runs).toEqual(['full', 'partial']);
     expect(codesIn(removed.result, 'b.ts')).toEqual(['JSII3000']);
 
     // Without `export`, the import fails in `b.ts`, which TypeScript reports.
     const unexported = checkAfterEdits('a.ts', (text) => text.replace('export interface IThing', 'interface IThing'));
-    expect(unexported.runs).toEqual(['full', 'partial', 'full']);
+    expect(unexported.runs).toEqual(['full', 'partial']);
+  });
+
+  test('that exports a type checks again the types in other files that extend it', () => {
+    const exported = checkAfterEdits('index.ts', (text) => text.replace('{ FromHidden }', '{ FromHidden, Hidden }'));
+    expect(exported.runs).toEqual(['full', 'partial']);
+    expect(codesIn(exported.result, 'e.ts')).toEqual(['JSII5009']);
+
+    const exportedAndRemoved = checkAfterEdits(
+      'index.ts',
+      (text) => text.replace('{ FromHidden }', '{ FromHidden, Hidden }'),
+      (text) => text.replace('{ FromHidden, Hidden }', '{ FromHidden }'),
+    );
+    expect(exportedAndRemoved.runs).toEqual(['full', 'partial', 'partial']);
+    expect(codesIn(exportedAndRemoved.result, 'e.ts')).toEqual([]);
   });
 
   test('outside the jsii types, such as a type alias another file uses, makes a full pass', () => {
@@ -213,5 +266,26 @@ describe('a check after an edit', () => {
     // With an error, the finished assembly is not validated. A partial run cannot validate it again.
     expect(runs).toEqual(['full', 'partial', 'partial', 'full']);
     expect(codesIn(result, 'c.ts')).toEqual(['JSII5018']);
+  });
+
+  test('that adds a submodule makes a full pass', () => {
+    const { runs } = checkAfterEdits('index.ts', (text) => `${text}export * as other from './c';\n`);
+    expect(runs).toEqual(['full', 'partial', 'full']);
+  });
+
+  test('of package.json makes a full pass only when a field the types depend on changes', () => {
+    const packageJsonFile = path.join(projectRoot, 'package.json');
+    const original = JSON.parse(fs.readFileSync(packageJsonFile, 'utf8'));
+    const writePackageJson = (json: object) => (checker: JsiiChecker) => {
+      fs.writeFileSync(packageJsonFile, JSON.stringify(json));
+      return checker.check({}, []);
+    };
+    const { result, runs } = checkAfterSteps([
+      writePackageJson({ ...original, description: 'Changed.', keywords: ['x'] }),
+      writePackageJson({ ...original, jsii: { diagnostics: { JSII5018: 'error' } } }),
+      writePackageJson(original),
+    ]);
+    expect(runs).toEqual(['full', 'partial', 'full', 'full']);
+    expect(result.get(pathToFileURL(fileOf('c.ts')).href)).toEqual([expect.objectContaining({ severity: 2 })]);
   });
 });

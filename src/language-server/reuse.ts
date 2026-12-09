@@ -41,11 +41,24 @@ export interface RunResult {
 }
 
 /**
- * The files to check again after `changedFiles` changed: these files, and the files of the types that extend, use or
- * are extended by their types. Gives `undefined` when that is so many types that all of them are better visited.
+ * The files to check again after `changedFiles` changed, now that the types are declared as in `fileOfType`: the
+ * changed files, and the files of the types that extend, use or are extended by their types. A type exported now and
+ * not before, or the other way round, counts as changed. A newly exported type can also be the hidden base of a type
+ * whose types do not name it, or share its name with another type: `filesUsing` gives the files that refer to it.
+ * Gives `undefined` when that is so many types that all of them are better visited.
  */
-export function filesToRevisit(last: RunResult, changedFiles: readonly string[]): Set<string> | undefined {
-  const changedTypes = typesInFiles(last, new Set(changedFiles));
+export function filesToRevisit(
+  last: RunResult,
+  changedFiles: readonly string[],
+  fileOfType: ReadonlyMap<string, string>,
+  filesUsing: (fqns: readonly string[]) => Iterable<string>,
+): Set<string> | undefined {
+  const exportsChanged = (from: ReadonlyMap<string, string>, to: ReadonlyMap<string, string>) =>
+    [...from].filter(([fqn, file]) => to.get(fqn) !== file).map(([fqn]) => fqn);
+  const removed = exportsChanged(last.fileOfType, fileOfType);
+  const added = exportsChanged(fileOfType, last.fileOfType);
+  const changedTypes = [...typesInFiles(last.fileOfType, new Set(changedFiles)), ...removed, ...added];
+
   const { parents, children, users } = typeLinks(last.types);
   const descendants = closure(changedTypes, children);
   const affected = new Set([...descendants, ...closure(changedTypes, parents)]);
@@ -54,19 +67,30 @@ export function filesToRevisit(last: RunResult, changedFiles: readonly string[])
       affected.add(user);
     }
   }
-  const files = new Set(changedFiles);
-  for (const fqn of affected) {
-    const file = last.fileOfType.get(fqn);
-    if (file != null) {
-      files.add(file);
+  const addedNames = new Set(added.map(typeName));
+  for (const fqn of fileOfType.keys()) {
+    if (addedNames.has(typeName(fqn))) {
+      affected.add(fqn);
     }
   }
-  return typesInFiles(last, files).length > MAX_TYPES_TO_REVISIT ? undefined : files;
+  const files = new Set([...changedFiles, ...(added.length > 0 ? filesUsing(added) : [])]);
+  for (const fqn of affected) {
+    for (const file of [last.fileOfType.get(fqn), fileOfType.get(fqn)]) {
+      if (file != null) {
+        files.add(file);
+      }
+    }
+  }
+  return typesInFiles(fileOfType, files).length > MAX_TYPES_TO_REVISIT ? undefined : files;
 }
 
 /** The fqns of the types declared in `files`. */
-export function typesInFiles(run: RunResult, files: ReadonlySet<string>): string[] {
-  return [...run.fileOfType].filter(([, file]) => files.has(file)).map(([fqn]) => fqn);
+export function typesInFiles(fileOfType: ReadonlyMap<string, string>, files: ReadonlySet<string>): string[] {
+  return [...fileOfType].filter(([, file]) => files.has(file)).map(([fqn]) => fqn);
+}
+
+function typeName(fqn: string): string {
+  return fqn.slice(fqn.lastIndexOf('.') + 1);
 }
 
 /** Whether a type kept from `last` had an error that its visit reported. The validator does not run then. */
@@ -93,11 +117,38 @@ export function mergeDiagnostics(
   return [...kept, ...fresh.diagnostics.filter(fromNewRun)];
 }
 
-/** Whether two runs declare the same types in the same files. */
-export function sameTypeFiles(a: RunResult, b: RunResult): boolean {
-  return (
-    a.fileOfType.size === b.fileOfType.size && [...a.fileOfType].every(([fqn, file]) => b.fileOfType.get(fqn) === file)
-  );
+/**
+ * The fields of `package.json` that the type model depends on: the name and entry point, the jsii settings, the
+ * dependencies (their assemblies), the default stability, and `cdk-build` (--strip-deprecated). The other fields only
+ * go into the header of the assembly and the checks of the package, which a partial run makes again.
+ */
+const TYPE_MODEL_FIELDS = [
+  'name',
+  'main',
+  'types',
+  'jsii',
+  'dependencies',
+  'peerDependencies',
+  'devDependencies',
+  'bundleDependencies',
+  'bundledDependencies',
+  'stability',
+  'deprecated',
+  'cdk-build',
+];
+
+/** What a change of `package.json` needs: nothing, a partial run, or a full pass. */
+export type PackageJsonChange = 'none' | 'metadata' | 'full';
+
+export function packageJsonChange(before: Record<string, unknown>, after: Record<string, unknown>): PackageJsonChange {
+  if (sameJson(before, after)) {
+    return 'none';
+  }
+  return TYPE_MODEL_FIELDS.every((name) => sameJson(before[name], after[name])) ? 'metadata' : 'full';
+}
+
+export function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** For each type, the types it extends or implements, the types that extend or implement it, and the types using it. */

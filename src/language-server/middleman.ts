@@ -115,9 +115,14 @@ class ProjectChecks {
     this.schedule();
   }
 
-  /** The settings of the project changed: the checker starts over, and the checks run again. */
-  public settingsChanged() {
-    this.checker.restart();
+  /**
+   * A settings file of the project changed, and the checks run again. The checker reads `package.json` again itself;
+   * a change of TypeScript's settings starts it over.
+   */
+  public settingsChanged(fileName: string) {
+    if (fileName === 'tsconfig.json') {
+      this.checker.restart();
+    }
     this.schedule();
   }
 
@@ -238,7 +243,7 @@ export class Middleman {
         break;
       case 'workspace/didChangeWatchedFiles':
         for (const change of message.params?.changes ?? []) {
-          this.settingsOf(change.uri)?.settingsChanged();
+          this.settingsFileChanged(change.uri);
         }
         break;
       case 'textDocument/didClose':
@@ -268,21 +273,20 @@ export class Middleman {
   }
 
   private fileSaved(uri: string) {
-    const settingsOf = this.settingsOf(uri);
-    if (settingsOf != null) {
-      settingsOf.settingsChanged();
-    } else {
+    if (!this.settingsFileChanged(uri)) {
       this.projectOf(uri)?.schedule();
     }
   }
 
-  /** The jsii project whose settings file is at `uri`, once one of its files has been opened. */
-  private settingsOf(uri: string): ProjectChecks | undefined {
-    if (!uri.startsWith('file:')) {
-      return undefined;
+  /** Tell the jsii project whose settings file is at `uri`, if any, that the file changed. */
+  private settingsFileChanged(uri: string): boolean {
+    const file = uri.startsWith('file:') ? fileURLToPath(uri) : undefined;
+    const project = file != null ? this.projects.get(path.dirname(file)) : undefined;
+    if (project == null || !PROJECT_SETTINGS_FILES.includes(path.basename(file!))) {
+      return false;
     }
-    const file = fileURLToPath(uri);
-    return PROJECT_SETTINGS_FILES.includes(path.basename(file)) ? this.projects.get(path.dirname(file)) : undefined;
+    project.settingsChanged(path.basename(file!));
+    return true;
   }
 
   /** The jsii project that the file at `uri` belongs to, once one of its files has been opened. */
