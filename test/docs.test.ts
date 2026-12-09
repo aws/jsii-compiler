@@ -901,7 +901,7 @@ test('keeps the links of a getter doc when the setter doc has an unlabeled multi
 });
 
 // ----------------------------------------------------------------------
-test('keeps the links of an inherited doc when the own doc has an unlabeled multiline {@link}', () => {
+test('repairs the own doc of a member with @inheritDoc when the inherited doc has links', () => {
   const assembly = compile(`
     export class Bar {}
 
@@ -910,6 +910,46 @@ test('keeps the links of an inherited doc when the own doc has an unlabeled mult
        * A {@link Bar | lbl} ok.
        */
       readonly x: number;
+
+      /**
+       * First {@link Bar | y} ok.
+       */
+      readonly sameLabel: number;
+
+      /**
+       * Empty gap inherited {@link Bar | base}.
+       */
+      readonly withEmptyLine: number;
+
+      /**
+       * Inherited {@link Bar | base}.
+       */
+      accessorProp: number;
+
+      /**
+       * Getter {@link Bar | g}.
+       */
+      getterInheritProp: number;
+
+      /**
+       * See {@link Bar | base}.
+       */
+      readonly linkOnlyProp: number;
+
+      /**
+       * Identical getter/setter {@link Bar | base}.
+       */
+      accessorIdentical: number;
+
+      /**
+       * Overlap base {@link Bar | base}.
+       */
+      accessorOverlap: number;
+
+      /**
+       * Base {@linkcode Bar | c} and {@linkplain Bar | p}.
+       */
+      readonly mixedKindProp: number;
     }
 
     export class Foo implements IThing {
@@ -919,11 +959,138 @@ test('keeps the links of an inherited doc when the own doc has an unlabeled mult
        * @inheritDoc
        */
       public readonly x = 1;
+
+      /**
+       * Second {@link Bar
+       * y}.
+       * @inheritDoc
+       */
+      public readonly sameLabel = 1;
+
+      /**
+       * Own {@link Bar
+       *
+       * y}.
+       * @inheritDoc
+       */
+      public readonly withEmptyLine = 1;
+
+      /**
+       * Getter {@link Bar
+       * g}.
+       */
+      public get accessorProp(): number {
+        return 1;
+      }
+
+      /**
+       * Setter {@link Bar
+       * s}.
+       * @inheritDoc
+       */
+      public set accessorProp(_v: number) {}
+
+      /**
+       * Getter {@link Bar
+       * g}.
+       * @inheritDoc
+       */
+      public get getterInheritProp(): number {
+        return 1;
+      }
+
+      /**
+       * Setter {@link Bar
+       * s}.
+       */
+      public set getterInheritProp(_v: number) {}
+
+      /**
+       * {@link Bar
+       * own}.
+       * @inheritDoc
+       */
+      public readonly linkOnlyProp = 1;
+
+      /**
+       * Item {@link Bar
+       * same}.
+       * @inheritDoc
+       */
+      public get accessorIdentical(): number {
+        return 1;
+      }
+
+      /**
+       * Item {@link Bar
+       * same}.
+       */
+      public set accessorIdentical(_v: number) {}
+
+      /**
+       * Item {@link Bar
+       * same}.
+       * @inheritDoc
+       */
+      public get accessorOverlap(): number {
+        return 1;
+      }
+
+      /**
+       * Item {@link Bar
+       * same}. Extra {@link Bar
+       * end}.
+       */
+      public set accessorOverlap(_v: number) {}
+
+      /**
+       * Own {@linkcode Bar
+       * oc} and {@linkplain Bar
+       * op}.
+       * @inheritDoc
+       */
+      public readonly mixedKindProp = 1;
     }
   `);
 
   const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
-  expect(classType.properties![0].docs?.summary).toBe('A {@link Bar | lbl} ok.');
+  const docsOf = (name: string) => classType.properties!.find((p) => p.name === name)?.docs;
+  expect(docsOf('x')).toMatchObject({
+    summary: 'A {@link Bar | lbl} ok.',
+    remarks: 'B {@link Bar | y}.',
+  });
+  expect(docsOf('sameLabel')).toMatchObject({
+    summary: 'First {@link Bar | y} ok.',
+    remarks: 'Second {@link Bar | y}.',
+  });
+  expect(docsOf('withEmptyLine')).toMatchObject({
+    summary: 'Empty gap inherited {@link Bar | base}.',
+    remarks: 'Own {@link Bar | y}.',
+  });
+  expect(docsOf('accessorProp')).toMatchObject({
+    summary: 'Inherited {@link Bar | base}.',
+    remarks: 'Getter {@link Bar | g}.\nSetter {@link Bar | s}.',
+  });
+  expect(docsOf('getterInheritProp')).toMatchObject({
+    summary: 'Getter {@link Bar | g}.',
+    remarks: 'Getter {@link Bar | g}.\nSetter {@link Bar | s}.',
+  });
+  expect(docsOf('linkOnlyProp')).toMatchObject({
+    summary: 'See {@link Bar | base}.',
+    remarks: '{@link Bar | own}.',
+  });
+  expect(docsOf('accessorIdentical')).toMatchObject({
+    summary: 'Identical getter/setter {@link Bar | base}.',
+    remarks: 'Item {@link Bar | same}.',
+  });
+  expect(docsOf('accessorOverlap')).toMatchObject({
+    summary: 'Overlap base {@link Bar | base}.',
+    remarks: 'Item {@link Bar | same}.\nItem {@link Bar | same}. Extra {@link Bar | end}.',
+  });
+  expect(docsOf('mixedKindProp')).toMatchObject({
+    summary: 'Base {@linkcode Bar | c} and {@linkplain Bar | p}.',
+    remarks: 'Own {@linkcode Bar | oc} and {@linkplain Bar | op}.',
+  });
 });
 
 // ----------------------------------------------------------------------

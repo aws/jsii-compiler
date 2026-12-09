@@ -327,14 +327,8 @@ function lastLinkOpener(text: string): number {
  * The comment part of a JSDoc block, the lines before its first tag. TypeScript ends a `{@link}` at a line break and
  * leaks the rest of its label as text. So a label that goes on to the next line is put back on one line, and
  * `rejoined` says so: TypeScript 7 renders such a link wrongly, and the raw comment is used instead.
- *
- * @param keepStar keep the `*` of the next line in the label of an unlabeled link over two lines, as main does in
- *   some docs (https://github.com/aws/jsii-compiler/issues/3465)
  */
-function rawDocComment(
-  lines: readonly string[],
-  keepStar = false,
-): { text: string; rejoined: boolean; asWritten: Set<string> } {
+function rawDocComment(lines: readonly string[]): { text: string; rejoined: boolean; asWritten: Set<string> } {
   const commentLines: string[] = [];
   for (const line of lines) {
     if (/^@/.test(line)) {
@@ -346,34 +340,18 @@ function rawDocComment(
   const asWritten = new Set<string>();
   const text = commentLines.join('\n').replace(/\{@(?:link|linkcode|linkplain)\b[^{}]*\n[^{}]*\}/g, (link) => {
     rejoined = true;
-    const [first, ...rest] = link.split('\n');
-    if (rest.some((line) => line.trim() === '') || rest.join('').trim() === '}') {
-      // As on main, an empty line in the link stays as its `*` (#3465), and a `}` alone on the next line closes it.
-      // Main writes such a link as it reads it: no `|` before the label, no space before the `}`.
-      // Main keeps the `*` of every other line in a run of empty lines: 1 or 2 lines leave one `*`, 3 or 4 leave two.
-      let emptyRun = 0;
-      const kept = rest.flatMap((line) => {
-        if (line.trim() !== '') {
-          emptyRun = 0;
-          return [line];
-        }
-        return emptyRun++ % 2 === 0 ? ['*'] : [];
-      });
-      const written = [first, ...kept]
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .replace(/\s+\}$/, '}');
-      asWritten.add(written);
-      return written;
-    }
-    if (keepStar && rest.length === 1 && /^\{@\w+\s+\S+\s*$/.test(first)) {
-      return `${first.trim()} | * ${rest[0].trim()}`;
-    }
     // As on main, the label of the joined link follows a `|`, as if the link was written on one line.
-    return link
+    const joined = link
       .replace(/\s*\n\s*/g, ' ')
       .replace(/\s+\}$/, '}')
       .replace(/^(\{@\w+\s+[^\s|}]+)\s+([^\s|}][^}]*)\}$/, '$1 | $2}');
+    const [, ...rest] = link.split('\n');
+    if (rest.some((line) => line.trim() === '') || rest.join('').trim() === '}') {
+      // Main writes a link with an empty line, or a `}` alone on its last line, as it reads it: it has no link target
+      // lookup, unlike the other links.
+      asWritten.add(joined);
+    }
+    return joined;
   });
   return { text, rejoined, asWritten };
 }
@@ -1389,7 +1367,7 @@ export class Assembler {
    */
   // @TODO(NEXT): this re-renders `{@link}` like TS6's language service, trailing space in `{@link Foo }` included;
   // TS7 renders links as plain text. After 7.1's first release: use TS7's rendering and drop the raw-JSDoc pass.
-  private _docCommentWithLinks(sym: any, keepStar = false): any {
+  private _docCommentWithLinks(sym: any): any {
     const comment = this._docComment(sym);
     if (typeof comment !== 'string' || comment === '') {
       return comment;
@@ -1397,10 +1375,12 @@ export class Assembler {
     const decl = sym.declarations?.[0]?.resolve(this.project);
     // The comment holds the doc of each declaration in turn (a getter, then its setter), one per line.
     const decls = (sym.declarations?.length ?? 0) > 1 ? declarationsOf(sym, decl, this.project) : [decl];
-    const raws = decls.flatMap((d) => {
+    const allRaws = decls.flatMap((d) => {
       const block = d ? this._leadingJsDocBlock(d) : undefined;
-      return block ? [rawDocComment(this._jsDocLines(block), keepStar)] : [];
+      return block ? [rawDocComment(this._jsDocLines(block))] : [];
     });
+    // As TypeScript 6 did, a doc that a getter and its setter share is given once.
+    const raws = allRaws.filter((raw, i) => allRaws.findIndex((other) => other.text.trim() === raw.text.trim()) === i);
     if (raws.length === 0) {
       return comment;
     }
@@ -4477,9 +4457,7 @@ export class Assembler {
    */
   private _withInheritedDocText(own: any, baseSym: any, sym: any): any {
     const baseText = String(this._docCommentWithLinks(baseSym) ?? '').trim();
-    // @TODO(NEXT): main keeps the `*` in the own doc's links when the base doc has a link; drop `keepStar` once main
-    // is fixed (https://github.com/aws/jsii-compiler/issues/3465)
-    const ownText = String(this._docCommentWithLinks(sym, /\{@link/.test(baseText)) ?? '').trim();
+    const ownText = String(this._docCommentWithLinks(sym) ?? '').trim();
     const { summary, remarks } = this._splitSummary(`${baseText}\n${ownText}`);
     const { summary: _summary, remarks: _remarks, ...tags } = own;
     return { ...(remarks ? { remarks } : {}), summary, ...tags };
