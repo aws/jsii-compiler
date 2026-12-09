@@ -1016,6 +1016,7 @@ export class Assembler {
    */
   private _visitRegisteredTypes(): void {
     this._prefetchMembersOfTypes();
+    this._prefetchEnumMembers();
     // Each type's symbolId starts from TypeScript's fully qualified name of its symbol.
     this.checker.getFullyQualifiedName.readAhead(this.exported.map((e) => [e.sym]));
     let walked = 0;
@@ -1660,26 +1661,29 @@ export class Assembler {
       .map((e) => e.decl)
       .filter((d) => d?.kind === SyntaxKind.ClassDeclaration || d?.kind === SyntaxKind.InterfaceDeclaration);
     const members = new Set<any>();
+    const constructors: any[] = [];
     try {
       for (let i = 0; i < decls.length; i += PREFETCH_CHUNK) {
         const types: any[] = this.checker.getTypeAtLocation(decls.slice(i, i + PREFETCH_CHUNK));
         this.checker.getBaseTypes.readAhead(types.filter((t) => t != null).map((t) => [t]));
-        const memberLists: any[][] = this.project.api.batch(
-          ...types.map((t) => this.checker.getPropertiesOfType.gen(t)),
-        );
-        for (const list of memberLists) {
-          for (const m of list ?? []) {
-            members.add(m);
-          }
-        }
+        for (const m of this._readPropertiesOfTypes(types)) members.add(m);
       }
+      // The static side of each class: its type, its properties and its members (the constructor is one of them).
+      const classSyms = this.exported.filter((e) => e.decl?.kind === SyntaxKind.ClassDeclaration).map((e) => e.sym);
+      this.checker.getTypeOfSymbol.readAhead(classSyms.map((s) => [s]));
+      const staticProps = this._readPropertiesOfTypes(classSyms.map((s) => this.checker.getTypeOfSymbol(s)));
+      // `prototype` has no declaration, so it has no docs to read.
+      for (const m of staticProps.filter((p) => this._symbolDocKey(p) != null)) members.add(m);
+      this.project.api.batch(...classSyms.map((s) => s.getMembers.gen()));
+      for (const s of classSyms) constructors.push(s.getMembers().get('__constructor'));
     } catch {
       // shortcut: a failed request reads nothing more ahead; each type is then read when it is visited, as before.
       return;
     }
     const all = [...members];
-    for (let i = 0; i < all.length; i += PREFETCH_CHUNK) {
-      this._prefetchDocs(all.slice(i, i + PREFETCH_CHUNK));
+    const withDocs = [...all, ...constructors.filter((c) => c != null)];
+    for (let i = 0; i < withDocs.length; i += PREFETCH_CHUNK) {
+      this._prefetchDocs(withDocs.slice(i, i + PREFETCH_CHUNK));
     }
     const propertyTypes = this._prefetchPropertyTypes(all, new Set(decls)).map(([p, node]) =>
       this._typeOfSymbolAt(p, node),
@@ -1701,6 +1705,12 @@ export class Assembler {
     } catch {
       // shortcut: a failed request reads nothing more ahead; each member's super types are then read when it is visited.
     }
+  }
+
+  /** The properties of each type, read in one request. The client keeps them on the type object. */
+  private _readPropertiesOfTypes(types: readonly any[]): any[] {
+    const lists: any[][] = this.project.api.batch(...types.map((t) => this.checker.getPropertiesOfType.gen(t)));
+    return lists.flatMap((list) => list ?? []);
   }
 
   /**
@@ -2345,9 +2355,33 @@ export class Assembler {
         for (const [i, m] of all.entries()) {
           this.exportsOfModules.set(m.id, answers[2 * i]);
         }
+        this._prefetchExportStars(all);
       }
     } catch {
       // shortcut: a failed batch reads nothing ahead; each answer is then asked for on its own, as before.
+    }
+  }
+
+  /**
+   * Read ahead the modules that the `export * from` declarations of the modules lead to, and their exports, one level
+   * of the chain per round, instead of two requests per module when `_exportsOfModule` follows the chain.
+   */
+  private _prefetchExportStars(modules: any[]): void {
+    const seen = new Set<unknown>(modules.map((m) => m.id));
+    let level = modules;
+    while (level.length > 0) {
+      const specifiers = level.flatMap((sym) =>
+        [...(sym.getExports() ?? [])]
+          .filter(([name]) => name === '__export')
+          .flatMap(([, star]) => star.declarations ?? [])
+          .map((handle) => handle.resolve(this.project)?.moduleSpecifier)
+          .filter((specifier) => specifier != null),
+      );
+      this.checker.getSymbolAtLocation.readAhead(specifiers.map((s) => [s]));
+      level = specifiers
+        .map((s) => this.checker.getSymbolAtLocation(s))
+        .filter((sym) => sym != null && !seen.has(sym.id) && seen.add(sym.id));
+      this.project.api.batch(...level.map((sym) => sym.getExports.gen()));
     }
   }
 
@@ -2916,6 +2950,29 @@ export class Assembler {
       }
     }
     return enumMembers;
+  }
+
+  /**
+   * Read ahead the type of each exported enum, the types of its union members, their symbols and the docs of those,
+   * in a few requests instead of several per enum. `_enumMemberSymbols` and `_prefetchDocs` then find them cached.
+   */
+  private _prefetchEnumMembers(): void {
+    const { SyntaxKind } = this.ts;
+    const decls = this.exported.map((e) => e.decl).filter((d) => d?.kind === SyntaxKind.EnumDeclaration);
+    try {
+      const types: any[] = this.checker.getTypeAtLocation(decls).filter((t: any) => t != null);
+      const isUnion = (t: any) => typeof t.isUnionType === 'function' && t.isUnionType();
+      const unions: any[] = types.filter(isUnion);
+      const unionMembers: any[][] = this.project.api.batch(...unions.map((t) => t.getTypes.gen()));
+      const constituents = [...types.filter((t) => !isUnion(t)), ...unionMembers.flat()].filter((c) => c != null);
+      const symbols: any[] = this.project.api.batch(...constituents.map((c) => c.getSymbol.gen()));
+      const members = symbols.filter((s) => s?.declarations?.[0]?.kind === SyntaxKind.EnumMember);
+      for (let i = 0; i < members.length; i += PREFETCH_CHUNK) {
+        this._prefetchDocs(members.slice(i, i + PREFETCH_CHUNK));
+      }
+    } catch {
+      // shortcut: a failed request reads nothing more ahead; each enum is then read when it is visited, as before.
+    }
   }
 
   /** The jsii members of an enum, without the stripped ones. Their declarations are kept for the validator. */
