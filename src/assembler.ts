@@ -5969,7 +5969,16 @@ export class Assembler {
       return undefined;
     }
     const start: number = node.getStart(sf);
-    return { file: new DiagnosticLocationFile(sf.fileName, this._sourceTextOf(sf)), start, length: node.end - start };
+    const program = this.program;
+    return {
+      file: new DiagnosticLocationFile(sf.fileName, this._sourceTextOf(sf)),
+      start,
+      length: node.end - start,
+      // Asked only for related information, so a diagnostic without any makes no request.
+      get isDefaultLibrary() {
+        return program.isSourceFileDefaultLibrary(sf) as boolean;
+      },
+    };
   }
 
   /** The name node of a declaration, or the declaration itself when it has none. */
