@@ -119,8 +119,8 @@ export function mergeDiagnostics(
 
 /**
  * The fields of `package.json` that the type model depends on: the name and entry point, the jsii settings, the
- * dependencies (their assemblies), the default stability, and `cdk-build` (--strip-deprecated). The other fields only
- * go into the header of the assembly and the checks of the package, which a partial run makes again.
+ * dependencies (their assemblies) and the default stability. The other fields only go into the header of the
+ * assembly and the checks of the package, which a partial run makes again.
  */
 const TYPE_MODEL_FIELDS = [
   'name',
@@ -134,7 +134,6 @@ const TYPE_MODEL_FIELDS = [
   'bundledDependencies',
   'stability',
   'deprecated',
-  'cdk-build',
 ];
 
 /** What a change of `package.json` needs: nothing, a partial run, or a full pass. */

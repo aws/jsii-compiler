@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import * as spec from '@jsii/spec';
 
 import { Assembler, ReusedTypes, WalkedExports } from '../assembler';
-import { loadReadme, outputLayout } from '../compiler';
+import { loadReadme, outputLayout, stripDeprecatedSettings } from '../compiler';
 import { CompilerHost, TypeScriptProject } from '../compiler-host';
 import { DiagnosticCategory } from '../diagnostic';
 import { configureCategories, JsiiDiagnostic } from '../jsii-diagnostic';
@@ -31,6 +31,12 @@ import {
   sameJson,
   typesInFiles,
 } from './reuse';
+
+/**
+ * The options the CLI gives for `jsii` run without flags. The editor starts the language server with none, so its
+ * checks are those of such a run: `--strip-deprecated` is off.
+ */
+const JSII_WITHOUT_FLAGS = { stripDeprecated: false };
 
 /** Whether `projectRoot` holds a jsii project, which is a package whose `package.json` has a `jsii` field. */
 export function isJsiiProject(projectRoot: string): boolean {
@@ -190,7 +196,7 @@ export class JsiiChecker {
       entry: layout.entry,
       assemblyName: this.projectInfo.name,
       defaultStability: this.projectInfo.stability,
-      stripDeprecated: !!(this.projectInfo.packageJson as any)['cdk-build']?.stripDeprecated,
+      ...stripDeprecatedSettings(JSII_WITHOUT_FLAGS, this.projectInfo),
       tscRootDir: layout.tscRootDir,
       tscOutDir: layout.tscOutDir,
       readme: loadReadme(this.projectRoot),

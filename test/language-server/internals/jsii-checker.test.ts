@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { Assembler } from '../../../src/assembler';
+import { compileJsiiForTest } from '../../../src/helpers';
 import { isJsiiProject, JsiiChecker } from '../../../src/language-server/jsii-checker';
 import { JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
 import { silencedWarnings } from '../../../src/warnings';
@@ -304,4 +305,28 @@ describe('a check after an edit', () => {
     expect(runs).toEqual(['full', 'partial', 'full', 'full']);
     expect(result.get(pathToFileURL(fileOf('c.ts')).href)).toEqual([expect.objectContaining({ severity: 2 })]);
   });
+});
+
+test('strips deprecated APIs as jsii run without flags does, also when package.json has cdk-build.stripDeprecated', () => {
+  const source =
+    '/** @deprecated use something else */\nexport interface IOld {}\nexport class User {\n  public readonly old?: IOld;\n}\n';
+  const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+  fs.writeFileSync(
+    path.join(projectRoot, 'package.json'),
+    JSON.stringify({ ...packageJson, 'cdk-build': { stripDeprecated: true } }),
+  );
+  const checker = JsiiChecker.open(projectRoot);
+  let codes: Array<string | number>;
+  try {
+    codes = [...checker.check({ [file]: source }, [file]).values()].flat().map((d) => d.code);
+  } finally {
+    checker.close();
+  }
+  const cdkBuild = { packageJson: { 'cdk-build': { stripDeprecated: true } }, captureDiagnostics: true } as const;
+  const jsiiCodes = (stripDeprecated: boolean) =>
+    compileJsiiForTest(source, cdkBuild, { stripDeprecated }).diagnostics.map((d) => `JSII${(d as any).jsiiCode}`);
+  // `jsii` without flags gives `stripDeprecated: false`, and `jsii --strip-deprecated` gives true.
+  expect(jsiiCodes(true)).toContain('JSII3999');
+  expect(jsiiCodes(false)).not.toContain('JSII3999');
+  expect(codes).not.toContain('JSII3999');
 });
