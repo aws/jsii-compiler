@@ -1651,6 +1651,21 @@ export class Assembler {
   }
 
   /**
+   * Read ahead the symbol of the type name of each property whose type is a union and that is written as a name (an
+   * enum, an alias of a union, or an optional type), instead of one request per property. `_unionNodeOf` asks for them.
+   */
+  private _prefetchUnionNameSymbols(propertyNodes: ReadonlyArray<[any, any]>, propertyTypes: readonly any[]): void {
+    const { SyntaxKind, TypeFlags } = this.ts;
+    const names = propertyNodes
+      .filter(
+        ([, node], i) =>
+          (propertyTypes[i]?.flags ?? 0) & TypeFlags.Union && node.type?.kind === SyntaxKind.TypeReference,
+      )
+      .map(([, node]) => [node.type.typeName]);
+    this.checker.getSymbolAtLocation.readAhead(names);
+  }
+
+  /**
    * Read the type, the members and the member docs (own and inherited) of all exported classes and interfaces in a few
    * large requests before they are visited, instead of a few requests per type. `_visitMembers` then finds them in the caches it
    * reads anyway (the checker's type cache, the members cached on each type, `_jsDocTags` and `_docComment`).
@@ -1685,10 +1700,10 @@ export class Assembler {
     for (let i = 0; i < withDocs.length; i += PREFETCH_CHUNK) {
       this._prefetchDocs(withDocs.slice(i, i + PREFETCH_CHUNK));
     }
-    const propertyTypes = this._prefetchPropertyTypes(all, new Set(decls)).map(([p, node]) =>
-      this._typeOfSymbolAt(p, node),
-    );
+    const propertyNodes = this._prefetchPropertyTypes(all, new Set(decls));
+    const propertyTypes = propertyNodes.map(([p, node]) => this._typeOfSymbolAt(p, node));
     this._prefetchUnionMemberTypes(decls);
+    this._prefetchUnionNameSymbols(propertyNodes, propertyTypes);
     this._prefetchSetterValueTypes(decls);
     const signatureKinds = [SyntaxKind.Constructor, SyntaxKind.MethodDeclaration, SyntaxKind.MethodSignature];
     const withSignatures = decls.flatMap((d) => (d.members ?? []).filter((m: any) => signatureKinds.includes(m.kind)));
