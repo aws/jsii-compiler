@@ -67,6 +67,23 @@ describe('compileJsiiForTest', () => {
       expect(fs.existsSync(`${workspace.rootDirectory}/.jsii`)).toBe(true);
     });
   });
+
+  test('skips declaration sources, which have no emitted files, in a passing build', () => {
+    TestWorkspace.withWorkspace((workspace) => {
+      const result = compileJsiiForTest(
+        {
+          'dep.d.ts': 'export interface IDep { readonly value: string; }',
+          'index.ts':
+            "import type { IDep } from './dep';\nconst dep: IDep | undefined = undefined;\nexport class Klass { public readonly hasDep = dep !== undefined; }",
+        },
+        { compilationDirectory: workspace.rootDirectory },
+      );
+
+      expect(result.type).toBe('success');
+      expect(result.assembly.types).toBeDefined();
+      expect(result.files['dep.d.ts']).toBe('export interface IDep { readonly value: string; }');
+    });
+  });
 });
 
 describe('TestWorkspace', () => {
