@@ -1656,8 +1656,16 @@ export class Assembler {
     const expressions = typeDecls
       .filter((d) => d.kind === SyntaxKind.ClassDeclaration)
       .flatMap((d) => (d.heritageClauses ?? []).flatMap((h: any) => h.types))
-      .map((t: any) => [t.expression]);
-    this.checker.getSymbolAtLocation.readAhead(expressions);
+      .map((t: any) => t.expression);
+    this._prefetchSymbolsAt(expressions);
+  }
+
+  /** Read ahead the symbol at each node, and the symbol an import alias stands for, instead of a request for each. */
+  private _prefetchSymbolsAt(nodes: readonly any[]): void {
+    const { SymbolFlags } = this.ts;
+    this.checker.getSymbolAtLocation.readAhead(nodes.map((n) => [n]));
+    const aliases = nodes.map((n) => this._symbolAtNodeSafe(n)).filter((s) => s != null && s.flags & SymbolFlags.Alias);
+    this.checker.getAliasedSymbol.readAhead(aliases.map((s) => [s]));
   }
 
   /**
@@ -1671,8 +1679,8 @@ export class Assembler {
         ([, node], i) =>
           (propertyTypes[i]?.flags ?? 0) & TypeFlags.Union && node.type?.kind === SyntaxKind.TypeReference,
       )
-      .map(([, node]) => [node.type.typeName]);
-    this.checker.getSymbolAtLocation.readAhead(names);
+      .map(([, node]) => node.type.typeName);
+    this._prefetchSymbolsAt(names);
   }
 
   /**
