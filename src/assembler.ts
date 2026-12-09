@@ -1650,6 +1650,39 @@ export class Assembler {
     );
   }
 
+  /** Read ahead the symbol of each type a class extends or implements, instead of one request per heritage type. */
+  private _prefetchHeritageSymbols(typeDecls: readonly any[]): void {
+    const { SyntaxKind } = this.ts;
+    const expressions = typeDecls
+      .filter((d) => d.kind === SyntaxKind.ClassDeclaration)
+      .flatMap((d) => (d.heritageClauses ?? []).flatMap((h: any) => h.types))
+      .map((t: any) => t.expression);
+    this._prefetchSymbolsAt(expressions);
+  }
+
+  /** Read ahead the symbol at each node, and the symbol an import alias stands for, instead of a request for each. */
+  private _prefetchSymbolsAt(nodes: readonly any[]): void {
+    const { SymbolFlags } = this.ts;
+    this.checker.getSymbolAtLocation.readAhead(nodes.map((n) => [n]));
+    const aliases = nodes.map((n) => this._symbolAtNodeSafe(n)).filter((s) => s != null && s.flags & SymbolFlags.Alias);
+    this.checker.getAliasedSymbol.readAhead(aliases.map((s) => [s]));
+  }
+
+  /**
+   * Read ahead the symbol of the type name of each property whose type is a union and that is written as a name (an
+   * enum, an alias of a union, or an optional type), instead of one request per property. `_unionNodeOf` asks for them.
+   */
+  private _prefetchUnionNameSymbols(propertyNodes: ReadonlyArray<[any, any]>, propertyTypes: readonly any[]): void {
+    const { SyntaxKind, TypeFlags } = this.ts;
+    const names = propertyNodes
+      .filter(
+        ([, node], i) =>
+          (propertyTypes[i]?.flags ?? 0) & TypeFlags.Union && node.type?.kind === SyntaxKind.TypeReference,
+      )
+      .map(([, node]) => node.type.typeName);
+    this._prefetchSymbolsAt(names);
+  }
+
   /**
    * Read the type, the members and the member docs (own and inherited) of all exported classes and interfaces in a few
    * large requests before they are visited, instead of a few requests per type. `_visitMembers` then finds them in the caches it
@@ -1685,10 +1718,11 @@ export class Assembler {
     for (let i = 0; i < withDocs.length; i += PREFETCH_CHUNK) {
       this._prefetchDocs(withDocs.slice(i, i + PREFETCH_CHUNK));
     }
-    const propertyTypes = this._prefetchPropertyTypes(all, new Set(decls)).map(([p, node]) =>
-      this._typeOfSymbolAt(p, node),
-    );
+    const propertyNodes = this._prefetchPropertyTypes(all, new Set(decls));
+    const propertyTypes = propertyNodes.map(([p, node]) => this._typeOfSymbolAt(p, node));
+    this._prefetchHeritageSymbols(decls);
     this._prefetchUnionMemberTypes(decls);
+    this._prefetchUnionNameSymbols(propertyNodes, propertyTypes);
     this._prefetchSetterValueTypes(decls);
     const signatureKinds = [SyntaxKind.Constructor, SyntaxKind.MethodDeclaration, SyntaxKind.MethodSignature];
     const withSignatures = decls.flatMap((d) => (d.members ?? []).filter((m: any) => signatureKinds.includes(m.kind)));
