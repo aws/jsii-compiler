@@ -93,12 +93,12 @@ test('runs the checks in the child, which keeps its project between runs', async
   expect(children[0].killed).toBe('SIGTERM');
 });
 
-test('a cancelled run kills the child, and the next run reads every open file in a new one', async () => {
+test('a restart kills the child and cancels its run, and the next run reads every open file in a new one', async () => {
   const checker = new ProcessChecker(projectRoot);
-  checker.cancel(); // Nothing runs yet, so nothing is killed.
+  checker.restart(); // Nothing runs yet, so nothing is killed.
   answering = false;
   const running = checker.check({ [file]: 'x' }, []);
-  checker.cancel();
+  checker.restart();
   await expect(running).rejects.toBeInstanceOf(CheckCancelled);
   expect(children[0].killed).toBe('SIGKILL');
 

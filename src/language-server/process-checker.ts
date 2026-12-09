@@ -8,7 +8,8 @@ import { Checker, CheckCancelled } from './middleman';
 /**
  * A {@link Checker} that runs in a child process (`checker-process.js`), so that the checks, which block for seconds,
  * do not hold up the messages of the editor. The process is started with the first run and stays, with its TypeScript 7
- * process and snapshot, until a run is cancelled. A cancelled run kills the process, and the next run starts a new one.
+ * process, its snapshot and the results of its last run, until a restart. A restart kills the process, and the next
+ * run starts a new one.
  */
 export class ProcessChecker implements Checker {
   private child: ChildProcess | undefined;
@@ -33,14 +34,12 @@ export class ProcessChecker implements Checker {
     });
   }
 
-  public cancel(): void {
+  public restart(): void {
     const pending = this.pending;
     this.pending = undefined;
-    if (pending != null) {
-      this.child?.kill('SIGKILL');
-      this.child = undefined;
-      pending.reject(new CheckCancelled());
-    }
+    this.child?.kill('SIGKILL');
+    this.child = undefined;
+    pending?.reject(new CheckCancelled());
   }
 
   public close(): void {

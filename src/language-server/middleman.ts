@@ -12,6 +12,7 @@
  * which the items of jsii are added to the ones TypeScript pushed last.
  * ---------------------------------------------------------------------------
  */
+import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
@@ -30,10 +31,10 @@ import { ProjectRoots } from './project-roots';
 
 /** Runs the checks of jsii on the text of the open files. */
 export interface Checker {
-  /** Resolves with the diagnostics, or rejects with {@link CheckCancelled} when `cancel` is called first. */
+  /** Resolves with the diagnostics, or rejects with {@link CheckCancelled} when `restart` is called first. */
   check(overlay: Record<string, string>, changed: string[]): Promise<JsiiDiagnosticsByUri>;
-  /** Stop the run in progress, if any. */
-  cancel(): void;
+  /** Stop the run in progress, if any, and read the whole project again with the next run. */
+  restart(): void;
   close(): void;
 }
 
@@ -42,6 +43,9 @@ export class CheckCancelled extends Error {
     super('The check was cancelled');
   }
 }
+
+/** The files of a jsii project whose change needs a new full pass: the settings of the package and of TypeScript. */
+const PROJECT_SETTINGS_FILES = ['package.json', 'tsconfig.json'];
 
 export interface MiddlemanOptions {
   /** The messages of the editor: read from `input`, answered on `output`. */
@@ -108,11 +112,13 @@ class ProjectChecks {
     document.text = applyContentChanges(document.text, params.contentChanges);
     document.version = params.textDocument.version;
     this.changedPaths.add(document.path);
-    if (this.running) {
-      // The run in progress reads text that is out of date. It stops, and the checks run again when typing pauses.
-      this.checker.cancel();
-      this.schedule();
-    }
+    this.schedule();
+  }
+
+  /** The settings of the project changed: the checker starts over, and the checks run again. */
+  public settingsChanged() {
+    this.checker.restart();
+    this.schedule();
   }
 
   public documentClosed(uri: string) {
@@ -131,7 +137,7 @@ class ProjectChecks {
 
   private startCheck() {
     if (this.running) {
-      // A run is in progress and will finish or be cancelled; it starts the next one if the text changed.
+      // A run is in progress. The next one starts when it is done.
       this.schedule();
       return;
     }
@@ -142,7 +148,11 @@ class ProjectChecks {
     this.checker.check(overlay, changed).then(
       (result) => {
         this.running = false;
-        this.showResult(result);
+        // When the text changed during the run, its positions can be out of date. The next run, already scheduled,
+        // gives the items for the new text.
+        if (this.changedPaths.size === 0) {
+          this.showResult(result);
+        }
       },
       (error) => {
         this.running = false;
@@ -224,7 +234,12 @@ export class Middleman {
         this.projectOf(message.params.textDocument.uri)?.documentChanged(message.params);
         break;
       case 'textDocument/didSave':
-        this.projectOf(message.params.textDocument.uri)?.schedule();
+        this.fileSaved(message.params.textDocument.uri);
+        break;
+      case 'workspace/didChangeWatchedFiles':
+        for (const change of message.params?.changes ?? []) {
+          this.settingsOf(change.uri)?.settingsChanged();
+        }
         break;
       case 'textDocument/didClose':
         this.projectOf(message.params.textDocument.uri)?.documentClosed(message.params.textDocument.uri);
@@ -250,6 +265,24 @@ export class Middleman {
       folders.push(fileURLToPath(params.rootUri));
     }
     this.projectRoots = new ProjectRoots(folders);
+  }
+
+  private fileSaved(uri: string) {
+    const settingsOf = this.settingsOf(uri);
+    if (settingsOf != null) {
+      settingsOf.settingsChanged();
+    } else {
+      this.projectOf(uri)?.schedule();
+    }
+  }
+
+  /** The jsii project whose settings file is at `uri`, once one of its files has been opened. */
+  private settingsOf(uri: string): ProjectChecks | undefined {
+    if (!uri.startsWith('file:')) {
+      return undefined;
+    }
+    const file = fileURLToPath(uri);
+    return PROJECT_SETTINGS_FILES.includes(path.basename(file)) ? this.projects.get(path.dirname(file)) : undefined;
   }
 
   /** The jsii project that the file at `uri` belongs to, once one of its files has been opened. */

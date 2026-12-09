@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { isJsiiProject, JsiiChecker } from '../../../src/language-server/jsii-checker';
+import { JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
 import { silencedWarnings } from '../../../src/warnings';
 
 let projectRoot: string;
@@ -99,4 +100,118 @@ test('the range of a doc tag ends right after the tag, not on the next line', ()
   } finally {
     checker.close();
   }
+});
+
+describe('a check after an edit', () => {
+  // `a.ts` declares the types that `b.ts` uses. `c.ts` is independent of both.
+  const sources: Record<string, string> = {
+    'index.ts': "export { Base, IThing } from './a';\nexport * from './b';\nexport * from './c';\n",
+    'a.ts': [
+      'export type Name = string;',
+      'export interface IThing { readonly name: string; }',
+      'export class Base {',
+      "  public readonly size: string = 'x';",
+      '}',
+      '',
+    ].join('\n'),
+    'b.ts': [
+      "import { Base, IThing, Name } from './a';",
+      'export class User {',
+      '  public readonly thing?: IThing;',
+      '  public readonly name?: Name;',
+      '}',
+      'export class Derived extends Base {',
+      "  public readonly size: string = 'y';",
+      '}',
+      '',
+    ].join('\n'),
+    'c.ts': 'export class Other {\n  public readonly default = 1;\n}\n',
+  };
+  const fileOf = (name: string) => path.join(projectRoot, name);
+
+  beforeEach(() => {
+    for (const [name, text] of Object.entries(sources)) {
+      fs.writeFileSync(fileOf(name), text);
+    }
+  });
+
+  /**
+   * Edit one file, one change after the other. After each change, the result must be the one of a fresh full pass.
+   * Gives the last result, and the kinds of run the checker made.
+   */
+  function checkAfterEdits(name: string, ...changes: Array<(text: string) => string>) {
+    const runs: string[] = [];
+    const run = (JsiiChecker.prototype as any).run;
+    const checker = JsiiChecker.open(projectRoot);
+    const spy = jest.spyOn(JsiiChecker.prototype as any, 'run').mockImplementation(function (this: any, ...args) {
+      if (this === checker) {
+        runs.push(args[2] == null ? 'full' : 'partial');
+      }
+      return run.apply(this, args);
+    });
+    try {
+      checker.check({}, []);
+      let text = sources[name];
+      let result: JsiiDiagnosticsByUri = new Map();
+      for (const change of changes) {
+        text = change(text);
+        result = checker.check({ [fileOf(name)]: text }, [fileOf(name)]);
+        const fresh = JsiiChecker.open(projectRoot);
+        try {
+          expect(result).toEqual(fresh.check({ [fileOf(name)]: text }, [fileOf(name)]));
+        } finally {
+          fresh.close();
+        }
+      }
+      return { result, runs };
+    } finally {
+      checker.close();
+      spy.mockRestore();
+    }
+  }
+  const codesIn = (result: JsiiDiagnosticsByUri, name: string) =>
+    (result.get(pathToFileURL(fileOf(name)).href) ?? []).map((d) => d.code);
+
+  test('of a type visits only the files the edit can change', () => {
+    const { result, runs } = checkAfterEdits(
+      'a.ts',
+      (text) => text.replace('readonly name', 'readonly default'),
+      (text) => text.replace('IThing {', 'IThing {\n  /** Docs. */'),
+    );
+    expect(runs).toEqual(['full', 'partial', 'partial']);
+    expect(codesIn(result, 'a.ts')).toEqual(['JSII5018']);
+    expect(codesIn(result, 'c.ts')).toEqual(['JSII5018']);
+  });
+
+  test('of a base class reports what it breaks in the class that extends it', () => {
+    const { result, runs } = checkAfterEdits('a.ts', (text) => text.replace("size: string = 'x'", 'size: number = 1'));
+    expect(runs).toEqual(['full', 'partial']);
+    expect(codesIn(result, 'b.ts')).toEqual(['JSII5004']);
+  });
+
+  test('that removes the export of a type used by another file reports it there, after a full pass', () => {
+    const removed = checkAfterEdits('index.ts', (text) => text.replace('IThing', 'Name'));
+    expect(removed.runs).toEqual(['full', 'partial', 'full']);
+    expect(codesIn(removed.result, 'b.ts')).toEqual(['JSII3000']);
+
+    // Without `export`, the import fails in `b.ts`, which TypeScript reports.
+    const unexported = checkAfterEdits('a.ts', (text) => text.replace('export interface IThing', 'interface IThing'));
+    expect(unexported.runs).toEqual(['full', 'partial', 'full']);
+  });
+
+  test('outside the jsii types, such as a type alias another file uses, makes a full pass', () => {
+    const { runs } = checkAfterEdits('a.ts', (text) => text.replace('type Name = string', 'type Name = number'));
+    expect(runs).toEqual(['full', 'partial', 'full']);
+  });
+
+  test('that adds an error and then fixes it makes a full pass for the fix', () => {
+    const { result, runs } = checkAfterEdits(
+      'a.ts',
+      (text) => text.replace('readonly size', 'readonly equals'),
+      (text) => text.replace('readonly equals', 'readonly size'),
+    );
+    // With an error, the finished assembly is not validated. A partial run cannot validate it again.
+    expect(runs).toEqual(['full', 'partial', 'partial', 'full']);
+    expect(codesIn(result, 'c.ts')).toEqual(['JSII5018']);
+  });
 });

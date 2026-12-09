@@ -45,7 +45,7 @@ class FakeChecker implements Checker {
     resolve: (r: JsiiDiagnosticsByUri) => void;
     reject: (e: Error) => void;
   }> = [];
-  public cancelled = 0;
+  public restarted = 0;
   public closed = false;
 
   public check(overlay: Record<string, string>, changed: string[]) {
@@ -54,8 +54,8 @@ class FakeChecker implements Checker {
     });
   }
 
-  public cancel() {
-    this.cancelled++;
+  public restart() {
+    this.restarted++;
     this.runs.at(-1)?.reject(new CheckCancelled());
   }
 
@@ -239,36 +239,66 @@ test('a client that cannot pull gets the items of jsii with the ones TypeScript 
   });
 });
 
-test('an edit during a run cancels it, and the next run reads the changed files again', async () => {
+const edit = (t: ReturnType<typeof setUp>, text: string, version = 2) =>
+  t.fromClient({
+    method: 'textDocument/didChange',
+    params: { textDocument: { uri, version }, contentChanges: [{ text }] },
+  });
+
+test('an edit during a run waits for it, its result is dropped, and the next run reads the changed file', async () => {
   const t = setUp();
   initialize(t, true);
   open(t, 'one');
   await tick();
   expect(t.checker.runs).toHaveLength(1);
-  t.fromClient({
-    method: 'textDocument/didChange',
-    params: { textDocument: { uri, version: 2 }, contentChanges: [{ text: 'two' }] },
-  });
+  edit(t, 'two');
   await tick();
-  expect(t.checker.cancelled).toBe(1);
+  expect(t.checker.runs).toHaveLength(1);
+  t.checker.runs[0].resolve(new Map([[uri, [jsiiItem('for the old text')]]]));
+  await tick();
+  expect(t.toClient).toEqual([]);
   expect(t.checker.runs).toHaveLength(2);
   expect(t.checker.runs[1].overlay).toEqual({ [path.join(projectRoot, 'index.ts')]: 'two' });
   expect(t.checker.runs[1].changed).toEqual([path.join(projectRoot, 'index.ts')]);
 });
 
-test('an edit with no run in progress waits for the next save', async () => {
+test('an edit is checked when typing pauses', async () => {
   const t = setUp();
   initialize(t, true);
   open(t, 'one');
   await tick();
   t.checker.runs[0].resolve(new Map());
   await tick();
-  t.fromClient({
-    method: 'textDocument/didChange',
-    params: { textDocument: { uri, version: 2 }, contentChanges: [{ text: 'two' }] },
-  });
+  edit(t, 'two');
+  edit(t, 'three', 3);
   await tick();
-  expect(t.checker.runs).toHaveLength(1);
+  expect(t.checker.runs).toHaveLength(2);
+  expect(t.checker.runs[1].overlay).toEqual({ [path.join(projectRoot, 'index.ts')]: 'three' });
+});
+
+test('a change of the settings of the project restarts its checker', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t);
+  await tick();
+  t.checker.runs[0].resolve(new Map());
+  const settingsUri = (name: string) => pathToFileURL(path.join(projectRoot, name)).href;
+  t.fromClient({ method: 'textDocument/didSave', params: { textDocument: { uri: settingsUri('package.json') } } });
+  await tick();
+  expect(t.checker.restarted).toBe(1);
+  expect(t.checker.runs).toHaveLength(2);
+
+  // A run in progress is cancelled, and the next one reads its changed files again.
+  const changes = [{ uri: settingsUri('tsconfig.json'), type: 2 }];
+  t.fromClient({ method: 'workspace/didChangeWatchedFiles', params: { changes } });
+  await tick();
+  expect(t.checker.restarted).toBe(2);
+  expect(t.checker.runs).toHaveLength(3);
+
+  // Other files are not settings.
+  t.fromClient({ method: 'textDocument/didSave', params: { textDocument: { uri: settingsUri('README.md') } } });
+  await tick();
+  expect(t.checker.restarted).toBe(2);
 });
 
 test('a save during a run waits for the run to end', async () => {
