@@ -77,13 +77,17 @@ function setUp() {
   const server = { input: new PassThrough(), output: new PassThrough() };
   const checker = new FakeChecker();
   const roots: string[] = [];
+  const checkerByRoot = new Map<string, FakeChecker>();
   const logs: string[] = [];
   const middleman = new Middleman({
     client,
     server,
     createChecker: (root) => {
       roots.push(root);
-      return checker;
+      // The first project gets the shared checker, so a test with one project can use `checker` directly.
+      const created = roots.length === 1 ? checker : new FakeChecker();
+      checkerByRoot.set(root, created);
+      return created;
     },
     debounceMs: 5,
     log: (m) => logs.push(m),
@@ -92,6 +96,7 @@ function setUp() {
     middleman,
     checker,
     roots,
+    checkerByRoot,
     logs,
     toClient: collect(client.output),
     toServer: collect(server.input),
@@ -122,12 +127,18 @@ function open(t: ReturnType<typeof setUp>, text = 'export class A {}\n', fileUri
 test('messages are forwarded unchanged in both directions', async () => {
   const t = setUp();
   initialize(t, true);
+  open(t);
   t.fromClient({ id: 2, method: 'textDocument/hover', params: { x: 1 } });
   t.fromServer({ id: 2, result: { contents: 'hi' } });
   t.fromServer({ id: 'ts1', method: 'workspace/configuration', params: { items: [] } });
   t.fromClient({ id: 'ts1', result: [] });
   await tick();
-  expect(t.toServer.map((m) => m.method ?? m.id)).toEqual(['initialize', 'textDocument/hover', 'ts1']);
+  expect(t.toServer.map((m) => m.method ?? m.id)).toEqual([
+    'initialize',
+    'textDocument/didOpen',
+    'textDocument/hover',
+    'ts1',
+  ]);
   expect(t.toClient).toEqual([
     { jsonrpc: '2.0', id: 2, result: { contents: 'hi' } },
     { jsonrpc: '2.0', id: 'ts1', method: 'workspace/configuration', params: { items: [] } },
@@ -305,4 +316,75 @@ test('files outside the project, and projects without a jsii field, are not chec
   await tick();
   expect(plain.roots).toEqual([]);
   expect(plain.checker.runs).toHaveLength(0);
+});
+
+describe('a workspace that is not itself a jsii project', () => {
+  /** A monorepo: the root has no `jsii` field, `packages/a` and `packages/b` do, `packages/plain` does not. */
+  function monorepo() {
+    const packages: Record<string, object> = { '.': { name: 'root' }, 'packages/a': { jsii: {} } };
+    packages['packages/b'] = { jsii: {} };
+    packages['packages/plain'] = { name: 'plain' };
+    for (const [dir, json] of Object.entries(packages)) {
+      fs.mkdirSync(path.join(projectRoot, dir, 'lib'), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, dir, 'package.json'), JSON.stringify(json));
+    }
+    return (pkg: string) => pathToFileURL(path.join(projectRoot, 'packages', pkg, 'lib', 'index.ts')).href;
+  }
+
+  const diagnosticsFor = (t: ReturnType<typeof setUp>, fileUri: string) => {
+    t.fromClient({ id: 9, method: 'textDocument/diagnostic', params: { textDocument: { uri: fileUri } } });
+    t.fromServer({ id: 9, result: { kind: 'full', items: [] } });
+    return tick().then(() => t.toClient.at(-1)?.result.items);
+  };
+
+  test('the jsii package of a file is found, and a package without the jsii field gets no checks', async () => {
+    const fileUri = monorepo();
+    fs.writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify({ name: 'root' }));
+    const t = setUp();
+    initialize(t, true);
+    open(t, 'export class A {}', fileUri('plain'));
+    open(t, 'export class A {}', fileUri('a'));
+    await tick();
+    expect(t.roots).toEqual([path.join(projectRoot, 'packages', 'a')]);
+
+    t.checker.runs[0].resolve(new Map([[fileUri('a'), [jsiiItem('bad')]]]));
+    await tick();
+    expect(await diagnosticsFor(t, fileUri('a'))).toEqual([jsiiItem('bad')]);
+    expect(await diagnosticsFor(t, fileUri('plain'))).toEqual([]);
+  });
+
+  test('each jsii package has its own checker, which sees only its own files', async () => {
+    const fileUri = monorepo();
+    const t = setUp();
+    initialize(t, true);
+    open(t, 'a', fileUri('a'));
+    open(t, 'b', fileUri('b'));
+    await tick();
+    const [rootA, rootB] = [path.join(projectRoot, 'packages', 'a'), path.join(projectRoot, 'packages', 'b')];
+    expect(t.roots).toEqual([rootA, rootB]);
+    expect(t.checkerByRoot.get(rootA)).not.toBe(t.checkerByRoot.get(rootB));
+    expect(t.checkerByRoot.get(rootA)!.runs[0].overlay).toEqual({ [path.join(rootA, 'lib', 'index.ts')]: 'a' });
+    expect(t.checkerByRoot.get(rootB)!.runs[0].overlay).toEqual({ [path.join(rootB, 'lib', 'index.ts')]: 'b' });
+
+    t.checkerByRoot.get(rootB)!.runs[0].resolve(new Map([[fileUri('b'), [jsiiItem('in b')]]]));
+    await tick();
+    expect(await diagnosticsFor(t, fileUri('a'))).toEqual([]);
+    expect(await diagnosticsFor(t, fileUri('b'))).toEqual([jsiiItem('in b')]);
+
+    t.middleman.close();
+    expect([...t.checkerByRoot.values()].every((c) => c.closed)).toBe(true);
+  });
+
+  test('the search for the package stops at the workspace folder', async () => {
+    const fileUri = monorepo();
+    // The jsii project above the workspace folder is not the folder's own.
+    fs.writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify({ jsii: {} }));
+    fs.unlinkSync(path.join(projectRoot, 'packages', 'plain', 'package.json'));
+    const t = setUp();
+    const workspaceFolders = [{ uri: pathToFileURL(path.join(projectRoot, 'packages', 'plain')).href }];
+    t.fromClient({ id: 1, method: 'initialize', params: { workspaceFolders, capabilities: {} } });
+    open(t, 'x', fileUri('plain'));
+    await tick();
+    expect(t.roots).toEqual([]);
+  });
 });

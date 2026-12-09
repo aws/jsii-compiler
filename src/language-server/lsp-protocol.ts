@@ -134,9 +134,18 @@ function jsiiCodeName(diagnostic: JsiiDiagnostic): string {
   return `JSII${String(diagnostic.jsiiCode).padStart(4, '0')}`;
 }
 
+/**
+ * The LSP range of a diagnostic. The end leaves out the whitespace after the last word: the node of a JSDoc tag
+ * such as `@struct` ends after the line break that follows it, which would underline the next line as well.
+ */
 function rangeOf(d: { file: NonNullable<JsiiDiagnostic['file']>; start?: number; length?: number }): LspRange {
+  const text = d.file.text;
   const start = d.start ?? 0;
-  return { start: positionAt(d.file.text, start), end: positionAt(d.file.text, start + (d.length ?? 0)) };
+  let end = start + (d.length ?? 0);
+  while (end > start && /\s/.test(text[end - 1] ?? '')) {
+    end--;
+  }
+  return { start: positionAt(text, start), end: positionAt(text, end) };
 }
 
 /**

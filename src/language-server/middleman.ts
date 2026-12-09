@@ -15,7 +15,6 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
-import { isJsiiProject } from './jsii-checker';
 import {
   applyContentChanges,
   encodeMessage,
@@ -27,6 +26,7 @@ import {
   mergePullResponse,
   sameDiagnostics,
 } from './lsp-protocol';
+import { ProjectRoots } from './project-roots';
 
 /** Runs the checks of jsii on the text of the open files. */
 export interface Checker {
@@ -63,24 +63,125 @@ interface OpenDocument {
 
 const REFRESH_ID_PREFIX = 'jsii-refresh-';
 
-export class Middleman {
-  private readonly clientReader = new MessageReader();
-  private readonly serverReader = new MessageReader();
-  /** Open documents of the jsii project, by URI. */
+/** The checks of one jsii project: its open documents, its checker and the items of jsii found last. */
+class ProjectChecks {
+  /** Open documents of the project, by URI. */
   private readonly documents = new Map<string, OpenDocument>();
   /** Files whose text changed since the checks last started. */
   private readonly changedPaths = new Set<string>();
+  private timer: NodeJS.Timeout | undefined;
+  private running = false;
+  private jsii: JsiiDiagnosticsByUri = new Map();
+
+  public constructor(
+    private readonly checker: Checker,
+    private readonly debounceMs: number,
+    private readonly log: (message: string) => void,
+    /** Called with the URIs whose items of jsii differ from the run before. */
+    private readonly onChangedUris: (uris: string[], project: ProjectChecks) => void,
+  ) {}
+
+  public get diagnostics(): JsiiDiagnosticsByUri {
+    return this.jsii;
+  }
+
+  public versionOf(uri: string): number | undefined {
+    return this.documents.get(uri)?.version;
+  }
+
+  public close(): void {
+    clearTimeout(this.timer);
+    this.checker.close();
+  }
+
+  public documentOpened(uri: string, document: OpenDocument) {
+    this.documents.set(uri, document);
+    this.changedPaths.add(document.path);
+    this.schedule();
+  }
+
+  public documentChanged(params: { textDocument: { uri: string; version: number }; contentChanges: any[] }) {
+    const document = this.documents.get(params.textDocument.uri);
+    if (document == null) {
+      return;
+    }
+    document.text = applyContentChanges(document.text, params.contentChanges);
+    document.version = params.textDocument.version;
+    this.changedPaths.add(document.path);
+    if (this.running) {
+      // The run in progress reads text that is out of date. It stops, and the checks run again when typing pauses.
+      this.checker.cancel();
+      this.schedule();
+    }
+  }
+
+  public documentClosed(uri: string) {
+    const document = this.documents.get(uri);
+    if (document != null) {
+      this.documents.delete(uri);
+      this.changedPaths.add(document.path);
+      this.schedule();
+    }
+  }
+
+  public schedule() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.startCheck(), this.debounceMs);
+  }
+
+  private startCheck() {
+    if (this.running) {
+      // A run is in progress and will finish or be cancelled; it starts the next one if the text changed.
+      this.schedule();
+      return;
+    }
+    this.running = true;
+    const overlay = Object.fromEntries([...this.documents.values()].map((d) => [d.path, d.text]));
+    const changed = [...this.changedPaths];
+    this.changedPaths.clear();
+    this.checker.check(overlay, changed).then(
+      (result) => {
+        this.running = false;
+        this.showResult(result);
+      },
+      (error) => {
+        this.running = false;
+        if (error instanceof CheckCancelled) {
+          // The cancelled run did not read all of `changed`: the next one reads them again.
+          for (const file of changed) {
+            this.changedPaths.add(file);
+          }
+          this.schedule();
+        } else {
+          this.log(`The jsii checks failed: ${error?.message ?? error}`);
+        }
+      },
+    );
+  }
+
+  private showResult(result: JsiiDiagnosticsByUri) {
+    const before = this.jsii;
+    this.jsii = result;
+    const uris = new Set([...before.keys(), ...result.keys()]);
+    const changedUris = [...uris].filter((uri) => !sameDiagnostics(before.get(uri), result.get(uri)));
+    if (changedUris.length > 0) {
+      this.onChangedUris(changedUris, this);
+    }
+  }
+}
+
+export class Middleman {
+  private readonly clientReader = new MessageReader();
+  private readonly serverReader = new MessageReader();
+  /** The checks of each jsii project, by project root. A project is added when its first file opens. */
+  private readonly projects = new Map<string, ProjectChecks>();
   /** The `textDocument/diagnostic` requests that wait for TypeScript's answer, with the URI they ask about. */
   private readonly pulls = new Map<number | string, string>();
   /** What TypeScript last pushed for each URI, for a client that cannot pull. */
   private readonly pushedByTypeScript = new Map<string, LspDiagnostic[]>();
-  private jsii: JsiiDiagnosticsByUri = new Map();
-  private projectRoot: string | undefined;
-  private checker: Checker | undefined;
+  private projectRoots = new ProjectRoots([]);
   private clientPulls = false;
   private clientRefreshes = false;
-  private timer: NodeJS.Timeout | undefined;
-  private running = false;
   private refreshCount = 0;
 
   public constructor(private readonly options: MiddlemanOptions) {
@@ -90,8 +191,9 @@ export class Middleman {
 
   /** Stop the checks. The streams are the caller's to close. */
   public close(): void {
-    clearTimeout(this.timer);
-    this.checker?.close();
+    for (const project of this.projects.values()) {
+      project.close();
+    }
   }
 
   private read(reader: MessageReader, chunk: Buffer, handle: (message: LspMessage) => void) {
@@ -119,13 +221,13 @@ export class Middleman {
         this.documentOpened(message.params.textDocument);
         break;
       case 'textDocument/didChange':
-        this.documentChanged(message.params);
+        this.projectOf(message.params.textDocument.uri)?.documentChanged(message.params);
         break;
       case 'textDocument/didSave':
-        this.schedule();
+        this.projectOf(message.params.textDocument.uri)?.schedule();
         break;
       case 'textDocument/didClose':
-        this.documentClosed(message.params.textDocument.uri);
+        this.projectOf(message.params.textDocument.uri)?.documentClosed(message.params.textDocument.uri);
         break;
       case 'textDocument/diagnostic':
         // Without a result id, TypeScript always answers with the full report, and so does this.
@@ -147,53 +249,38 @@ export class Middleman {
     if (params?.rootUri != null) {
       folders.push(fileURLToPath(params.rootUri));
     }
-    this.projectRoot = folders.find(isJsiiProject);
-    if (this.projectRoot != null) {
-      this.checker = this.options.createChecker(this.projectRoot);
-    }
+    this.projectRoots = new ProjectRoots(folders);
   }
 
-  private isProjectSource(file: string): boolean {
-    return (
-      this.projectRoot != null &&
-      /\.(m|c)?tsx?$/.test(file) &&
-      file.startsWith(this.projectRoot) &&
-      !file.includes('/node_modules/')
-    );
+  /** The jsii project that the file at `uri` belongs to, once one of its files has been opened. */
+  private projectOf(uri: string): ProjectChecks | undefined {
+    const root = uri.startsWith('file:') ? this.projectRoots.of(fileURLToPath(uri)) : undefined;
+    return root == null ? undefined : this.projects.get(root);
   }
 
   private documentOpened(textDocument: { uri: string; version: number; text: string }) {
     const file = fileURLToPath(textDocument.uri);
-    if (this.checker == null || !this.isProjectSource(file)) {
+    const root = this.projectRoots.of(file);
+    if (root == null || !/\.(m|c)?tsx?$/.test(file)) {
       return;
     }
-    this.documents.set(textDocument.uri, { path: file, version: textDocument.version, text: textDocument.text });
-    this.changedPaths.add(file);
-    this.schedule();
+    this.projectAt(root).documentOpened(textDocument.uri, {
+      path: file,
+      version: textDocument.version,
+      text: textDocument.text,
+    });
   }
 
-  private documentChanged(params: { textDocument: { uri: string; version: number }; contentChanges: any[] }) {
-    const document = this.documents.get(params.textDocument.uri);
-    if (document == null) {
-      return;
+  private projectAt(root: string): ProjectChecks {
+    let project = this.projects.get(root);
+    if (project == null) {
+      const { debounceMs, log } = this.options;
+      project = new ProjectChecks(this.options.createChecker(root), debounceMs, log, (uris, p) =>
+        this.showChangedUris(uris, p),
+      );
+      this.projects.set(root, project);
     }
-    document.text = applyContentChanges(document.text, params.contentChanges);
-    document.version = params.textDocument.version;
-    this.changedPaths.add(document.path);
-    if (this.running) {
-      // The run in progress reads text that is out of date. It stops, and the checks run again when typing pauses.
-      this.checker?.cancel();
-      this.schedule();
-    }
-  }
-
-  private documentClosed(uri: string) {
-    const document = this.documents.get(uri);
-    if (document != null) {
-      this.documents.delete(uri);
-      this.changedPaths.add(document.path);
-      this.schedule();
-    }
+    return project;
   }
 
   // ---- from TypeScript's server -----------------------------------------------------------------------------------
@@ -201,66 +288,25 @@ export class Middleman {
   private fromServer(message: LspMessage) {
     if (message.method === 'textDocument/publishDiagnostics') {
       this.pushedByTypeScript.set(message.params.uri, message.params.diagnostics ?? []);
-      this.toClient({ ...message, params: mergePublishParams(message.params, this.jsii) });
+      this.toClient({ ...message, params: mergePublishParams(message.params, this.jsiiOf(message.params.uri)) });
       return;
     }
     if (message.method == null && message.id != null && this.pulls.has(message.id)) {
       const uri = this.pulls.get(message.id)!;
       this.pulls.delete(message.id);
-      this.toClient(mergePullResponse(message, uri, this.jsii));
+      this.toClient(mergePullResponse(message, uri, this.jsiiOf(uri)));
       return;
     }
     this.toClient(message);
   }
 
+  private jsiiOf(uri: string): JsiiDiagnosticsByUri {
+    return this.projectOf(uri)?.diagnostics ?? new Map();
+  }
+
   // ---- the checks of jsii -----------------------------------------------------------------------------------------
 
-  private schedule() {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.startCheck(), this.options.debounceMs);
-  }
-
-  private startCheck() {
-    if (this.checker == null) {
-      return;
-    }
-    if (this.running) {
-      // A run is in progress and will finish or be cancelled; it starts the next one if the text changed.
-      this.schedule();
-      return;
-    }
-    this.running = true;
-    const overlay = Object.fromEntries([...this.documents.values()].map((d) => [d.path, d.text]));
-    const changed = [...this.changedPaths];
-    this.changedPaths.clear();
-    this.checker.check(overlay, changed).then(
-      (result) => {
-        this.running = false;
-        this.showResult(result);
-      },
-      (error) => {
-        this.running = false;
-        if (error instanceof CheckCancelled) {
-          // The cancelled run did not read all of `changed`: the next one reads them again.
-          for (const file of changed) {
-            this.changedPaths.add(file);
-          }
-          this.schedule();
-        } else {
-          this.options.log(`The jsii checks failed: ${error?.message ?? error}`);
-        }
-      },
-    );
-  }
-
-  private showResult(result: JsiiDiagnosticsByUri) {
-    const before = this.jsii;
-    this.jsii = result;
-    const uris = new Set([...before.keys(), ...result.keys()]);
-    const changedUris = [...uris].filter((uri) => !sameDiagnostics(before.get(uri), result.get(uri)));
-    if (changedUris.length === 0) {
-      return;
-    }
+  private showChangedUris(changedUris: string[], project: ProjectChecks) {
     if (this.clientPulls) {
       if (this.clientRefreshes) {
         this.toClient({ id: `${REFRESH_ID_PREFIX}${++this.refreshCount}`, method: 'workspace/diagnostic/refresh' });
@@ -271,8 +317,8 @@ export class Middleman {
       this.toClient({
         method: 'textDocument/publishDiagnostics',
         params: mergePublishParams(
-          { uri, version: this.documents.get(uri)?.version, diagnostics: this.pushedByTypeScript.get(uri) ?? [] },
-          result,
+          { uri, version: project.versionOf(uri), diagnostics: this.pushedByTypeScript.get(uri) ?? [] },
+          project.diagnostics,
         ),
       });
     }

@@ -83,3 +83,20 @@ test('isJsiiProject needs a package.json with a jsii field', () => {
   fs.writeFileSync(path.join(projectRoot, 'package.json'), '{"name":"x"}');
   expect(isJsiiProject(projectRoot)).toBe(false);
 });
+
+test('the range of a doc tag ends right after the tag, not on the next line', () => {
+  const checker = JsiiChecker.open(projectRoot);
+  try {
+    const text =
+      'export interface Props { readonly a: string; }\n/**\n * Docs.\n * @struct\n */\nexport class Greeter {}\n';
+    const items = checker.check({ [file]: text }, [file]).get(pathToFileURL(file).href);
+    expect(items).toEqual([
+      expect.objectContaining({
+        code: 'JSII7001',
+        range: { start: { line: 3, character: 3 }, end: { line: 3, character: 10 } },
+      }),
+    ]);
+  } finally {
+    checker.close();
+  }
+});
