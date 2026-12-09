@@ -1,0 +1,308 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { pathToFileURL } from 'node:url';
+
+import {
+  encodeMessage,
+  JsiiDiagnosticsByUri,
+  LspDiagnostic,
+  LspMessage,
+  MessageReader,
+} from '../../../src/language-server/lsp-protocol';
+import { CheckCancelled, Checker, Middleman } from '../../../src/language-server/middleman';
+
+// The middleman between a fake editor and a fake TypeScript server, with a checker the tests answer by hand.
+
+let projectRoot: string;
+let uri: string;
+
+beforeEach(() => {
+  projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-middleman-')));
+  fs.writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify({ name: 'p', jsii: {} }));
+  uri = pathToFileURL(path.join(projectRoot, 'index.ts')).href;
+});
+
+afterEach(() => {
+  fs.rmSync(projectRoot, { recursive: true, force: true });
+});
+
+function jsiiItem(message: string): LspDiagnostic {
+  return {
+    range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+    severity: 1,
+    code: 'JSII5016',
+    source: 'jsii',
+    message,
+  };
+}
+
+class FakeChecker implements Checker {
+  public readonly runs: Array<{
+    overlay: Record<string, string>;
+    changed: string[];
+    resolve: (r: JsiiDiagnosticsByUri) => void;
+    reject: (e: Error) => void;
+  }> = [];
+  public cancelled = 0;
+  public closed = false;
+
+  public check(overlay: Record<string, string>, changed: string[]) {
+    return new Promise<JsiiDiagnosticsByUri>((resolve, reject) => {
+      this.runs.push({ overlay, changed, resolve, reject });
+    });
+  }
+
+  public cancel() {
+    this.cancelled++;
+    this.runs.at(-1)?.reject(new CheckCancelled());
+  }
+
+  public close() {
+    this.closed = true;
+  }
+}
+
+/** Collects the messages written to a stream. */
+function collect(stream: PassThrough): LspMessage[] {
+  const reader = new MessageReader();
+  const messages: LspMessage[] = [];
+  stream.on('data', (chunk: Buffer) => messages.push(...reader.push(chunk)));
+  return messages;
+}
+
+function setUp() {
+  const client = { input: new PassThrough(), output: new PassThrough() };
+  const server = { input: new PassThrough(), output: new PassThrough() };
+  const checker = new FakeChecker();
+  const roots: string[] = [];
+  const logs: string[] = [];
+  const middleman = new Middleman({
+    client,
+    server,
+    createChecker: (root) => {
+      roots.push(root);
+      return checker;
+    },
+    debounceMs: 5,
+    log: (m) => logs.push(m),
+  });
+  return {
+    middleman,
+    checker,
+    roots,
+    logs,
+    toClient: collect(client.output),
+    toServer: collect(server.input),
+    fromClient: (m: LspMessage) => client.input.write(encodeMessage(m)),
+    fromServer: (m: LspMessage) => server.output.write(encodeMessage(m)),
+  };
+}
+
+const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const PULL_CAPABILITIES = { textDocument: { diagnostic: {} }, workspace: { diagnostics: { refreshSupport: true } } };
+
+function initialize(t: ReturnType<typeof setUp>, pull: boolean) {
+  t.fromClient({
+    id: 1,
+    method: 'initialize',
+    params: { rootUri: pathToFileURL(projectRoot).href, capabilities: pull ? PULL_CAPABILITIES : {} },
+  });
+}
+
+function open(t: ReturnType<typeof setUp>, text = 'export class A {}\n', fileUri = uri) {
+  t.fromClient({
+    method: 'textDocument/didOpen',
+    params: { textDocument: { uri: fileUri, languageId: 'typescript', version: 1, text } },
+  });
+}
+
+test('messages are forwarded unchanged in both directions', async () => {
+  const t = setUp();
+  initialize(t, true);
+  t.fromClient({ id: 2, method: 'textDocument/hover', params: { x: 1 } });
+  t.fromServer({ id: 2, result: { contents: 'hi' } });
+  t.fromServer({ id: 'ts1', method: 'workspace/configuration', params: { items: [] } });
+  t.fromClient({ id: 'ts1', result: [] });
+  await tick();
+  expect(t.toServer.map((m) => m.method ?? m.id)).toEqual(['initialize', 'textDocument/hover', 'ts1']);
+  expect(t.toClient).toEqual([
+    { jsonrpc: '2.0', id: 2, result: { contents: 'hi' } },
+    { jsonrpc: '2.0', id: 'ts1', method: 'workspace/configuration', params: { items: [] } },
+  ]);
+  expect(t.roots).toEqual([projectRoot]);
+  t.middleman.close();
+  expect(t.checker.closed).toBe(true);
+});
+
+test('a pull answer gets the items of jsii, and a run that changes them asks the client to pull again', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t, 'export class A { public default = 1; }\n');
+  await tick();
+  expect(t.checker.runs).toHaveLength(1);
+  const file = path.join(projectRoot, 'index.ts');
+  expect(t.checker.runs[0].overlay).toEqual({ [file]: 'export class A { public default = 1; }\n' });
+  expect(t.checker.runs[0].changed).toEqual([file]);
+
+  t.checker.runs[0].resolve(new Map([[uri, [jsiiItem('bad')]]]));
+  await tick();
+  expect(t.toClient).toEqual([{ jsonrpc: '2.0', id: 'jsii-refresh-1', method: 'workspace/diagnostic/refresh' }]);
+  t.fromClient({ id: 'jsii-refresh-1', result: null });
+
+  const pull = { textDocument: { uri }, previousResultId: 'old' };
+  t.fromClient({ id: 7, method: 'textDocument/diagnostic', params: pull });
+  await tick();
+  // Without the result id, TypeScript answers with a full report.
+  const forwarded = { jsonrpc: '2.0', id: 7, method: 'textDocument/diagnostic', params: { textDocument: { uri } } };
+  expect(t.toServer.at(-1)).toEqual(forwarded);
+  t.fromServer({ id: 7, result: { kind: 'full', resultId: 'r', items: [] } });
+  await tick();
+  expect(t.toClient.at(-1)).toEqual({ jsonrpc: '2.0', id: 7, result: { kind: 'full', items: [jsiiItem('bad')] } });
+  // The answer to the refresh request is not forwarded.
+  expect(t.toServer.some((m) => m.id === 'jsii-refresh-1')).toBe(false);
+});
+
+test('a run with the same items as before sends nothing', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t);
+  await tick();
+  t.checker.runs[0].resolve(new Map());
+  t.fromClient({ method: 'textDocument/didSave', params: { textDocument: { uri } } });
+  await tick();
+  expect(t.checker.runs).toHaveLength(2);
+  expect(t.checker.runs[1].changed).toEqual([]);
+  t.checker.runs[1].resolve(new Map());
+  await tick();
+  expect(t.toClient).toEqual([]);
+});
+
+test('a client that pulls without refresh support pulls on its own', async () => {
+  const t = setUp();
+  t.fromClient({
+    id: 1,
+    method: 'initialize',
+    params: { rootUri: pathToFileURL(projectRoot).href, capabilities: { textDocument: { diagnostic: {} } } },
+  });
+  open(t);
+  await tick();
+  t.checker.runs[0].resolve(new Map([[uri, [jsiiItem('bad')]]]));
+  await tick();
+  expect(t.toClient).toEqual([]);
+});
+
+test('a client that cannot pull gets the items of jsii with the ones TypeScript pushed', async () => {
+  const t = setUp();
+  initialize(t, false);
+  open(t);
+  const tsItem = { ...jsiiItem('ts'), source: 'ts', code: 2322 };
+  t.fromServer({ method: 'textDocument/publishDiagnostics', params: { uri, diagnostics: [tsItem] } });
+  await tick();
+  expect(t.toClient.at(-1)?.params.diagnostics).toEqual([tsItem]);
+
+  t.checker.runs[0].resolve(new Map([[uri, [jsiiItem('bad')]]]));
+  await tick();
+  expect(t.toClient.at(-1)).toEqual({
+    jsonrpc: '2.0',
+    method: 'textDocument/publishDiagnostics',
+    params: { uri, version: 1, diagnostics: [tsItem, jsiiItem('bad')] },
+  });
+
+  // TypeScript pushes again: the items of jsii stay.
+  t.fromServer({ method: 'textDocument/publishDiagnostics', params: { uri, diagnostics: [] } });
+  await tick();
+  expect(t.toClient.at(-1)?.params.diagnostics).toEqual([jsiiItem('bad')]);
+
+  // Closing the file checks again; when jsii has nothing left for it, the file is pushed without them.
+  t.fromClient({ method: 'textDocument/didClose', params: { textDocument: { uri } } });
+  await tick();
+  t.checker.runs[1].resolve(new Map());
+  await tick();
+  expect(t.toClient.at(-1)).toEqual({
+    jsonrpc: '2.0',
+    method: 'textDocument/publishDiagnostics',
+    params: { uri, diagnostics: [] },
+  });
+});
+
+test('an edit during a run cancels it, and the next run reads the changed files again', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t, 'one');
+  await tick();
+  expect(t.checker.runs).toHaveLength(1);
+  t.fromClient({
+    method: 'textDocument/didChange',
+    params: { textDocument: { uri, version: 2 }, contentChanges: [{ text: 'two' }] },
+  });
+  await tick();
+  expect(t.checker.cancelled).toBe(1);
+  expect(t.checker.runs).toHaveLength(2);
+  expect(t.checker.runs[1].overlay).toEqual({ [path.join(projectRoot, 'index.ts')]: 'two' });
+  expect(t.checker.runs[1].changed).toEqual([path.join(projectRoot, 'index.ts')]);
+});
+
+test('an edit with no run in progress waits for the next save', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t, 'one');
+  await tick();
+  t.checker.runs[0].resolve(new Map());
+  await tick();
+  t.fromClient({
+    method: 'textDocument/didChange',
+    params: { textDocument: { uri, version: 2 }, contentChanges: [{ text: 'two' }] },
+  });
+  await tick();
+  expect(t.checker.runs).toHaveLength(1);
+});
+
+test('a save during a run waits for the run to end', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t);
+  await tick();
+  t.fromClient({ method: 'textDocument/didSave', params: { textDocument: { uri } } });
+  await tick();
+  expect(t.checker.runs).toHaveLength(1);
+  t.checker.runs[0].resolve(new Map());
+  await tick();
+  expect(t.checker.runs).toHaveLength(2);
+});
+
+test('a failed run is logged', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t);
+  await tick();
+  t.checker.runs[0].reject(new Error('boom'));
+  await tick();
+  expect(t.logs).toEqual(['The jsii checks failed: boom']);
+});
+
+test('files outside the project, and projects without a jsii field, are not checked', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t, 'x', pathToFileURL(path.join(projectRoot, 'node_modules', 'dep', 'index.d.ts')).href);
+  open(t, 'x', pathToFileURL(path.join(projectRoot, 'README.md')).href);
+  t.fromClient({
+    method: 'textDocument/didChange',
+    params: { textDocument: { uri: 'file:///elsewhere.ts', version: 2 }, contentChanges: [{ text: 'y' }] },
+  });
+  t.fromClient({ method: 'textDocument/didClose', params: { textDocument: { uri: 'file:///elsewhere.ts' } } });
+  await tick();
+  expect(t.checker.runs).toHaveLength(0);
+
+  fs.writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify({ name: 'p' }));
+  const plain = setUp();
+  const workspaceFolders = [{ uri: pathToFileURL(projectRoot).href }];
+  plain.fromClient({ id: 1, method: 'initialize', params: { workspaceFolders } });
+  open(plain);
+  plain.fromClient({ method: 'textDocument/didSave', params: { textDocument: { uri } } });
+  await tick();
+  expect(plain.roots).toEqual([]);
+  expect(plain.checker.runs).toHaveLength(0);
+});

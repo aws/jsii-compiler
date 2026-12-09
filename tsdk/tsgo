@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// Set "js/ts.tsdk.path" to this directory and "js/ts.experimental.useTsgo" to true, and VS Code starts this file as
+// its TypeScript 7 language server. It adds the diagnostics of jsii to those of TypeScript.
+require('../lib/language-server/main.js').main(process.argv.slice(2));
