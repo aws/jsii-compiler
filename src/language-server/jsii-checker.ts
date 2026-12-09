@@ -12,7 +12,7 @@ import * as path from 'node:path';
 
 import * as spec from '@jsii/spec';
 
-import { Assembler, ReusedTypes } from '../assembler';
+import { Assembler, ReusedTypes, WalkedExports } from '../assembler';
 import { loadReadme, outputLayout } from '../compiler';
 import { CompilerHost, TypeScriptProject } from '../compiler-host';
 import { DiagnosticCategory } from '../diagnostic';
@@ -132,9 +132,11 @@ export class JsiiChecker {
     changed: readonly string[],
     statementsBefore: ReadonlyArray<readonly Statement[]>,
   ): Run | undefined {
+    const statementsAfter = changed.map((file) => this.statementsOf(file));
     let revisitFiles: Set<string> | undefined;
     const run = this.run(project, layout, {
       types: last.types,
+      exportWalk: keepsExportWalk(last, changed, statementsBefore, statementsAfter) ? last.exportWalk : undefined,
       select: (declarations) => {
         const { fileOfType } = typeLocations(declarations);
         revisitFiles = filesToRevisit(last, changed, fileOfType, (fqns) =>
@@ -157,10 +159,7 @@ export class JsiiChecker {
       (last.validated || !run.validated) &&
       sameJson(run.submodules, last.submodules) &&
       changed.every((file, i) =>
-        sameJson(
-          withoutTypes(statementsBefore[i], typeNames(file)),
-          withoutTypes(this.statementsOf(file), typeNames(file)),
-        ),
+        sameJson(withoutTypes(statementsBefore[i], typeNames(file)), withoutTypes(statementsAfter[i], typeNames(file))),
       );
     return sameAsFullPass ? { ...run, diagnostics: mergeDiagnostics(last, run, revisitFiles) } : undefined;
   }
@@ -211,6 +210,7 @@ export class JsiiChecker {
       validated: !assembler.typeModelFailed,
       types: assembly?.types ?? {},
       submodules: Object.keys(assembly?.submodules ?? {}),
+      exportWalk: assembler.exportWalk(),
       fileOfType,
       typeNames,
       diagnostics: assembler.diagnostics
@@ -226,14 +226,21 @@ export class JsiiChecker {
   private statementsOf(file: string): Statement[] {
     const { SyntaxKind } = this.host.ts;
     const sourceFile = this.host.getProject().program.getSourceFile(file);
-    const skipped = [SyntaxKind.ImportDeclaration, SyntaxKind.ImportEqualsDeclaration, SyntaxKind.ExportDeclaration];
+    const importsAndExports = [
+      SyntaxKind.ImportDeclaration,
+      SyntaxKind.ImportEqualsDeclaration,
+      SyntaxKind.ExportDeclaration,
+    ];
     const typeKinds = [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration];
-    return (sourceFile?.statements ?? [])
-      .filter((s: any) => !skipped.includes(s.kind))
-      .map((s: any) => ({
-        typeName: typeKinds.includes(s.kind) ? s.name?.text : undefined,
+    return (sourceFile?.statements ?? []).map((s: any) => {
+      const declaresType = typeKinds.includes(s.kind);
+      return {
+        typeName: declaresType ? s.name?.text : undefined,
+        importOrExport: importsAndExports.includes(s.kind),
         text: sourceFile.text.slice(s.pos, s.end),
-      }));
+        head: sourceFile.text.slice(s.pos, declaresType ? s.members.pos : s.end),
+      };
+    });
   }
 
   public close(): void {
@@ -241,15 +248,39 @@ export class JsiiChecker {
   }
 }
 
-/** A statement at the top level of a file: its text, and the name of the type it declares, if any. */
+/** A statement at the top level of a file. */
 interface Statement {
+  /** The name of the class, interface or enum it declares, if any. */
   readonly typeName?: string;
+  readonly importOrExport: boolean;
   readonly text: string;
+  /** For a class, interface or enum, its text before its members (its docs, name and heritage); else all its text. */
+  readonly head: string;
 }
 
-/** The text of the statements that do not declare one of the types `typeNames`. */
+/**
+ * Whether the walk over the exports of `last` is still right after the edit of `changed`. The walk reads only the
+ * text around the members of the types, so it gives the same result when that text is the same. Its diagnostics in
+ * the edited files can have moved, so it runs again then.
+ */
+function keepsExportWalk(
+  last: Run,
+  changed: readonly string[],
+  statementsBefore: ReadonlyArray<readonly Statement[]>,
+  statementsAfter: ReadonlyArray<readonly Statement[]>,
+): boolean {
+  const heads = (statements: readonly Statement[]) => statements.map((s) => s.head);
+  return (
+    sameJson(statementsBefore.map(heads), statementsAfter.map(heads)) &&
+    !last.exportWalk.diagnostics.some((d) => d.file != null && changed.includes(d.file.fileName))
+  );
+}
+
+/** The text of the statements that are no import or export and do not declare one of the types `typeNames`. */
 function withoutTypes(statements: readonly Statement[], typeNames: ReadonlySet<string>): string[] {
-  return statements.filter((s) => s.typeName == null || !typeNames.has(s.typeName)).map((s) => s.text);
+  return statements
+    .filter((s) => !s.importOrExport && (s.typeName == null || !typeNames.has(s.typeName)))
+    .map((s) => s.text);
 }
 
 interface Run extends RunResult {
@@ -257,6 +288,8 @@ interface Run extends RunResult {
   readonly assembled: boolean;
   /** The fqns of the submodules. */
   readonly submodules: readonly string[];
+  /** What the walk over the exports found, for the next run. */
+  readonly exportWalk: WalkedExports;
   /** The names of the declarations of the jsii types in each file. */
   readonly typeNames: ReadonlyMap<string, ReadonlySet<string>>;
 }

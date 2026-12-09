@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { Assembler } from '../../../src/assembler';
 import { isJsiiProject, JsiiChecker } from '../../../src/language-server/jsii-checker';
 import { JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
 import { silencedWarnings } from '../../../src/warnings';
@@ -266,6 +267,21 @@ describe('a check after an edit', () => {
     // With an error, the finished assembly is not validated. A partial run cannot validate it again.
     expect(runs).toEqual(['full', 'partial', 'partial', 'full']);
     expect(codesIn(result, 'c.ts')).toEqual(['JSII5018']);
+  });
+
+  test('inside the members of a type keeps the walk over the exports, and one of its docs walks them again', () => {
+    const takeWalk = jest.spyOn(Assembler.prototype as any, '_takeExportWalk');
+    try {
+      const { runs } = checkAfterEdits(
+        'b.ts',
+        (text) => text.replace("size: string = 'y'", "size: string = 'z'"),
+        (text) => text.replace('export class User', '/** @internal */\nexport class User'),
+      );
+      expect(runs).toEqual(['full', 'partial', 'partial']);
+      expect(takeWalk).toHaveBeenCalledTimes(1);
+    } finally {
+      takeWalk.mockRestore();
+    }
   });
 
   test('that adds a submodule makes a full pass', () => {
