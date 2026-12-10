@@ -1,48 +1,192 @@
-import { applyContentChanges, LspDiagnostic, positionAt } from '../../../src/language-server/lsp-protocol';
+import {
+  applyContentChanges,
+  LspDiagnostic,
+  LspRange,
+  offsetAt,
+  positionAt,
+} from '../../../src/language-server/lsp-protocol';
 import { suppressionEdit, suppressionQuickFixes } from '../../../src/language-server/suppress-fix';
 
 // The quick fix that writes `@jsii suppress` in the doc comment of a declaration.
 
-/** `text` with the directive added for the declaration that starts at `marker`. */
-function fixed(text: string, marker: string): string {
-  const edit = suppressionEdit(text, positionAt(text, text.indexOf(marker)), 'JSII5018');
-  return applyContentChanges(text, [{ range: edit.range, text: edit.newText }]);
+/**
+ * A snippet applied as VS Code applies it: each line after the first gets the whitespace before the start of the
+ * edit on its line, and the placeholder becomes its default text.
+ */
+function applySnippet(text: string, range: LspRange, snippet: string): string {
+  const start = offsetAt(text, range.start);
+  const indent = /^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', start - 1) + 1, start))![0];
+  // Like VS Code, every line after a line break is indented, also an empty last one.
+  const [first, ...rest] = snippet
+    .replace(/\$\{1:([^}]*)\}/, '$1')
+    .replace(/\\([$}\\])/g, '$1')
+    .split('\n');
+  return applyContentChanges(text, [{ range, text: [first, ...rest.map((line) => indent + line)].join('\n') }]);
 }
+
+/** The lines of a file, joined with `\n`. */
+const lines = (...l: string[]) => l.join('\n');
 
 test.each([
   [
-    'an existing doc comment gets a line before its end',
-    'export class A {\n  /**\n   * The name.\n   */\n  public readonly default = 1;\n}\n',
-    'export class A {\n  /**\n   * The name.\n   * @jsii suppress JSII5018 reason\n   */\n  public readonly default = 1;\n}\n',
+    'a one-line doc comment becomes a block, with the indent of its line',
+    lines('class A {', '  /** @param nope a missing param */', '  public greet(who: string) { return who; }', '}', ''),
+    'public greet',
+    lines(
+      'class A {',
+      '  /**',
+      '   * @param nope a missing param',
+      '   * @jsii suppress JSII5018 reason',
+      '   */',
+      '  public greet(who: string) { return who; }',
+      '}',
+      '',
+    ),
   ],
   [
-    'a declaration without docs gets a comment on a line of its own, with its indent',
-    'export class A {\n  public readonly default = 1;\n}\n',
-    'export class A {\n  /** @jsii suppress JSII5018 reason */\n  public readonly default = 1;\n}\n',
+    'a declaration without docs gets a new block',
+    lines('class A {', '  public lambda() {}', '}', ''),
+    'public lambda',
+    lines('class A {', '  /**', '   * @jsii suppress JSII5018 reason', '   */', '  public lambda() {}', '}', ''),
   ],
   [
-    'a one-line doc comment keeps its text and ends on a new line',
-    'export class A {\n  /** The name. */\n  public readonly default = 1;\n}\n',
-    'export class A {\n  /** The name.\n   * @jsii suppress JSII5018 reason\n   */\n  public readonly default = 1;\n}\n',
+    'a multi-line doc comment gets a line before its closing line, with the indent of its lines',
+    lines('class A {', '  /**', '   * The name.', '   */', '  public readonly default = 1;', '}', ''),
+    'public readonly',
+    lines(
+      'class A {',
+      '  /**',
+      '   * The name.',
+      '   * @jsii suppress JSII5018 reason',
+      '   */',
+      '  public readonly default = 1;',
+      '}',
+      '',
+    ),
   ],
   [
-    'a nested member uses the indent of its line',
-    'export namespace N {\n  export interface I {\n    /**\n     * Docs.\n     * @default 1\n     */\n    readonly default?: number;\n  }\n}\n',
-    'export namespace N {\n  export interface I {\n    /**\n     * Docs.\n     * @default 1\n     * @jsii suppress JSII5018 reason\n     */\n    readonly default?: number;\n  }\n}\n',
+    'a multi-line doc comment that ends after text gets its end on a line of its own',
+    lines('class A {', '  /**', '   * The name. */', '  public readonly default = 1;', '}', ''),
+    'public readonly',
+    lines(
+      'class A {',
+      '  /**',
+      '   * The name.',
+      '   * @jsii suppress JSII5018 reason',
+      '   */',
+      '  public readonly default = 1;',
+      '}',
+      '',
+    ),
   ],
   [
-    'a declaration that does not start its line gets the comment before it',
+    'an empty doc comment becomes a block with only the directive',
+    lines('class A {', '  /** */', '  public readonly default = 1;', '}', ''),
+    'public readonly',
+    lines(
+      'class A {',
+      '  /**',
+      '   * @jsii suppress JSII5018 reason',
+      '   */',
+      '  public readonly default = 1;',
+      '}',
+      '',
+    ),
+  ],
+  [
+    'tabs are kept',
+    lines('class A {', '\t/** The name. */', '\tpublic readonly default = 1;', '}', ''),
+    'public readonly',
+    lines(
+      'class A {',
+      '\t/**',
+      '\t * The name.',
+      '\t * @jsii suppress JSII5018 reason',
+      '\t */',
+      '\tpublic readonly default = 1;',
+      '}',
+      '',
+    ),
+  ],
+  [
+    'a member nested deep keeps its indent',
+    lines(
+      'export namespace N {',
+      '  export namespace M {',
+      '    export interface I {',
+      '      /**',
+      '       * Docs.',
+      '       * @default 1',
+      '       */',
+      '      readonly default?: number;',
+      '    }',
+      '  }',
+      '}',
+      '',
+    ),
+    'readonly default',
+    lines(
+      'export namespace N {',
+      '  export namespace M {',
+      '    export interface I {',
+      '      /**',
+      '       * Docs.',
+      '       * @default 1',
+      '       * @jsii suppress JSII5018 reason',
+      '       */',
+      '      readonly default?: number;',
+      '    }',
+      '  }',
+      '}',
+      '',
+    ),
+  ],
+  [
+    'a file with CRLF line ends gets CRLF',
+    ['class A {', '  /** The name. */', '  public readonly default = 1;', '}', ''].join('\r\n'),
+    'public readonly',
+    [
+      'class A {',
+      '  /**',
+      '   * The name.',
+      '   * @jsii suppress JSII5018 reason',
+      '   */',
+      '  public readonly default = 1;',
+      '}',
+      '',
+    ].join('\r\n'),
+  ],
+  [
+    'a declaration that does not start its line gets a one-line comment before it',
     'export interface I { readonly default: number }\n',
+    'readonly default',
     'export interface I { /** @jsii suppress JSII5018 reason */ readonly default: number }\n',
   ],
   [
     'a plain block comment is not a doc comment',
-    'export class A {\n  /* note */\n  public readonly default = 1;\n}\n',
-    'export class A {\n  /* note */\n  /** @jsii suppress JSII5018 reason */\n  public readonly default = 1;\n}\n',
+    lines('class A {', '  /* note */', '  public lambda() {}', '}', ''),
+    'public lambda',
+    lines(
+      'class A {',
+      '  /* note */',
+      '  /**',
+      '   * @jsii suppress JSII5018 reason',
+      '   */',
+      '  public lambda() {}',
+      '}',
+      '',
+    ),
   ],
-])('%s', (_, text, expected) => {
-  // The declaration is the member `default`, with its modifiers.
-  expect(fixed(text, /(public )?readonly default/.exec(text)![0])).toBe(expected);
+])('%s, as plain text and as a snippet', (_, text, declaration, expected) => {
+  const edit = suppressionEdit(text, positionAt(text, text.indexOf(declaration)), 'JSII5018');
+  expect(applyContentChanges(text, [{ range: edit.range, text: edit.newText }])).toBe(expected);
+  expect(applySnippet(text, edit.range, edit.snippet)).toBe(expected);
+});
+
+test('the snippet escapes the text of the docs it rewrites', () => {
+  const text = lines('class A {', '  /** Costs $1 {x} */', '  public lambda() {}', '}', '');
+  const edit = suppressionEdit(text, positionAt(text, text.indexOf('public')), 'JSII5018');
+  expect(edit.snippet).toBe(lines('/**', ' * Costs \\$1 {x\\}', ' * @jsii suppress JSII5018 ${1:reason}', ' */'));
 });
 
 function warning(code: string, line: number, data?: unknown): LspDiagnostic {
@@ -81,8 +225,8 @@ test('a quick fix for each warning at the cursor that can be suppressed, as a sn
             textDocument: { uri, version: null },
             edits: [
               {
-                range: { start: { line: 1, character: 0 }, end: { line: 1, character: 0 } },
-                snippet: { kind: 'snippet', value: '  /** @jsii suppress JSII5018 ${1:reason} */\n' },
+                range: { start: { line: 1, character: 2 }, end: { line: 1, character: 2 } },
+                snippet: { kind: 'snippet', value: '/**\n * @jsii suppress JSII5018 ${1:reason}\n */\n' },
               },
             ],
           },
@@ -95,8 +239,8 @@ test('a quick fix for each warning at the cursor that can be suppressed, as a sn
     changes: {
       [uri]: [
         {
-          range: { start: { line: 1, character: 0 }, end: { line: 1, character: 0 } },
-          newText: '  /** @jsii suppress JSII5018 reason */\n',
+          range: { start: { line: 1, character: 2 }, end: { line: 1, character: 2 } },
+          newText: '/**\n   * @jsii suppress JSII5018 reason\n   */\n  ',
         },
       ],
     },

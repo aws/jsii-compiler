@@ -13,6 +13,8 @@ const SEVERITY_WARNING = 2;
 
 /** The words the quick fix writes as the reason, for the user to replace. */
 const REASON = 'reason';
+/** Where the reason goes in the text of an edit, until it becomes the reason or a snippet placeholder. */
+const REASON_MARK = '\u0000';
 
 /** An edit that adds the directive, as plain text and as a snippet whose reason is a placeholder. */
 export interface SuppressionEdit {
@@ -23,30 +25,40 @@ export interface SuppressionEdit {
 
 /**
  * The edit that adds `@jsii suppress <code> <reason>` to the doc comment of the declaration that starts at
- * `declarationStart`. A multi-line comment gets a line before its end; a comment that ends on a line with text gets
- * its end on a new line; a declaration without a comment gets a one-line comment, on a line of its own when it starts
- * its line.
+ * `declarationStart`, as a block of ` * ` lines with the indent of the line of `/**`:
+ *
+ * - a multi-line comment gets a line before its closing line, with the indent of its ` * ` lines;
+ * - a one-line comment is rewritten as a block, with its text on a line of its own;
+ * - a declaration without a comment gets a new block, or a one-line comment when it does not start its line.
  */
 export function suppressionEdit(text: string, declarationStart: LspPosition, code: string): SuppressionEdit {
-  const directive = `@jsii suppress ${code} `;
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const directive = `@jsii suppress ${code} ${REASON_MARK}`;
   const start = offsetAt(text, declarationStart);
   const comment = docCommentBefore(text, start);
   if (comment == null) {
     const indent = indentOfLineAt(text, start);
-    return indent != null
-      ? withReason(text, start - indent.length, start - indent.length, `${indent}/** ${directive}`, ' */\n')
-      : withReason(text, start, start, `/** ${directive}`, ' */ ');
+    return indent == null
+      ? replacement(text, start, start, `/** ${directive} */ `)
+      : replacement(text, start, start, ['/**', `${indent} * ${directive}`, `${indent} */`, indent].join(eol));
   }
+  const indent = leadingWhitespaceOfLine(text, comment.start);
+  const body = text.slice(comment.start + 3, comment.end - 2);
+  if (!/[\r\n]/.test(body)) {
+    const docs = body.trim();
+    const lines = ['/**', ...(docs !== '' ? [`${indent} * ${docs}`] : []), `${indent} * ${directive}`, `${indent} */`];
+    return replacement(text, comment.start, comment.end, lines.join(eol));
+  }
+  const star = starIndentOf(body) ?? `${indent} `;
   const closing = comment.end - 2;
-  const lineStart = text.lastIndexOf('\n', closing - 1) + 1;
-  const beforeClosing = text.slice(lineStart, closing);
-  if (lineStart > comment.start && beforeClosing.trim() === '') {
-    // `<indent> */` on a line of its own: a new line `<indent> * @jsii suppress ...` before it.
-    return withReason(text, closing, closing, `* ${directive}`, `\n${beforeClosing}`);
+  const closingLineStart = text.lastIndexOf('\n', closing - 1) + 1;
+  const beforeClosing = text.slice(closingLineStart, closing);
+  if (beforeClosing.trim() === '') {
+    return replacement(text, closingLineStart, closingLineStart, `${star}* ${directive}${eol}`);
   }
-  const indent = indentOfLineAt(text, comment.start) ?? '';
-  const textEnd = lineStart + beforeClosing.trimEnd().length;
-  return withReason(text, textEnd, comment.end, `\n${indent} * ${directive}`, `\n${indent} */`);
+  // The comment ends on a line with text: its end goes on a line of its own.
+  const textEnd = closingLineStart + beforeClosing.trimEnd().length;
+  return replacement(text, textEnd, comment.end, ['', `${star}* ${directive}`, `${star}*/`].join(eol));
 }
 
 /**
@@ -106,12 +118,39 @@ function indentOfLineAt(text: string, offset: number): string | undefined {
   return indent.trim() === '' ? indent : undefined;
 }
 
-/** An edit that replaces the text from `start` to `end` with `head`, the reason, and `tail`. */
-function withReason(text: string, start: number, end: number, head: string, tail: string): SuppressionEdit {
+/** The leading whitespace of the line of `offset`, tabs kept. */
+function leadingWhitespaceOfLine(text: string, offset: number): string {
+  return /^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', offset - 1) + 1))![0];
+}
+
+/** The whitespace before the `*` of the ` * ` lines of a comment's body, if it has one. */
+function starIndentOf(body: string): string | undefined {
+  for (const line of body.split(/\r?\n/).slice(1)) {
+    const star = /^([ \t]*)\*(?!\/)/.exec(line);
+    if (star != null) {
+      return star[1];
+    }
+  }
+  return undefined;
+}
+
+/**
+ * An edit that replaces the text from `start` to `end` with `newText`, whose reason is at `REASON_MARK`. A client
+ * that inserts a snippet indents each of its lines after the first with the whitespace before `start` on its line, as
+ * VS Code does. So the snippet has the same lines without that whitespace, which the client puts back once.
+ */
+function replacement(text: string, start: number, end: number, newText: string): SuppressionEdit {
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+  const clientIndent = /^[ \t]*/.exec(text.slice(lineStart, start))![0];
+  const [first, ...rest] = newText.split(/(?<=\n)/);
+  const snippetText = [
+    first,
+    ...rest.map((line) => (line.startsWith(clientIndent) ? line.slice(clientIndent.length) : line)),
+  ];
   return {
     range: { start: positionAt(text, start), end: positionAt(text, end) },
-    newText: `${head}${REASON}${tail}`,
-    snippet: `${escapeSnippet(head)}\${1:${REASON}}${escapeSnippet(tail)}`,
+    newText: newText.replace(REASON_MARK, REASON),
+    snippet: escapeSnippet(snippetText.join('')).replace(REASON_MARK, `\${1:${REASON}}`),
   };
 }
 

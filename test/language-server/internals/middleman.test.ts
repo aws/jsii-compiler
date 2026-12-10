@@ -385,7 +385,9 @@ test.each([
     diagnostics: [warning],
   });
   expect(snippets ? fix.edit.documentChanges[0].edits[0].snippet.value : fix.edit.changes[uri][0].newText).toBe(
-    snippets ? '  /** @jsii suppress JSII5018 ${1:reason} */\n' : '  /** @jsii suppress JSII5018 reason */\n',
+    snippets
+      ? '/**\n * @jsii suppress JSII5018 ${1:reason}\n */\n'
+      : '/**\n   * @jsii suppress JSII5018 reason\n   */\n  ',
   );
   expect(clearCache.kind).toBe('source.jsii.clearCache');
 });
