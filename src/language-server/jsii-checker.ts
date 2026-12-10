@@ -15,7 +15,7 @@ import * as spec from '@jsii/spec';
 
 import { Assembler, ReusedTypes } from '../assembler';
 import { loadReadme, outputLayout, stripDeprecatedSettings } from '../compiler';
-import { CompilerHost, TypeScriptProject } from '../compiler-host';
+import { CompilerHost, TypeScriptApi, TypeScriptProject } from '../compiler-host';
 import { DiagnosticCategory } from '../diagnostic';
 import { SuppressionDirective } from '../directives';
 import { configureCategories, JsiiDiagnostic } from '../jsii-diagnostic';
@@ -134,7 +134,7 @@ export class JsiiChecker {
     if (last != null && edited.length === 0 && externals.length === 0 && packageChange === 'none') {
       return itemsOf(last, this.projectRoot);
     }
-    const dependents = externals.length > 0 ? this.filesDependingOn(externals) : [];
+    const dependents = last != null && externals.length > 0 ? this.filesDependingOn(last, externals) : [];
     const run =
       (last != null && dependents != null
         ? this.partialRun(project, layout, last, edited, shapesBefore, [...externals, ...dependents])
@@ -150,49 +150,104 @@ export class JsiiChecker {
 
   /**
    * The source files whose types can depend on the files `externals`, which are outside the project: the files that
-   * import one of them, or a file of their package, directly or through other source files. Gives `undefined` when
-   * one of them declares global names, which any file can use.
+   * import one of them, or a file of their package, and then the files that import from those files. A name that
+   * resolves to a jsii type there does not count, because the types that use a jsii type are visited again anyway,
+   * and a function or a variable does not count either (see `functionsAndConstants`). Gives `undefined` when one of
+   * `externals` declares global names, which any file can use.
    */
-  private filesDependingOn(externals: readonly string[]): string[] | undefined {
+  private filesDependingOn(last: Run, externals: readonly string[]): string[] | undefined {
     const { program, api } = this.host.getProject();
     if (externals.some((file) => program.getSourceFile(file)?.externalModuleIndicator == null)) {
       return undefined;
     }
     const scopes = externals.map((file) => api.getCanonicalFileName(packageDirOf(file) ?? file));
     const inScope = (target: string) => scopes.some((scope) => target === scope || target.startsWith(`${scope}/`));
-    const importers = new Map<string, string[]>();
-    for (const [file, target] of this.imports()) {
-      importers.set(target, [...(importers.get(target) ?? []), file]);
+    const imports = this.imports();
+    // The imports of each source file's declarations.
+    const importsFrom = new Map<string, SourceImport[]>();
+    for (const i of imports) {
+      for (const file of new Set(i.declarations.flatMap((d) => (d.file != null ? [d.file] : [])))) {
+        importsFrom.set(file, [...(importsFrom.get(file) ?? []), i]);
+      }
     }
+    // A name that resolves to a jsii type, or to a function or variable, of a file that depends on the externals
+    // does not make its importer depend on them.
+    const values = new Map<string, Set<string>>();
+    const valuesOf = (file: string) =>
+      values.get(file) ?? values.set(file, new Set(this.functionsAndConstants(file))).get(file)!;
+    const follows = (i: SourceImport, from: string) =>
+      i.declarations.some(
+        ({ file, name }) => file === from && !typeNamesIn(last, file).has(name) && !valuesOf(file).has(name),
+      );
     const reached = new Set<string>();
-    const pending = [...importers].filter(([target]) => inScope(target)).flatMap(([, files]) => files);
-    for (let file = pending.pop(); file != null; file = pending.pop()) {
-      if (!reached.has(file)) {
-        reached.add(file);
-        pending.push(...(importers.get(api.getCanonicalFileName(file)) ?? []));
+    const pending = imports.filter((i) => inScope(i.target) || i.declarations.some((d) => inScope(d.path)));
+    for (let i = pending.pop(); i != null; i = pending.pop()) {
+      if (!reached.has(i.file)) {
+        reached.add(i.file);
+        pending.push(...(importsFrom.get(i.file) ?? []).filter((j) => follows(j, i.file)));
       }
     }
     return [...reached];
   }
 
-  /** Each import of the source files, as the file that imports and the canonical path of the file it imports. */
-  private imports(): Array<[string, string]> {
+  /**
+   * The names of the functions and the variables declared at the top level of a file.
+   *
+   * shortcut: a file that imports only these from a file that depends on a changed dependency is not checked again.
+   * Its items stay out of date if a jsii type there infers a type from them, as in `readonly x = make()`.
+   */
+  private functionsAndConstants(file: string): string[] {
     const { SyntaxKind } = this.host.ts;
-    const { program, checker } = this.host.getProject();
-    const specifiers: Array<[string, any]> = [];
+    return (this.host.getProject().program.getSourceFile(file)?.statements ?? []).flatMap((s: any): string[] => {
+      if (s.kind === SyntaxKind.FunctionDeclaration) {
+        return s.name != null ? [s.name.text] : [];
+      }
+      if (s.kind === SyntaxKind.VariableStatement) {
+        return s.declarationList.declarations.map((d: any) => d.name?.text).filter((n: unknown) => n != null);
+      }
+      return [];
+    });
+  }
+
+  /** The imports and re-exports of the source files, with the declarations that the names they import resolve to. */
+  private imports(): SourceImport[] {
+    const { SyntaxKind, SymbolFlags } = this.host.ts;
+    const { program, checker, api } = this.host.getProject();
+    const found: Array<{ file: string; specifier: any; names?: any[] }> = [];
     for (const file of this.sourceFiles()) {
       for (const s of program.getSourceFile(file)?.statements ?? []) {
         const specifier =
           s.kind === SyntaxKind.ImportEqualsDeclaration ? s.moduleReference?.expression : s.moduleSpecifier;
         if (specifier != null) {
-          specifiers.push([file, specifier]);
+          found.push({ file, specifier, names: importedNames(s, SyntaxKind) });
         }
       }
     }
-    checker.getSymbolAtLocation.readAhead(specifiers.map(([, specifier]) => [specifier]));
-    return specifiers.flatMap(([file, specifier]): Array<[string, string]> => {
-      const target: string | undefined = checker.getSymbolAtLocation(specifier)?.declarations?.[0]?.path;
-      return target != null ? [[file, target]] : [];
+    const names = found.flatMap((f) => f.names ?? []);
+    checker.getSymbolAtLocation.readAhead([...found.map(({ specifier }) => [specifier]), ...names.map((n) => [n])]);
+    // An import of a whole module imports each of its exports.
+    const modules = [
+      ...new Set(found.filter((f) => f.names == null).map((f) => checker.getSymbolAtLocation(f.specifier))),
+    ].filter((m) => m != null);
+    const moduleExports: any[][] = api.batch(...modules.map((m) => checker.getExportsOfModule.gen(m)));
+    const exportsOf = new Map(modules.map((m, i) => [m, moduleExports[i]]));
+    const symbols = [...names.map((n) => checker.getSymbolAtLocation(n)), ...moduleExports.flat()];
+    const aliases = [...new Set(symbols.filter((s) => s != null && (s.flags & SymbolFlags.Alias) !== 0))];
+    const targets = api.batch(...aliases.map((s) => checker.getAliasedSymbol.gen(s)));
+    const aliasedOf = new Map(aliases.map((s, i) => [s, targets[i]]));
+    const fileNameOf = new Map(this.sourceFiles().map((f) => [api.getCanonicalFileName(f), f]));
+    const declarationOf = (symbol: any): ImportedDeclaration[] => {
+      const resolved = aliasedOf.get(symbol) ?? symbol;
+      const declarationPath: string | undefined = resolved?.declarations?.[0]?.path;
+      return declarationPath != null
+        ? [{ path: declarationPath, file: fileNameOf.get(declarationPath), name: resolved.name }]
+        : [];
+    };
+    return found.flatMap(({ file, specifier, names: imported }) => {
+      const module = checker.getSymbolAtLocation(specifier);
+      const target: string | undefined = module?.declarations?.[0]?.path;
+      const imports = imported?.map((n) => checker.getSymbolAtLocation(n)) ?? exportsOf.get(module) ?? [];
+      return target != null ? [{ file, target, declarations: imports.flatMap(declarationOf) }] : [];
     });
   }
 
@@ -467,6 +522,33 @@ function headsHash(statements: readonly Statement[]): string {
 /** The hashes of the statements of a shape that do not declare one of the types `typeNames`. */
 function outside(shape: FileShape, typeNames: ReadonlySet<string>): string[] {
   return shape.statements.filter((s) => s.typeName == null || !typeNames.has(s.typeName)).map((s) => s.hash);
+}
+
+/** An import (or re-export) of a source file: the canonical path of the file it imports, and what it imports. */
+interface SourceImport {
+  readonly file: string;
+  readonly target: string;
+  /** The declarations of the names it imports. An import of a whole module (`import * as`) imports all its exports. */
+  readonly declarations: readonly ImportedDeclaration[];
+}
+
+interface ImportedDeclaration {
+  /** The canonical path of the file that declares the name. */
+  readonly path: string;
+  /** That file, when it is a source file of the project. */
+  readonly file?: string;
+  readonly name: string;
+}
+
+/** The name nodes of a named import or re-export, or `undefined` when it imports a whole module. */
+function importedNames(statement: any, SyntaxKind: TypeScriptApi['SyntaxKind']): any[] | undefined {
+  const named = statement.kind === SyntaxKind.ExportDeclaration ? statement.exportClause : statement.importClause;
+  const elements = statement.kind === SyntaxKind.ExportDeclaration ? named?.elements : named?.namedBindings?.elements;
+  if (elements == null || named?.name != null) {
+    // `import * as`, `export *`, `import x = require()`, or a default import.
+    return undefined;
+  }
+  return elements.map((e: any) => e.name);
 }
 
 /** The directory of the package in `node_modules` that holds a file, such as `.../node_modules/@types/node`. */

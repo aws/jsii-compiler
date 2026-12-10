@@ -512,8 +512,8 @@ describe('a change of a declaration file outside the project', () => {
     );
   });
 
-  /** A full pass, then a check after `file` changed on disk, which must give the result of a fresh full pass. */
-  function checkAfterChange(file: string, text: string) {
+  /** A full pass, then a check after `changedFile` changed on disk, which must give the result of a fresh full pass. */
+  function checkAfterChange(changedFile: string, text: string) {
     const runs: string[] = [];
     const run = (JsiiChecker.prototype as any).run;
     const checker = JsiiChecker.open(projectRoot);
@@ -525,8 +525,8 @@ describe('a change of a declaration file outside the project', () => {
     });
     try {
       checker.check({}, []);
-      fs.writeFileSync(file, text);
-      const result = checker.check({}, [file]);
+      fs.writeFileSync(changedFile, text);
+      const result = checker.check({}, [changedFile]);
       const fresh = JsiiChecker.open(projectRoot);
       try {
         expect(result).toEqual(fresh.check({}, []));

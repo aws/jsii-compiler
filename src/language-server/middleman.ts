@@ -17,6 +17,8 @@ import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
+import { cacheDir } from './check-cache';
+import { isJsiiProject } from './jsii-checker';
 import {
   applyContentChanges,
   encodeMessage,
@@ -28,8 +30,6 @@ import {
   mergePullResponse,
   sameDiagnostics,
 } from './lsp-protocol';
-import { cacheDir } from './check-cache';
-import { isJsiiProject } from './jsii-checker';
 import { ProjectRoots } from './project-roots';
 
 /** Runs the checks of jsii on the text of the open files. */
