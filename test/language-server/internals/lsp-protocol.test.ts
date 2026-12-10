@@ -225,4 +225,15 @@ describe('mapThroughChanges', () => {
   test('drops all items on a change of the whole text', () => {
     expect(mapThroughChanges([onBox()], [{ text: 'export class Box {}' }])).toEqual([]);
   });
+
+  test('moves the start of the declaration of an item with it, and drops it when a change touches it', () => {
+    const withDeclaration = { ...onBox(), data: { declarationStart: at(2, 0) } };
+    const declarationStart = (items: LspDiagnostic[]) => items.map((d) => (d.data as any)?.declarationStart);
+    // Before the declaration, on the line above it.
+    expect(declarationStart(mapThroughChanges([withDeclaration], [change([1, 0], [1, 0], 'a\n')]))).toEqual([at(3, 0)]);
+    // After the start of the declaration, before the item: only the item moves.
+    expect(declarationStart(mapThroughChanges([withDeclaration], [change([2, 5], [2, 6], '')]))).toEqual([at(2, 0)]);
+    // Over the start of the declaration.
+    expect(declarationStart(mapThroughChanges([withDeclaration], [change([1, 3], [2, 2], '')]))).toEqual([undefined]);
+  });
 });

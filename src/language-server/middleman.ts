@@ -25,6 +25,7 @@ import {
   mergePublishParams,
   mergePullResponse,
 } from './lsp-protocol';
+import { suppressionQuickFixes } from './suppress-fix';
 
 export interface MiddlemanOptions {
   /** The messages of the editor: read from `input`, answered on `output`. */
@@ -49,15 +50,19 @@ function clearCacheAction(root: string) {
   return { title, kind: CLEAR_CACHE_KIND, command: { title, command: CLEAR_CACHE_COMMAND, arguments: [root] } };
 }
 
-/** Whether a code action request asks for the kinds of actions that include the one that clears the cache. */
-function wantsClearCacheAction(only: readonly string[] | undefined): boolean {
-  return only == null || only.some((kind) => CLEAR_CACHE_KIND === kind || CLEAR_CACHE_KIND.startsWith(`${kind}.`));
+/** The kind of the code action that suppresses a jsii warning. */
+const QUICK_FIX_KIND = 'quickfix';
+
+/** Whether a code action request with `only` asks for actions of `wanted`, or of a kind that includes it. */
+function wantsKind(only: readonly string[] | undefined, wanted: string): boolean {
+  return only == null || only.some((kind) => wanted === kind || wanted.startsWith(`${kind}.`));
 }
 
-/** The answer to `initialize`, with the command and the kind of code action that clears the cache. */
-function withClearCacheCommand(result: any): any {
+/** The answer to `initialize`, with the command and the kinds of the code actions of jsii. */
+function withJsiiCodeActions(result: any): any {
   const capabilities = result?.capabilities ?? {};
   const codeActions = capabilities.codeActionProvider;
+  const kinds: string[] = codeActions?.codeActionKinds ?? [];
   return {
     ...result,
     capabilities: {
@@ -65,7 +70,14 @@ function withClearCacheCommand(result: any): any {
       codeActionProvider:
         codeActions === true
           ? true
-          : { ...codeActions, codeActionKinds: [...(codeActions?.codeActionKinds ?? []), CLEAR_CACHE_KIND] },
+          : {
+              ...codeActions,
+              codeActionKinds: [
+                ...kinds,
+                ...(kinds.includes(QUICK_FIX_KIND) ? [] : [QUICK_FIX_KIND]),
+                CLEAR_CACHE_KIND,
+              ],
+            },
       executeCommandProvider: {
         ...capabilities.executeCommandProvider,
         commands: [...(capabilities.executeCommandProvider?.commands ?? []), CLEAR_CACHE_COMMAND],
@@ -86,6 +98,7 @@ export class Middleman {
   private readonly answersToAmend = new Map<number | string, (result: any) => any>();
   private clientPulls = false;
   private clientRefreshes = false;
+  private clientSnippetEdits = false;
   private refreshCount = 0;
 
   public constructor(private readonly options: MiddlemanOptions) {
@@ -121,12 +134,12 @@ export class Middleman {
     switch (message.method) {
       case 'initialize':
         this.initialize(params);
-        this.answersToAmend.set(message.id!, withClearCacheCommand);
+        this.answersToAmend.set(message.id!, withJsiiCodeActions);
         break;
       case 'textDocument/codeAction': {
-        const root = this.items.rootOf(params.textDocument.uri);
-        if (root != null && wantsClearCacheAction(params.context?.only)) {
-          this.answersToAmend.set(message.id!, (actions) => [...(actions ?? []), clearCacheAction(root)]);
+        const actions = this.jsiiCodeActions(params);
+        if (actions.length > 0) {
+          this.answersToAmend.set(message.id!, (fromTypeScript) => [...(fromTypeScript ?? []), ...actions]);
         }
         break;
       }
@@ -167,7 +180,22 @@ export class Middleman {
     this.toServer(message);
   }
 
+  /** The code actions of jsii for a `textDocument/codeAction` request: quick fixes, and the one that clears the cache. */
+  private jsiiCodeActions(params: any): unknown[] {
+    const uri: string = params.textDocument.uri;
+    const root = this.items.rootOf(uri);
+    const text = this.items.textOf(uri);
+    const only = params.context?.only;
+    return [
+      ...(text != null && wantsKind(only, QUICK_FIX_KIND)
+        ? suppressionQuickFixes(uri, text, this.items.itemsOf(uri), params.range, this.clientSnippetEdits)
+        : []),
+      ...(root != null && wantsKind(only, CLEAR_CACHE_KIND) ? [clearCacheAction(root)] : []),
+    ];
+  }
+
   private initialize(params: any) {
+    this.clientSnippetEdits = params?.capabilities?.workspace?.workspaceEdit?.snippetEditSupport === true;
     this.clientPulls = params?.capabilities?.textDocument?.diagnostic != null;
     this.clientRefreshes = params?.capabilities?.workspace?.diagnostics?.refreshSupport === true;
     const folders: string[] = (params?.workspaceFolders ?? []).map((f: { uri: string }) => fileURLToPath(f.uri));

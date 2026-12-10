@@ -28,6 +28,7 @@ import {
   JSII_SOURCE,
   JsiiDiagnosticsByUri,
   LspDiagnostic,
+  positionAt,
   rangeOf,
   SEVERITY_HINT,
   SEVERITY_INFORMATION,
@@ -444,7 +445,7 @@ export class JsiiChecker {
       exportWalk: assembler.exportWalk(),
       fileOfType,
       typeNames,
-      diagnostics: assembler.diagnostics.map((d) => checkedDiagnostic(assembler, d, fileOfType)),
+      diagnostics: assembler.diagnostics.map((d) => checkedDiagnostic(assembler, d, fileOfType, this.host.ts)),
       suppressions: readSuppressions(assembler),
     };
   }
@@ -606,11 +607,13 @@ function checkedDiagnostic(
   assembler: Assembler,
   diagnostic: JsiiDiagnostic,
   fileOfType: ReadonlyMap<string, string>,
+  ts: TypeScriptApi,
 ): CheckedDiagnostic {
   const owner = assembler.ownerOf(diagnostic);
   const directive = assembler.suppressionOf(diagnostic);
   const suppressed = directive != null ? { directive: keyOf(directive) } : isSilenced(diagnostic) ? {} : undefined;
-  const lsp = toLspDiagnostic(diagnostic);
+  const warning = suppressed == null ? { diagnostic, assembler, ts } : undefined;
+  const lsp = withSuppressionTarget(toLspDiagnostic(diagnostic), warning);
   const code = `JSII${String(diagnostic.jsiiCode).padStart(4, '0')}`;
   const why =
     directive != null
@@ -634,6 +637,48 @@ function checkedDiagnostic(
         : lsp,
     suppressed,
   };
+}
+
+/** The declarations that can have a doc comment of their own, from which `@jsii suppress` directives are read. */
+function documentedKinds({ SyntaxKind }: TypeScriptApi): ReadonlySet<number> {
+  return new Set([
+    SyntaxKind.ClassDeclaration,
+    SyntaxKind.InterfaceDeclaration,
+    SyntaxKind.EnumDeclaration,
+    SyntaxKind.EnumMember,
+    SyntaxKind.ModuleDeclaration,
+    SyntaxKind.TypeAliasDeclaration,
+    SyntaxKind.FunctionDeclaration,
+    SyntaxKind.VariableStatement,
+    SyntaxKind.Constructor,
+    SyntaxKind.MethodDeclaration,
+    SyntaxKind.MethodSignature,
+    SyntaxKind.PropertyDeclaration,
+    SyntaxKind.PropertySignature,
+    SyntaxKind.GetAccessor,
+    SyntaxKind.SetAccessor,
+  ]);
+}
+
+/**
+ * The item of a warning that `@jsii suppress` can suppress, with where the quick fix writes the directive: the start
+ * of the innermost declaration around the node of the warning, in `data.declarationStart`.
+ */
+function withSuppressionTarget(
+  lsp: ReturnType<typeof toLspDiagnostic>,
+  warning: { diagnostic: JsiiDiagnostic; assembler: Assembler; ts: TypeScriptApi } | undefined,
+): ReturnType<typeof toLspDiagnostic> {
+  let node = warning != null && lsp != null ? warning.assembler.suppressibleNodeOf(warning.diagnostic) : undefined;
+  const kinds = node != null ? documentedKinds(warning!.ts) : undefined;
+  while (node != null && !kinds!.has(node.kind)) {
+    node = node.parent;
+  }
+  const file = warning?.diagnostic.file;
+  if (node == null || file == null || node.getSourceFile().fileName !== file.fileName) {
+    return lsp;
+  }
+  const declarationStart = positionAt(file.text, node.getStart(node.getSourceFile()));
+  return { ...lsp!, diagnostic: { ...lsp!.diagnostic, data: { declarationStart } } };
 }
 
 /** The `@jsii suppress` directives that a run read, by file. */

@@ -149,10 +149,29 @@ export function mapThroughChanges(items: readonly LspDiagnostic[], changes: read
         return [];
       }
       const moved = (p: LspPosition) => positionAfterChange(p, range, change.text);
-      return [{ ...item, range: { start: moved(item.range.start), end: moved(item.range.end) } }];
+      const movedItem = { ...item, range: { start: moved(item.range.start), end: moved(item.range.end) } };
+      return [withDeclarationStartAfterChange(movedItem, range, change.text)];
     });
   }
   return result;
+}
+
+/** What the checks of jsii keep in the `data` of an item. */
+export interface JsiiItemData {
+  /** Of a warning that `@jsii suppress` can suppress: where the declaration whose docs would get the directive starts. */
+  readonly declarationStart?: LspPosition;
+}
+
+/** The declaration start of an item that a change after it moved. A change over the start drops it. */
+function withDeclarationStartAfterChange(item: LspDiagnostic, range: LspRange, text: string): LspDiagnostic {
+  const start = (item.data as JsiiItemData | undefined)?.declarationStart;
+  if (start == null || comparePositions(start, range.start) <= 0) {
+    return item;
+  }
+  const { data: _data, ...rest } = item;
+  return comparePositions(start, range.end) < 0
+    ? rest
+    : { ...rest, data: { declarationStart: positionAfterChange(start, range, text) } };
 }
 
 /** Where a position at or after the end of `range` is once `range` is replaced by `text`. */

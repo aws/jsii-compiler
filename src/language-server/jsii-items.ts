@@ -100,6 +100,11 @@ export class JsiiItems {
     return this.projectOf(uri)?.versionOf(uri);
   }
 
+  /** The text of the open document at `uri`, if any. */
+  public textOf(uri: string): string | undefined {
+    return this.projectOf(uri)?.textOf(uri);
+  }
+
   /** The root of the jsii project of the file at `uri`, if it belongs to one. */
   public rootOf(uri: string): string | undefined {
     return uri.startsWith('file:') ? this.projectRoots.of(fileURLToPath(uri)) : undefined;
@@ -232,6 +237,10 @@ class ProjectChecks {
 
   public versionOf(uri: string): number | undefined {
     return this.documents.get(uri)?.version;
+  }
+
+  public textOf(uri: string): string | undefined {
+    return this.documents.get(uri)?.text;
   }
 
   public close(): void {

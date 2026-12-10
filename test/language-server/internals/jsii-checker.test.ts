@@ -8,7 +8,8 @@ import { compileJsiiForTest } from '../../../src/helpers';
 import { CACHE_VERSION, readCache, writeCache } from '../../../src/language-server/check-cache';
 import { hashFiles, hashText } from '../../../src/language-server/hash-files';
 import { isJsiiProject, itemsOf, JsiiChecker, settingsKey } from '../../../src/language-server/jsii-checker';
-import { JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
+import { applyContentChanges, JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
+import { suppressionQuickFixes } from '../../../src/language-server/suppress-fix';
 import { loadProjectInfo } from '../../../src/project-info';
 import { silencedWarnings } from '../../../src/warnings';
 
@@ -657,6 +658,37 @@ describe('suppressed warnings', () => {
           ?.filter((d) => d.tags != null)
           .map((d) => d.code),
       ).toEqual(['JSII5018', 'JSII5019']);
+    } finally {
+      checker.close();
+    }
+  });
+
+  test.each([
+    ['a member without docs', 'export class Greeter {\n  public readonly default = 1;\n}\n'],
+    ['a member with docs', 'export class Greeter {\n  /**\n   * The name.\n   */\n  public readonly default = 1;\n}\n'],
+    ['a member with one-line docs', 'export class Greeter {\n  /** The name. */\n  public readonly default = 1;\n}\n'],
+    [
+      'a parameter of a method',
+      'export class Greeter {\n  public greet(default_: string, string: string) {\n    return default_ + string;\n  }\n}\n',
+    ],
+  ])('the quick fix on %s turns the warning into a suppressed hint', (_, text) => {
+    const checker = JsiiChecker.open(projectRoot);
+    try {
+      const uri = pathToFileURL(file).href;
+      const [warning] = checker.check({ [file]: text }, [file]).get(uri)!;
+      expect(warning).toMatchObject({ code: 'JSII5018', severity: 2, data: { declarationStart: expect.anything() } });
+
+      const [fix] = suppressionQuickFixes(uri, text, [warning], warning.range, false) as any[];
+      const fixed = applyContentChanges(text, [
+        { range: fix.edit.changes[uri][0].range, text: fix.edit.changes[uri][0].newText },
+      ]);
+      expect(checker.check({ [file]: fixed }, [file]).get(uri)).toEqual([
+        expect.objectContaining({
+          code: 'JSII5018',
+          severity: 4,
+          message: expect.stringMatching(/\(JSII5018 suppressed: reason\)$/),
+        }),
+      ]);
     } finally {
       checker.close();
     }

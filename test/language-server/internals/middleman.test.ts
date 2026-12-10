@@ -337,6 +337,59 @@ test('an edit is checked when typing pauses', async () => {
   expect(t.checker.runs[1].overlay).toEqual({ [path.join(projectRoot, 'index.ts')]: 'three' });
 });
 
+test.each([
+  ['a snippet edit, for a client that supports them', true],
+  ['a plain edit, for a client without snippet edits', false],
+])('a quick fix suppresses a warning at the cursor with %s, after the actions of TypeScript', async (_, snippets) => {
+  const t = setUp();
+  t.fromClient({
+    id: 1,
+    method: 'initialize',
+    params: {
+      rootUri: pathToFileURL(projectRoot).href,
+      capabilities: { workspace: { workspaceEdit: { snippetEditSupport: snippets } } },
+    },
+  });
+  t.fromServer({ id: 1, result: { capabilities: { codeActionProvider: { codeActionKinds: ['refactor'] } } } });
+  open(t, 'export class A {\n  public readonly default = 1;\n}\n');
+  await tick();
+  const warning = {
+    ...jsiiItem('reserved'),
+    range: { start: { line: 1, character: 18 }, end: { line: 1, character: 25 } },
+    severity: 2,
+    code: 'JSII5018',
+    data: { declarationStart: { line: 1, character: 2 } },
+  };
+  t.checker.runs[0].resolve(new Map([[uri, [warning]]]));
+  await tick();
+  const cursor = { start: { line: 1, character: 20 }, end: { line: 1, character: 20 } };
+  t.fromClient({
+    id: 2,
+    method: 'textDocument/codeAction',
+    params: { textDocument: { uri }, range: cursor, context: {} },
+  });
+  const fromTypeScript = { title: 'Extract', kind: 'refactor.extract' };
+  t.fromServer({ id: 2, result: [fromTypeScript] });
+  await tick();
+
+  expect(t.toClient.find((m) => m.id === 1)?.result.capabilities.codeActionProvider.codeActionKinds).toEqual([
+    'refactor',
+    'quickfix',
+    'source.jsii.clearCache',
+  ]);
+  const [typeScripts, fix, clearCache] = t.toClient.find((m) => m.id === 2)?.result;
+  expect(typeScripts).toEqual(fromTypeScript);
+  expect(fix).toMatchObject({
+    title: 'Suppress JSII5018 with @jsii suppress',
+    kind: 'quickfix',
+    diagnostics: [warning],
+  });
+  expect(snippets ? fix.edit.documentChanges[0].edits[0].snippet.value : fix.edit.changes[uri][0].newText).toBe(
+    snippets ? '  /** @jsii suppress JSII5018 ${1:reason} */\n' : '  /** @jsii suppress JSII5018 reason */\n',
+  );
+  expect(clearCache.kind).toBe('source.jsii.clearCache');
+});
+
 test('a code action clears the cache of the checks and checks the project again', async () => {
   const t = setUp();
   initialize(t, true);
