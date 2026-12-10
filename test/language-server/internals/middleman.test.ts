@@ -390,6 +390,38 @@ test.each([
   expect(clearCache.kind).toBe('source.jsii.clearCache');
 });
 
+test('completion and hover in a doc comment get the help of jsii after the answers of TypeScript', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t, '/**\n * @jsii \n */\nexport class A {}\n');
+  t.fromClient({
+    id: 2,
+    method: 'textDocument/completion',
+    params: { textDocument: { uri }, position: { line: 1, character: 9 } },
+  });
+  t.fromClient({
+    id: 3,
+    method: 'textDocument/hover',
+    params: { textDocument: { uri }, position: { line: 1, character: 5 } },
+  });
+  t.fromClient({
+    id: 4,
+    method: 'textDocument/hover',
+    params: { textDocument: { uri }, position: { line: 3, character: 2 } },
+  });
+  t.fromServer({ id: 2, result: { isIncomplete: true, items: [{ label: 'ts' }] } });
+  t.fromServer({ id: 3, result: null });
+  t.fromServer({ id: 4, result: { contents: { kind: 'markdown', value: 'class A' } } });
+  await tick();
+
+  const completion = t.toClient.find((m) => m.id === 2)?.result;
+  expect(completion.isIncomplete).toBe(true);
+  expect(completion.items.map((i: { label: string }) => i.label)).toEqual(['ts', 'ignore', 'struct', 'suppress']);
+  // `@jsii` with no directive after it has no docs of its own.
+  expect(t.toClient.find((m) => m.id === 3)?.result).toBeNull();
+  expect(t.toClient.find((m) => m.id === 4)?.result).toEqual({ contents: { kind: 'markdown', value: 'class A' } });
+});
+
 test('a code action clears the cache of the checks and checks the project again', async () => {
   const t = setUp();
   initialize(t, true);

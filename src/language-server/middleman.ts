@@ -16,6 +16,7 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
+import { jsiiCompletions, jsiiHover, mergeCompletions, mergeHover } from './doc-help';
 import { Checker, JsiiItems } from './jsii-items';
 import {
   encodeMessage,
@@ -143,6 +144,23 @@ export class Middleman {
         }
         break;
       }
+      case 'textDocument/completion': {
+        const text = this.textOfRequest(params);
+        const jsii =
+          text != null ? jsiiCompletions(text, params.position, this.items.itemsOf(params.textDocument.uri)) : [];
+        if (jsii.length > 0) {
+          this.answersToAmend.set(message.id!, (fromTypeScript) => mergeCompletions(fromTypeScript, jsii));
+        }
+        break;
+      }
+      case 'textDocument/hover': {
+        const text = this.textOfRequest(params);
+        const jsii = text != null ? jsiiHover(text, params.position) : undefined;
+        if (jsii != null) {
+          this.answersToAmend.set(message.id!, (fromTypeScript) => mergeHover(fromTypeScript, jsii));
+        }
+        break;
+      }
       case 'workspace/executeCommand':
         if (params?.command === CLEAR_CACHE_COMMAND) {
           this.items.clearCache(params.arguments?.[0]);
@@ -192,6 +210,12 @@ export class Middleman {
         : []),
       ...(root != null && wantsKind(only, CLEAR_CACHE_KIND) ? [clearCacheAction(root)] : []),
     ];
+  }
+
+  /** The text of the open document a request with a position is about, if any. */
+  private textOfRequest(params: any): string | undefined {
+    const uri = params?.textDocument?.uri;
+    return typeof uri === 'string' && params.position != null ? this.items.textOf(uri) : undefined;
   }
 
   private initialize(params: any) {
