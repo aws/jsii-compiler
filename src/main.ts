@@ -40,8 +40,13 @@ enum OPTION_GROUP {
 (async () => {
   const args = process.argv.slice(2);
   if (args.includes('--lsp')) {
-    // `jsii --lsp --stdio` runs the jsii language server, as `tsdk/tsgo` does, for editors that start a language server
-    // by its command. stdout carries the protocol, so nothing else runs. The compiler does not load this module.
+    // `jsii --lsp --stdio` runs the jsii language server. stdout carries the protocol, so nothing else runs first.
+    // A plain build never loads the language server.
+    if (!args.includes('--stdio')) {
+      console.error('Error: --lsp needs --stdio. The jsii language server talks to the editor only over stdio.');
+      process.exitCode = 1;
+      return;
+    }
     (await import('./language-server/main.js')).main(args);
     return;
   }
@@ -128,6 +133,10 @@ enum OPTION_GROUP {
             type: 'boolean',
             default: false,
             desc: 'Emit a compressed version of the assembly',
+          })
+          .option('lsp', {
+            type: 'boolean',
+            desc: 'With --stdio: run the jsii language server for editors, instead of compiling',
           })
           .option('verbose', {
             alias: 'v',

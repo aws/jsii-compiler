@@ -184,3 +184,16 @@ test('`jsii --lsp --stdio` runs the same server', async () => {
 
   expect(answer.result.items).toEqual([expect.objectContaining({ source: 'jsii', code: 'JSII5018' })]);
 });
+
+test('`jsii --lsp` without --stdio stops with a clear error', async () => {
+  const child = spawn(process.execPath, [JSII, '--lsp'], { cwd: projectRoot, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
+  let stdout = '';
+  child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
+  const code = await new Promise((resolve) => child.on('exit', resolve));
+
+  expect(code).toBe(1);
+  expect(stderr).toContain('--lsp needs --stdio');
+  expect(stdout).toBe('');
+});
