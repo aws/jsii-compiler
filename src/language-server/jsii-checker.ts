@@ -158,7 +158,7 @@ export class JsiiChecker {
           compilerOptionsKey: this.compilerOptionsKey(),
           run,
           fileHashes: new Map(this.fileHashes),
-          shapeOf: (file) => shapeOf(this.statementsOf(file), typeNamesIn(run, file)),
+          shapeOf: (file) => shapeOf(this.statementsOf(file)),
         };
   }
 
@@ -178,9 +178,7 @@ export class JsiiChecker {
 
   /** The shape of a file before an edit: from the cache, or read from the program before it is updated. */
   private shapeBefore(last: Run, file: string): FileShape {
-    return last.shapes != null
-      ? last.shapes.get(file) ?? shapeOf([], typeNamesIn(last, file))
-      : shapeOf(this.statementsOf(file), typeNamesIn(last, file));
+    return last.shapes != null ? last.shapes.get(file) ?? shapeOf([]) : shapeOf(this.statementsOf(file));
   }
 
   /** Remember the hashes of the texts of `changed` files that the check reads: the open text, or the file on disk. */
@@ -245,13 +243,15 @@ export class JsiiChecker {
     if (revisitFiles == null) {
       return run;
     }
-    // The text before the edit leaves out the types of the last run; the text after it also the types of this run,
-    // so that a type added by the edit is no change. A type that the edit only exports makes a full pass.
+    // The statements before and after the edit leave out the types of both runs, so that a type the edit adds, or
+    // exports, is no change: the type itself is visited as a newly exported one.
     const typeNames = (file: string) => new Set([...typeNamesIn(last, file), ...typeNamesIn(run, file)]);
     const sameAsFullPass =
       (last.validated || !run.validated) &&
       sameJson(run.submodules, last.submodules) &&
-      changed.every((file, i) => shapesBefore[i].outside === outsideHash(statementsAfter[i], typeNames(file)));
+      changed.every((file, i) =>
+        sameJson(outside(shapesBefore[i], typeNames(file)), outside(shapeOf(statementsAfter[i]), typeNames(file))),
+      );
     return sameAsFullPass ? { ...run, diagnostics: mergeDiagnostics(last, run, revisitFiles) } : undefined;
   }
 
@@ -368,18 +368,22 @@ function keepsExportWalk(
   );
 }
 
-function shapeOf(statements: readonly Statement[], typeNames: ReadonlySet<string>): FileShape {
-  return { heads: headsHash(statements), outside: outsideHash(statements, typeNames) };
+function shapeOf(statements: readonly Statement[]): FileShape {
+  return {
+    heads: headsHash(statements),
+    statements: statements
+      .filter((s) => !s.importOrExport)
+      .map((s) => ({ ...(s.typeName != null ? { typeName: s.typeName } : {}), hash: hashText(s.text) })),
+  };
 }
 
 function headsHash(statements: readonly Statement[]): string {
   return hashText(JSON.stringify(statements.map((s) => s.head)));
 }
 
-/** The hash of the statements that are no import or export and do not declare one of the types `typeNames`. */
-function outsideHash(statements: readonly Statement[], typeNames: ReadonlySet<string>): string {
-  const outside = statements.filter((s) => !s.importOrExport && (s.typeName == null || !typeNames.has(s.typeName)));
-  return hashText(JSON.stringify(outside.map((s) => s.text)));
+/** The hashes of the statements of a shape that do not declare one of the types `typeNames`. */
+function outside(shape: FileShape, typeNames: ReadonlySet<string>): string[] {
+  return shape.statements.filter((s) => s.typeName == null || !typeNames.has(s.typeName)).map((s) => s.hash);
 }
 
 function readFileIfAny(file: string): Buffer | undefined {

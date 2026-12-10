@@ -22,7 +22,7 @@ import type * as spec from '@jsii/spec';
 import type { CheckedDiagnostic, FileShape, RunResult } from './reuse';
 
 /** The version of the format of the cache. Change it whenever what is written changes. */
-export const CACHE_VERSION = 1;
+export const CACHE_VERSION = 2;
 const SCHEMA = 'jsii/language-server-cache';
 
 const MANIFEST = `manifest.v${CACHE_VERSION}.json`;
@@ -135,7 +135,7 @@ function cachedRun(
     fileOfType: new Map(files.flatMap((f) => f.types.map((fqn) => [fqn, f.file] as const))),
     typeNames: new Map(files.map((f) => [f.file, new Set(f.typeNames)])),
     diagnostics,
-    shapes: new Map(files.map((f) => [f.file, { heads: f.heads, outside: f.outside }])),
+    shapes: new Map(files.map((f) => [f.file, { heads: f.heads, statements: f.statements }])),
   };
 }
 

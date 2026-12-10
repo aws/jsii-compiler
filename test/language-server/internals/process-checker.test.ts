@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { CACHE_VERSION } from '../../../src/language-server/check-cache';
 import { CheckChannel, CheckReply, serve } from '../../../src/language-server/checker-process';
 import { CheckCancelled } from '../../../src/language-server/middleman';
 import { ProcessChecker } from '../../../src/language-server/process-checker';
@@ -130,7 +131,7 @@ test('writes the cache once idle, and a new child sends its items before it chec
   fs.writeFileSync(file, 'export class Greeter { public default = 1; }\n');
   const first = new ProcessChecker(projectRoot);
   const result = await first.check({}, []);
-  const manifest = path.join(projectRoot, 'node_modules/.cache/jsii/language-server/manifest.v1.json');
+  const manifest = path.join(projectRoot, `node_modules/.cache/jsii/language-server/manifest.v${CACHE_VERSION}.json`);
   for (let i = 0; i < 100 && !fs.existsSync(manifest); i++) {
     // eslint-disable-next-line no-await-in-loop
     await new Promise((resolve) => setTimeout(resolve, 50));

@@ -55,8 +55,8 @@ export interface RunResult {
 export interface FileShape {
   /** The text that the walk over the exports reads: the statements, but the members of the types. */
   readonly heads: string;
-  /** The text of the statements that are no import or export and declare no jsii type of the run. */
-  readonly outside: string;
+  /** The statements that are no import or export, with the name of the type each declares, if any. */
+  readonly statements: ReadonlyArray<{ readonly typeName?: string; readonly hash: string }>;
 }
 
 export function typeNamesIn(run: RunResult, file: string): ReadonlySet<string> {

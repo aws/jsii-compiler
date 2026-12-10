@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 import { Assembler } from '../../../src/assembler';
 import { compileJsiiForTest } from '../../../src/helpers';
-import { hashFiles, readCache, writeCache } from '../../../src/language-server/check-cache';
+import { CACHE_VERSION, hashFiles, readCache, writeCache } from '../../../src/language-server/check-cache';
 import { isJsiiProject, JsiiChecker, settingsKey } from '../../../src/language-server/jsii-checker';
 import { JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
 import { loadProjectInfo } from '../../../src/project-info';
@@ -136,7 +136,9 @@ describe('a check after an edit', () => {
       '}',
       '',
     ].join('\n'),
-    'c.ts': 'export class Other {\n  public readonly default = 1;\n}\n',
+    // `Helper` is not exported, so not checked.
+    'c.ts':
+      'export class Other {\n  public readonly default = 1;\n}\nclass Helper {\n  public readonly default = 2;\n}\n',
     // `Hidden` is not exported from the package, so `FromHidden` gets its members, and no base class.
     'd.ts': [
       'export class Hidden {',
@@ -287,6 +289,16 @@ describe('a check after an edit', () => {
     }
   });
 
+  test('that exports an existing declaration checks it as a new type', () => {
+    const { result, runs } = checkAfterEdits(
+      'c.ts',
+      (text) => text.replace('class Helper', 'export class Helper'),
+      (text) => text.replace('export class Helper', 'class Helper'),
+    );
+    expect(runs).toEqual(['full', 'partial', 'partial']);
+    expect(codesIn(result, 'c.ts')).toEqual(['JSII5018']);
+  });
+
   test('that adds a submodule makes a full pass', () => {
     const { runs } = checkAfterEdits('index.ts', (text) => `${text}export * as other from './c';\n`);
     expect(runs).toEqual(['full', 'partial', 'full']);
@@ -335,11 +347,13 @@ test('strips deprecated APIs as jsii run without flags does, also when package.j
 
 describe('the cache of the checks', () => {
   const fileOf = (name: string) => path.join(projectRoot, name);
+  /** A class of `a.ts` that is not exported, so not checked. */
+  const LOCAL = 'class Local {\n  public readonly default = 2;\n}\n';
   const cacheFile = (name: string) => path.join(projectRoot, 'node_modules/.cache/jsii/language-server', name);
 
   beforeEach(async () => {
     fs.writeFileSync(file, "export * from './a';\nexport * from './b';\n");
-    fs.writeFileSync(fileOf('a.ts'), 'export class Base {\n  public readonly size: string = "x";\n}\n');
+    fs.writeFileSync(fileOf('a.ts'), `export class Base {\n  public readonly size: string = "x";\n}\n${LOCAL}`);
     fs.writeFileSync(
       fileOf('b.ts'),
       [
@@ -402,11 +416,19 @@ describe('the cache of the checks', () => {
   });
 
   test('checks again the files edited while the server was down, and those that depend on them', async () => {
-    fs.writeFileSync(fileOf('a.ts'), 'export class Base {\n  public readonly size: number = 1;\n}\n');
+    fs.writeFileSync(fileOf('a.ts'), `export class Base {\n  public readonly size: number = 1;\n}\n${LOCAL}`);
     const { result, runs, changed } = await checkFromCache();
     expect(changed).toEqual([fileOf('a.ts')]);
     expect(runs).toEqual(['partial']);
     expect([...result.values()].flat().map((d) => d.code)).toEqual(['JSII5018', 'JSII5004']);
+  });
+
+  test('checks a declaration exported while the server was down as a new type', async () => {
+    const text = fs.readFileSync(fileOf('a.ts'), 'utf8');
+    fs.writeFileSync(fileOf('a.ts'), text.replace('class Local', 'export class Local'));
+    const { result, runs } = await checkFromCache();
+    expect(runs).toEqual(['partial']);
+    expect(result.get(pathToFileURL(fileOf('a.ts')).href)?.map((d) => d.code)).toEqual(['JSII5018']);
   });
 
   test('is not used with other settings', async () => {
@@ -429,19 +451,19 @@ describe('the cache of the checks', () => {
   });
 
   test('is ignored when a file of it is cut or broken', () => {
-    const types = fs.readFileSync(cacheFile('types.v1.jsonl'), 'utf8');
-    fs.writeFileSync(cacheFile('types.v1.jsonl'), types.slice(0, -10));
+    const types = fs.readFileSync(cacheFile(`types.v${CACHE_VERSION}.jsonl`), 'utf8');
+    fs.writeFileSync(cacheFile(`types.v${CACHE_VERSION}.jsonl`), types.slice(0, -10));
     expect(readTheCache()).toBeUndefined();
-    fs.writeFileSync(cacheFile('types.v1.jsonl'), types);
-    fs.writeFileSync(cacheFile('manifest.v1.json'), '{');
+    fs.writeFileSync(cacheFile(`types.v${CACHE_VERSION}.jsonl`), types);
+    fs.writeFileSync(cacheFile(`manifest.v${CACHE_VERSION}.json`), '{');
     expect(readTheCache()).toBeUndefined();
   });
 
   test('with a broken type makes a full pass', async () => {
     // A line of the same length that holds another type: the run that reads it fails.
-    const types = fs.readFileSync(cacheFile('types.v1.jsonl'), 'utf8');
+    const types = fs.readFileSync(cacheFile(`types.v${CACHE_VERSION}.jsonl`), 'utf8');
     fs.writeFileSync(
-      cacheFile('types.v1.jsonl'),
+      cacheFile(`types.v${CACHE_VERSION}.jsonl`),
       types.replace('"fqn":"checker-pkg.Base"', '"fqn":"checker-pkg.Xase"'),
     );
     fs.writeFileSync(fileOf('b.ts'), `${fs.readFileSync(fileOf('b.ts'), 'utf8')}// A comment.\n`);
