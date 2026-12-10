@@ -109,7 +109,13 @@ export function jsiiQuickFixes(
     const edit = documentEdit(uri, suppressionEdit(text, declarationStart, String(item.code)), client.snippets);
     return [{ title: `Suppress ${item.code} with @jsii suppress`, kind: 'quickfix', diagnostics: [item], edit }];
   });
-  return [...fixes, ...suppressions];
+  // In the quick fix menu as well, like ESLint's: when an item at the cursor and another one can be fixed.
+  const fixAll =
+    atCursor.some((item) => autoFixes(item).length > 0) &&
+    items.filter((item) => autoFixes(item).length > 0).length >= 2
+      ? [fixAllAction(uri, text, items, 'quickfix')]
+      : [];
+  return [...fixes, ...fixAll, ...suppressions];
 }
 
 /** The code action of a fix of `item`. */
@@ -145,18 +151,25 @@ function editsInFile(text: string, fix: FixData): TextEdit[] {
 /** The kind of the code action that applies every preferred fix of a file, also on save (`codeActionsOnSave`). */
 export const FIX_ALL_KIND = 'source.fixAll.jsii';
 
+const FIX_ALL_TITLE = 'Fix all auto-fixable jsii problems';
+
 /**
- * The code action 'Fix all jsii problems' of a file: the preferred fixes of its items, but renames, which reach other
- * files and can clash, and fixes with edits in other files. Undefined when there is none.
+ * The code action 'Fix all auto-fixable jsii problems' of a file, of `kind`: the preferred fixes of its items, but
+ * renames, which reach other files and can clash, and fixes with edits in other files. Undefined when there is none.
  */
-export function fixAllAction(uri: string, text: string, items: readonly LspDiagnostic[]): unknown {
-  const edits = editsOfFixes(
-    text,
-    items.flatMap((item) => fixesInFile(item).filter((fix) => fix.isPreferred)),
-  );
-  return edits.length > 0
-    ? { title: 'Fix all jsii problems', kind: FIX_ALL_KIND, edit: { changes: { [uri]: edits } } }
-    : undefined;
+export function fixAllAction(
+  uri: string,
+  text: string,
+  items: readonly LspDiagnostic[],
+  kind: string = FIX_ALL_KIND,
+): unknown {
+  const edits = editsOfFixes(text, items.flatMap(autoFixes));
+  return edits.length > 0 ? { title: FIX_ALL_TITLE, kind, edit: { changes: { [uri]: edits } } } : undefined;
+}
+
+/** The fixes of an item that 'Fix all auto-fixable jsii problems' applies: the preferred ones in its file. */
+function autoFixes(item: LspDiagnostic): readonly FixData[] {
+  return fixesInFile(item).filter((fix) => fix.isPreferred);
 }
 
 /**

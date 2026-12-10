@@ -302,7 +302,7 @@ describe('fix all', () => {
 
   test('applies every preferred fix of the file that does not rename, without overlapping edits', () => {
     const action = fixAllAction(uri, text, items) as any;
-    expect(action).toMatchObject({ title: 'Fix all jsii problems', kind: 'source.fixAll.jsii' });
+    expect(action).toMatchObject({ title: 'Fix all auto-fixable jsii problems', kind: 'source.fixAll.jsii' });
     expect(action.edit.changes[uri]).toEqual([...removeConst.edits, ...readonlyA.edits, ...readonlyB.edits]);
     expect(fixAllAction(uri, text, [withFixes('JSII8000', 2, rename)])).toBeUndefined();
   });
@@ -315,16 +315,23 @@ describe('fix all', () => {
       'Fix all JSII3008 in this file',
       'Make the property readonly',
       'Clash',
+      'Fix all auto-fixable jsii problems',
     ]);
     expect(actions[1].edit.changes[uri]).toEqual([...readonlyA.edits, ...readonlyB.edits]);
-    // One fixable item of a code: no fix of all.
-    const onConst = jsiiQuickFixes(
-      uri,
-      text,
-      items,
-      { start: at(0, 0), end: at(0, 0) },
-      { snippets: false, resolves: true },
-    );
-    expect((onConst as any[]).map((a) => a.title)).toEqual(['Remove "const"']);
+  });
+
+  test('the fix of all problems of the file is a quick fix too, not preferred, at an item that it fixes', () => {
+    const client = { snippets: false, resolves: true };
+    const onConst = jsiiQuickFixes(uri, text, items, { start: at(0, 0), end: at(0, 0) }, client) as any[];
+    // One fixable item of the code: no fix of all of the code, but of all of the file.
+    expect(onConst.map((a) => a.title)).toEqual(['Remove "const"', 'Fix all auto-fixable jsii problems']);
+    expect(onConst[1]).toEqual({ ...(fixAllAction(uri, text, items) as any), kind: 'quickfix' });
+    expect(onConst[1].isPreferred).toBeUndefined();
+    // At items that only a rename or a fix that is not preferred can fix: none.
+    const onRename = jsiiQuickFixes(uri, text, items, { start: at(2, 0), end: at(2, 0) }, client) as any[];
+    expect(onRename.map((a) => a.title)).toEqual(['Rename to "C"', 'Remove @param "x"']);
+    // A file with one item it can fix: none.
+    const alone = jsiiQuickFixes(uri, text, [items[0]], { start: at(0, 0), end: at(0, 0) }, client) as any[];
+    expect(alone.map((a) => a.title)).toEqual(['Remove "const"']);
   });
 });

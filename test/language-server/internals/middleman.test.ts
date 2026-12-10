@@ -521,9 +521,9 @@ test('a request for exactly the kind of fix all, or of clearing the cache, gets 
   await tick();
 
   const titles = (id: number) => t.toClient.find((m) => m.id === id)?.result.map((a: { title: string }) => a.title);
-  expect(titles(2)).toEqual(['Fix all jsii problems']);
+  expect(titles(2)).toEqual(['Fix all auto-fixable jsii problems']);
   expect(titles(3)).toEqual(['Clear jsii cache and check all']);
-  expect(titles(4)).toEqual(['Fix all jsii problems']);
+  expect(titles(4)).toEqual(['Fix all auto-fixable jsii problems']);
   expect(t.toClient.find((m) => m.id === 2)?.result[0].edit).toEqual({ changes: { [uri]: removeConst.edits } });
 });
 

@@ -197,3 +197,25 @@ test('`jsii --lsp` without --stdio stops with a clear error', async () => {
   expect(stderr).toContain('--lsp needs --stdio');
   expect(stdout).toBe('');
 });
+
+test('quick fixes at the cursor, as VS Code asks for them with Cmd+.', async () => {
+  const client = new TestClient(true);
+  await client.start();
+  client.open('export interface Props {\n  name: string;\n  other: string;\n}\n');
+  await client.waitFor((m) => m.method === 'workspace/diagnostic/refresh');
+  const pulled = await client.request('textDocument/diagnostic', { textDocument: { uri } });
+  const items = (pulled.result.items as Array<{ source: string; range: any }>).filter((i) => i.source === 'jsii');
+
+  // The cursor inside the first name, with the items there as the client has them from the pull.
+  const cursor = { start: { line: 1, character: 4 }, end: { line: 1, character: 4 } };
+  const answer = await client.request('textDocument/codeAction', {
+    textDocument: { uri },
+    range: cursor,
+    context: { diagnostics: [items[0]], only: ['quickfix'], triggerKind: 1 },
+  });
+  await client.stop();
+
+  expect((answer.result as Array<{ title: string }>).map((a) => a.title)).toEqual(
+    expect.arrayContaining(['Make the property readonly', 'Fix all JSII3008 in this file']),
+  );
+});
