@@ -90,7 +90,7 @@ export function hashText(text: string | Buffer): string {
   return crypto.hash('sha1', text, 'base64');
 }
 
-function cacheDir(projectRoot: string): string {
+export function cacheDir(projectRoot: string): string {
   return path.join(projectRoot, 'node_modules', '.cache', 'jsii', 'language-server');
 }
 

@@ -290,6 +290,48 @@ test('an edit is checked when typing pauses', async () => {
   expect(t.checker.runs[1].overlay).toEqual({ [path.join(projectRoot, 'index.ts')]: 'three' });
 });
 
+test('a code action clears the cache of the checks and checks the project again', async () => {
+  const t = setUp();
+  initialize(t, true);
+  t.fromServer({ id: 1, result: { capabilities: { codeActionProvider: { codeActionKinds: ['quickfix'] } } } });
+  await tick();
+  expect(t.toClient.at(-1)?.result.capabilities).toEqual({
+    codeActionProvider: { codeActionKinds: ['quickfix', 'source.jsii.clearCache'] },
+    executeCommandProvider: { commands: ['jsii.clearCache'] },
+  });
+
+  const action = {
+    title: 'jsii: Clear cache and check all',
+    kind: 'source.jsii.clearCache',
+    command: { title: 'jsii: Clear cache and check all', command: 'jsii.clearCache', arguments: [projectRoot] },
+  };
+  const askActions = (id: number, only?: string[]) =>
+    t.fromClient({ id, method: 'textDocument/codeAction', params: { textDocument: { uri }, context: { only } } });
+  askActions(2, ['source']);
+  askActions(3, ['quickfix']);
+  t.fromServer({ id: 2, result: null });
+  t.fromServer({ id: 3, result: [] });
+  await tick();
+  expect(t.toClient.slice(-2)).toEqual([
+    { jsonrpc: '2.0', id: 2, result: [action] },
+    { jsonrpc: '2.0', id: 3, result: [] },
+  ]);
+
+  open(t);
+  await tick();
+  t.checker.runs[0].resolve(new Map());
+  const cache = path.join(projectRoot, 'node_modules', '.cache', 'jsii', 'language-server');
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(path.join(cache, 'manifest.json'), '{}');
+  t.fromClient({ id: 4, method: 'workspace/executeCommand', params: action.command });
+  await tick();
+  expect(t.toClient.at(-1)).toEqual({ jsonrpc: '2.0', id: 4, result: null });
+  expect(t.toServer.some((m) => m.method === 'workspace/executeCommand')).toBe(false);
+  expect(fs.existsSync(cache)).toBe(false);
+  expect(t.checker.restarted).toBe(1);
+  expect(t.checker.runs).toHaveLength(2);
+});
+
 test('the items of package.json are pushed and logged, also to a client that pulls', async () => {
   const t = setUp();
   initialize(t, true);

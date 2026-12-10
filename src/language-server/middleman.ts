@@ -12,6 +12,7 @@
  * which the items of jsii are added to the ones TypeScript pushed last.
  * ---------------------------------------------------------------------------
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,8 @@ import {
   mergePullResponse,
   sameDiagnostics,
 } from './lsp-protocol';
+import { cacheDir } from './check-cache';
+import { isJsiiProject } from './jsii-checker';
 import { ProjectRoots } from './project-roots';
 
 /** Runs the checks of jsii on the text of the open files. */
@@ -73,6 +76,40 @@ interface OpenDocument {
 }
 
 const REFRESH_ID_PREFIX = 'jsii-refresh-';
+
+/** The command of the code action that deletes the cache of the checks and checks the project again. */
+const CLEAR_CACHE_COMMAND = 'jsii.clearCache';
+const CLEAR_CACHE_KIND = 'source.jsii.clearCache';
+
+function clearCacheAction(root: string) {
+  const title = 'jsii: Clear cache and check all';
+  return { title, kind: CLEAR_CACHE_KIND, command: { title, command: CLEAR_CACHE_COMMAND, arguments: [root] } };
+}
+
+/** Whether a code action request asks for the kinds of actions that include the one that clears the cache. */
+function wantsClearCacheAction(only: readonly string[] | undefined): boolean {
+  return only == null || only.some((kind) => CLEAR_CACHE_KIND === kind || CLEAR_CACHE_KIND.startsWith(`${kind}.`));
+}
+
+/** The answer to `initialize`, with the command and the kind of code action that clears the cache. */
+function withClearCacheCommand(result: any): any {
+  const capabilities = result?.capabilities ?? {};
+  const codeActions = capabilities.codeActionProvider;
+  return {
+    ...result,
+    capabilities: {
+      ...capabilities,
+      codeActionProvider:
+        codeActions === true
+          ? true
+          : { ...codeActions, codeActionKinds: [...(codeActions?.codeActionKinds ?? []), CLEAR_CACHE_KIND] },
+      executeCommandProvider: {
+        ...capabilities.executeCommandProvider,
+        commands: [...(capabilities.executeCommandProvider?.commands ?? []), CLEAR_CACHE_COMMAND],
+      },
+    },
+  };
+}
 
 /** The checks of one jsii project: its open documents, its checker and the items of jsii found last. */
 class ProjectChecks {
@@ -131,6 +168,11 @@ class ProjectChecks {
       this.checker.restart();
     }
     this.schedule();
+  }
+
+  /** Stop the checker, which reads the whole project again with the next run. */
+  public restartChecker() {
+    this.checker.restart();
   }
 
   /** A file that is not open changed on disk. */
@@ -212,6 +254,8 @@ export class Middleman {
   private readonly pulls = new Map<number | string, string>();
   /** What TypeScript last pushed for each URI, for a client that cannot pull. */
   private readonly pushedByTypeScript = new Map<string, LspDiagnostic[]>();
+  /** The requests whose answer from TypeScript gets something of jsii added, with what adds it. */
+  private readonly answersToAmend = new Map<number | string, (result: any) => any>();
   private projectRoots = new ProjectRoots([]);
   private clientPulls = false;
   private clientRefreshes = false;
@@ -249,6 +293,21 @@ export class Middleman {
     switch (message.method) {
       case 'initialize':
         this.initialize(message.params);
+        this.answersToAmend.set(message.id!, withClearCacheCommand);
+        break;
+      case 'textDocument/codeAction': {
+        const root = this.rootOf(message.params.textDocument.uri);
+        if (root != null && wantsClearCacheAction(message.params.context?.only)) {
+          this.answersToAmend.set(message.id!, (actions) => [...(actions ?? []), clearCacheAction(root)]);
+        }
+        break;
+      }
+      case 'workspace/executeCommand':
+        if (message.params?.command === CLEAR_CACHE_COMMAND) {
+          this.clearCache(message.params.arguments?.[0]);
+          this.toClient({ id: message.id, result: null });
+          return;
+        }
         break;
       case 'textDocument/didOpen':
         this.documentOpened(message.params.textDocument);
@@ -322,6 +381,25 @@ export class Middleman {
     }
   }
 
+  private rootOf(uri: string): string | undefined {
+    return uri.startsWith('file:') ? this.projectRoots.of(fileURLToPath(uri)) : undefined;
+  }
+
+  /**
+   * Delete the cache of the checks of a jsii project, and check it all again. `root` comes from the client, so only
+   * the cache directory of a jsii project is deleted.
+   */
+  private clearCache(root: unknown): void {
+    if (typeof root !== 'string' || !isJsiiProject(root)) {
+      return;
+    }
+    const project = this.projects.get(root);
+    // The check process stops first, so that it does not write the cache meanwhile.
+    project?.restartChecker();
+    fs.rmSync(cacheDir(root), { recursive: true, force: true });
+    project?.schedule();
+  }
+
   /** The jsii project that the file at `uri` belongs to, once one of its files has been opened. */
   private projectOf(uri: string): ProjectChecks | undefined {
     const root = uri.startsWith('file:') ? this.projectRoots.of(fileURLToPath(uri)) : undefined;
@@ -365,6 +443,12 @@ export class Middleman {
       const uri = this.pulls.get(message.id)!;
       this.pulls.delete(message.id);
       this.toClient(mergePullResponse(message, uri, this.jsiiOf(uri)));
+      return;
+    }
+    const amend = message.method == null && message.id != null ? this.answersToAmend.get(message.id) : undefined;
+    if (amend != null) {
+      this.answersToAmend.delete(message.id!);
+      this.toClient(message.error != null ? message : { ...message, result: amend(message.result) });
       return;
     }
     this.toClient(message);
