@@ -48,7 +48,7 @@ const CLEAR_CACHE_COMMAND = 'jsii.clearCache';
 const CLEAR_CACHE_KIND = 'source.jsii.clearCache';
 
 function clearCacheAction(root: string) {
-  const title = 'jsii: Clear cache and check all';
+  const title = 'Clear jsii cache and check all';
   return { title, kind: CLEAR_CACHE_KIND, command: { title, command: CLEAR_CACHE_COMMAND, arguments: [root] } };
 }
 
