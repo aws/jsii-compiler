@@ -375,6 +375,7 @@ test.each([
   expect(t.toClient.find((m) => m.id === 1)?.result.capabilities.codeActionProvider.codeActionKinds).toEqual([
     'refactor',
     'quickfix',
+    'source.fixAll.jsii',
     'source.jsii.clearCache',
   ]);
   const [typeScripts, fix, clearCache] = t.toClient.find((m) => m.id === 2)?.result;
@@ -486,13 +487,56 @@ test('completion and hover in a doc comment get the help of jsii after the answe
   expect(t.toClient.find((m) => m.id === 4)?.result).toEqual({ contents: { kind: 'markdown', value: 'class A' } });
 });
 
+test('a request for exactly the kind of fix all, or of clearing the cache, gets that action', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t, 'export const enum E {\n  A,\n}\n');
+  await tick();
+  const removeConst = {
+    title: 'Remove "const"',
+    isPreferred: true,
+    edits: [{ range: { start: { line: 0, character: 7 }, end: { line: 0, character: 13 } }, newText: '' }],
+  };
+  t.checker.runs[0].resolve(
+    new Map([[uri, [{ ...jsiiItem('const enum'), code: 'JSII1000', data: { fixes: [removeConst] } }]]]),
+  );
+  await tick();
+  const ask = (id: number, only: string[]) =>
+    t.fromClient({
+      id,
+      method: 'textDocument/codeAction',
+      params: {
+        textDocument: { uri },
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+        context: { only },
+      },
+    });
+  // As VS Code asks on save for `"editor.codeActionsOnSave": { "source.fixAll.jsii": "explicit" }`, and for a key binding.
+  ask(2, ['source.fixAll.jsii']);
+  ask(3, ['source.jsii.clearCache']);
+  ask(4, ['source.fixAll']);
+  for (const id of [2, 3, 4]) {
+    t.fromServer({ id, result: [] });
+  }
+  await tick();
+
+  const titles = (id: number) => t.toClient.find((m) => m.id === id)?.result.map((a: { title: string }) => a.title);
+  expect(titles(2)).toEqual(['Fix all jsii problems']);
+  expect(titles(3)).toEqual(['jsii: Clear cache and check all']);
+  expect(titles(4)).toEqual(['Fix all jsii problems']);
+  expect(t.toClient.find((m) => m.id === 2)?.result[0].edit).toEqual({ changes: { [uri]: removeConst.edits } });
+});
+
 test('a code action clears the cache of the checks and checks the project again', async () => {
   const t = setUp();
   initialize(t, true);
   t.fromServer({ id: 1, result: { capabilities: { codeActionProvider: { codeActionKinds: ['quickfix'] } } } });
   await tick();
   expect(t.toClient.at(-1)?.result.capabilities).toEqual({
-    codeActionProvider: { codeActionKinds: ['quickfix', 'source.jsii.clearCache'], resolveProvider: true },
+    codeActionProvider: {
+      codeActionKinds: ['quickfix', 'source.fixAll.jsii', 'source.jsii.clearCache'],
+      resolveProvider: true,
+    },
     executeCommandProvider: { commands: ['jsii.clearCache'] },
   });
 

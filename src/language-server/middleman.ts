@@ -26,7 +26,7 @@ import {
   mergePublishParams,
   mergePullResponse,
 } from './lsp-protocol';
-import { jsiiQuickFixes, RenameActionData } from './quick-fixes';
+import { FIX_ALL_KIND, fixAllAction, jsiiQuickFixes, RenameActionData } from './quick-fixes';
 
 export interface MiddlemanOptions {
   /** The messages of the editor: read from `input`, answered on `output`. */
@@ -78,6 +78,7 @@ function withJsiiCodeActions(result: any): any {
               codeActionKinds: [
                 ...kinds,
                 ...(kinds.includes(QUICK_FIX_KIND) ? [] : [QUICK_FIX_KIND]),
+                FIX_ALL_KIND,
                 CLEAR_CACHE_KIND,
               ],
               resolveProvider: true,
@@ -226,12 +227,17 @@ export class Middleman {
     this.toServer(message);
   }
 
-  /** The code actions of jsii for a `textDocument/codeAction` request: quick fixes, and the one that clears the cache. */
+  /**
+   * The code actions of jsii for a `textDocument/codeAction` request: quick fixes, the fix of all problems of the
+   * file, and the one that clears the cache.
+   */
   private jsiiCodeActions(params: any): unknown[] {
     const uri: string = params.textDocument.uri;
     const root = this.items.rootOf(uri);
     const text = this.items.textOf(uri);
     const only = params.context?.only;
+    const fixAll =
+      text != null && wantsKind(only, FIX_ALL_KIND) ? fixAllAction(uri, text, this.items.itemsOf(uri)) : undefined;
     return [
       ...(text != null && wantsKind(only, QUICK_FIX_KIND)
         ? jsiiQuickFixes(uri, text, this.items.itemsOf(uri), params.range, {
@@ -239,6 +245,7 @@ export class Middleman {
             resolves: this.clientResolvesEdits,
           })
         : []),
+      ...(fixAll != null ? [fixAll] : []),
       ...(root != null && wantsKind(only, CLEAR_CACHE_KIND) ? [clearCacheAction(root)] : []),
     ];
   }

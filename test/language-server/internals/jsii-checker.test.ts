@@ -13,9 +13,10 @@ import {
   FixData,
   JsiiDiagnosticsByUri,
   JsiiItemData,
+  LspRange,
   offsetAt,
 } from '../../../src/language-server/lsp-protocol';
-import { docTagEdit, jsiiQuickFixes } from '../../../src/language-server/quick-fixes';
+import { docTagEdit, fixAllAction, jsiiQuickFixes } from '../../../src/language-server/quick-fixes';
 import { loadProjectInfo } from '../../../src/project-info';
 import { silencedWarnings } from '../../../src/warnings';
 
@@ -830,6 +831,55 @@ describe('the quick fixes of errors', () => {
       checker.close();
     }
   });
+});
+
+test('fix all on a file with several problems leaves only those that need a rename', () => {
+  const text = [
+    'export const enum Color {',
+    '  RED = 0,',
+    '}',
+    'export interface Props {',
+    '  name: string;',
+    '  other: string;',
+    '}',
+    'export class Foo {',
+    '  public _hidden = 1;',
+    '  /**',
+    '   * @param nope a missing param',
+    '   */',
+    '  public greet(who: string) {',
+    '    return who;',
+    '  }',
+    '}',
+    'export class bar {}',
+    '',
+  ].join('\n');
+  const checker = JsiiChecker.open(projectRoot);
+  try {
+    const uri = pathToFileURL(file).href;
+    const before = checker.check({ [file]: text }, [file]).get(uri) ?? [];
+    expect([...new Set(before.map((i) => i.code))].sort()).toEqual([
+      'JSII1000',
+      'JSII3008',
+      'JSII7000',
+      'JSII8000',
+      'JSII8006',
+    ]);
+
+    const edits: Array<{ range: LspRange; newText: string }> = (fixAllAction(uri, text, before) as any).edit.changes[
+      uri
+    ];
+    const sorted = [...edits].sort((a, b) => offsetAt(text, b.range.start) - offsetAt(text, a.range.start));
+    const fixed = applyContentChanges(
+      text,
+      sorted.map((e) => ({ range: e.range, text: e.newText })),
+    );
+    const after = checker.check({ [file]: fixed }, [file]).get(uri) ?? [];
+    // The rename of `bar` is left to the user.
+    expect(after.map((i) => i.code)).toEqual(['JSII8000']);
+  } finally {
+    checker.close();
+  }
 });
 
 describe('hashFiles', () => {

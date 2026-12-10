@@ -86,11 +86,18 @@ export function jsiiQuickFixes(
   client: { readonly snippets: boolean; readonly resolves: boolean },
 ): unknown[] {
   const atCursor = items.filter((item) => overlaps(item.range, range));
-  const fixes = atCursor.flatMap((item) =>
-    ((item.data as JsiiItemData | undefined)?.fixes ?? []).flatMap((fix) =>
+  const codesWithFixAll = new Set<string | number>();
+  const fixes = atCursor.flatMap((item) => {
+    const actions: unknown[] = ((item.data as JsiiItemData | undefined)?.fixes ?? []).flatMap((fix) =>
       fix.rename != null && !client.resolves ? [] : [codeActionOf(uri, text, item, fix)],
-    ),
-  );
+    );
+    // 'Fix all' once for each code at the cursor, after its single fixes.
+    if (!codesWithFixAll.has(item.code)) {
+      codesWithFixAll.add(item.code);
+      actions.push(...fixAllOfCode(uri, text, item, items));
+    }
+    return actions;
+  });
   const seen = new Set<string>();
   const suppressions = atCursor.flatMap((item) => {
     const declarationStart = (item.data as JsiiItemData | undefined)?.declarationStart;
@@ -117,18 +124,81 @@ function codeActionOf(uri: string, text: string, item: LspDiagnostic, fix: FixDa
     const data: RenameActionData = { jsiiRename: { uri, ...fix.rename } };
     return { ...action, data };
   }
-  const changes: Record<string, unknown[]> = {};
-  if (fix.edits != null) {
-    changes[uri] = [...fix.edits];
-  }
-  if (fix.docTag != null) {
-    const { range, newText } = docTagEdit(text, fix.docTag.declarationStart, fix.docTag.tag);
-    changes[uri] = [...(changes[uri] ?? []), { range, newText }];
-  }
+  const changes: Record<string, TextEdit[]> = { [uri]: editsInFile(text, fix) };
   if (fix.external != null) {
-    changes[fix.external.uri] = [...(changes[fix.external.uri] ?? []), ...fix.external.edits];
+    changes[fix.external.uri] = [...fix.external.edits];
   }
   return { ...action, edit: { changes } };
+}
+
+interface TextEdit {
+  readonly range: LspRange;
+  readonly newText: string;
+}
+
+/** The edits of a fix that does not rename, in the file of its item. */
+function editsInFile(text: string, fix: FixData): TextEdit[] {
+  const docTag = fix.docTag != null ? docTagEdit(text, fix.docTag.declarationStart, fix.docTag.tag) : undefined;
+  return [...(fix.edits ?? []), ...(docTag != null ? [{ range: docTag.range, newText: docTag.newText }] : [])];
+}
+
+/** The kind of the code action that applies every preferred fix of a file, also on save (`codeActionsOnSave`). */
+export const FIX_ALL_KIND = 'source.fixAll.jsii';
+
+/**
+ * The code action 'Fix all jsii problems' of a file: the preferred fixes of its items, but renames, which reach other
+ * files and can clash, and fixes with edits in other files. Undefined when there is none.
+ */
+export function fixAllAction(uri: string, text: string, items: readonly LspDiagnostic[]): unknown {
+  const edits = editsOfFixes(
+    text,
+    items.flatMap((item) => fixesInFile(item).filter((fix) => fix.isPreferred)),
+  );
+  return edits.length > 0
+    ? { title: 'Fix all jsii problems', kind: FIX_ALL_KIND, edit: { changes: { [uri]: edits } } }
+    : undefined;
+}
+
+/**
+ * The quick fix 'Fix all JSIIxxxx in this file' for the code of `item`, when at least two items of the file have that
+ * code and a fix of the file: the first such fix of each.
+ */
+function fixAllOfCode(uri: string, text: string, item: LspDiagnostic, items: readonly LspDiagnostic[]): unknown[] {
+  const fixes = items.filter((i) => i.code === item.code).flatMap((i) => fixesInFile(i).slice(0, 1));
+  if (fixesInFile(item).length === 0 || fixes.length < 2) {
+    return [];
+  }
+  const edits = editsOfFixes(text, fixes);
+  return [{ title: `Fix all ${item.code} in this file`, kind: 'quickfix', edit: { changes: { [uri]: edits } } }];
+}
+
+/** The fixes of an item whose edits are all in its file: neither renames nor edits of other files. */
+function fixesInFile(item: LspDiagnostic): readonly FixData[] {
+  return ((item.data as JsiiItemData | undefined)?.fixes ?? []).filter((f) => f.rename == null && f.external == null);
+}
+
+/**
+ * The edits of several fixes, in one list for one workspace edit. A fix with an edit that touches an edit of a fix
+ * taken before is left out: the next check reports its item again, and it can be fixed then.
+ */
+function editsOfFixes(text: string, fixes: readonly FixData[]): TextEdit[] {
+  const taken: TextEdit[] = [];
+  for (const fix of fixes) {
+    const edits = editsInFile(text, fix);
+    if (!edits.some((edit) => taken.some((other) => touches(edit.range, other.range)))) {
+      taken.push(...edits);
+    }
+  }
+  return taken;
+}
+
+/** Whether two edit ranges overlap, or are insertions at the same place, whose order would be unclear. */
+function touches(a: LspRange, b: LspRange): boolean {
+  return (isBefore(a.start, b.end) && isBefore(b.start, a.end)) || samePosition(a.start, b.start);
+}
+
+function samePosition(a: LspPosition, b: LspPosition): boolean {
+  return a.line === b.line && a.character === b.character;
 }
 
 /** A workspace edit of one doc comment of `uri`, as a snippet edit when the client takes them. */

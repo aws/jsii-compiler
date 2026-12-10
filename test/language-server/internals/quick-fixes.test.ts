@@ -1,11 +1,12 @@
 import {
   applyContentChanges,
+  FixData,
   LspDiagnostic,
   LspRange,
   offsetAt,
   positionAt,
 } from '../../../src/language-server/lsp-protocol';
-import { jsiiQuickFixes, suppressionEdit } from '../../../src/language-server/quick-fixes';
+import { fixAllAction, jsiiQuickFixes, suppressionEdit } from '../../../src/language-server/quick-fixes';
 
 // The quick fix that writes `@jsii suppress` in the doc comment of a declaration.
 
@@ -257,5 +258,73 @@ test('a quick fix for each warning at the cursor that can be suppressed, as a sn
         },
       ],
     },
+  });
+});
+
+describe('fix all', () => {
+  const uri = 'file:///p/index.ts';
+  const text = lines('const enum E { A }', 'interface P { a: string; b: string }', 'class c {}', '');
+  const at = (line: number, character: number) => ({ line, character });
+  const insert = (line: number, character: number, newText: string) => ({
+    range: { start: at(line, character), end: at(line, character) },
+    newText,
+  });
+  const withFixes = (code: string, line: number, ...fixes: FixData[]): LspDiagnostic => ({
+    range: { start: at(line, 0), end: at(line, 1) },
+    severity: 1,
+    code,
+    source: 'jsii',
+    message: 'm',
+    data: { fixes },
+  });
+  const removeConst = {
+    title: 'Remove "const"',
+    isPreferred: true,
+    edits: [{ range: { start: at(0, 0), end: at(0, 6) }, newText: '' }],
+  };
+  const readonlyA = { title: 'Make the property readonly', isPreferred: true, edits: [insert(1, 14, 'readonly ')] };
+  const readonlyB = { title: 'Make the property readonly', isPreferred: true, edits: [insert(1, 25, 'readonly ')] };
+  // A second fix at the same place as `readonlyA`, which is left for the next run.
+  const clash = { title: 'Clash', isPreferred: true, edits: [insert(1, 14, 'x')] };
+  const rename = { title: 'Rename to "C"', isPreferred: true, rename: { position: at(2, 6), newName: 'C' } };
+  const notPreferred = {
+    title: 'Remove @param "x"',
+    edits: [{ range: { start: at(2, 0), end: at(2, 5) }, newText: '' }],
+  };
+  const items = [
+    withFixes('JSII1000', 0, removeConst),
+    withFixes('JSII3008', 1, readonlyA),
+    withFixes('JSII3008', 1, readonlyB),
+    withFixes('JSII9999', 1, clash),
+    withFixes('JSII8000', 2, rename),
+    withFixes('JSII7000', 2, notPreferred),
+  ];
+
+  test('applies every preferred fix of the file that does not rename, without overlapping edits', () => {
+    const action = fixAllAction(uri, text, items) as any;
+    expect(action).toMatchObject({ title: 'Fix all jsii problems', kind: 'source.fixAll.jsii' });
+    expect(action.edit.changes[uri]).toEqual([...removeConst.edits, ...readonlyA.edits, ...readonlyB.edits]);
+    expect(fixAllAction(uri, text, [withFixes('JSII8000', 2, rename)])).toBeUndefined();
+  });
+
+  test('a quick fix of a code with two or more fixable items in the file comes with the fix of all of them', () => {
+    const cursor = { start: at(1, 0), end: at(1, 0) };
+    const actions = jsiiQuickFixes(uri, text, items, cursor, { snippets: false, resolves: true }) as any[];
+    expect(actions.map((a) => a.title)).toEqual([
+      'Make the property readonly',
+      'Fix all JSII3008 in this file',
+      'Make the property readonly',
+      'Clash',
+    ]);
+    expect(actions[1].edit.changes[uri]).toEqual([...readonlyA.edits, ...readonlyB.edits]);
+    // One fixable item of a code: no fix of all.
+    const onConst = jsiiQuickFixes(
+      uri,
+      text,
+      items,
+      { start: at(0, 0), end: at(0, 0) },
+      { snippets: false, resolves: true },
+    );
+    expect((onConst as any[]).map((a) => a.title)).toEqual(['Remove "const"']);
   });
 });
