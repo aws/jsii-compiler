@@ -12,23 +12,28 @@ import * as path from 'node:path';
 
 import * as spec from '@jsii/spec';
 
-import { Assembler, ReusedTypes, WalkedExports } from '../assembler';
+import { Assembler, ReusedTypes } from '../assembler';
 import { loadReadme, outputLayout, stripDeprecatedSettings } from '../compiler';
 import { CompilerHost, TypeScriptProject } from '../compiler-host';
 import { DiagnosticCategory } from '../diagnostic';
 import { configureCategories, JsiiDiagnostic } from '../jsii-diagnostic';
 import { loadProjectInfo, ProjectInfo } from '../project-info';
+import { VERSION } from '../version';
 import { isSilenced } from '../warnings';
+import { Cache, CacheContents, hashText } from './check-cache';
 import { JsiiDiagnosticsByUri, LspDiagnostic, toLspDiagnostic } from './lsp-protocol';
 import {
   CheckedDiagnostic,
+  FileShape,
   filesToRevisit,
   hasErrorsOutside,
   mergeDiagnostics,
   PackageJsonChange,
   packageJsonChange,
-  RunResult,
+  RunResult as Run,
   sameJson,
+  typeModelFields,
+  typeNamesIn,
   typesInFiles,
 } from './reuse';
 
@@ -68,6 +73,8 @@ export class JsiiChecker {
 
   /** What the last run found, when it assembled the whole project. The next run keeps what an edit cannot change. */
   private last: Run | undefined;
+  /** The hash of the text of each source file, as the checks last read it, for the cache. */
+  private readonly fileHashes = new Map<string, string>();
 
   private constructor(
     private readonly projectRoot: string,
@@ -92,7 +99,8 @@ export class JsiiChecker {
     if (last != null && changed.length === 0 && packageChange === 'none') {
       return byUri(last.diagnostics);
     }
-    const statementsBefore = last != null ? changed.map((file) => this.statementsOf(file)) : [];
+    const shapesBefore = last != null ? changed.map((file) => this.shapeBefore(last, file)) : [];
+    this.hashTexts(overlay, changed);
     if (changed.length > 0) {
       this.host.update(overlay, changed);
     }
@@ -107,10 +115,84 @@ export class JsiiChecker {
       return new Map();
     }
     const run =
-      (last != null ? this.partialRun(project, layout, last, changed, statementsBefore) : undefined) ??
+      (last != null ? this.partialRun(project, layout, last, changed, shapesBefore) : undefined) ??
       this.run(project, layout);
     this.last = run.assembled ? run : undefined;
     return byUri(run.diagnostics);
+  }
+
+  /**
+   * Take the run of the cache as the last run, when the cache was made with the same compiler options. `hashes` are
+   * the hashes of the files on disk now. Gives the files that changed since the cache was made, which the next check
+   * must be told about, or `undefined` when the cache does not fit.
+   */
+  public seed(cache: Cache, hashes: ReadonlyMap<string, string>): string[] | undefined {
+    const run = cache.compilerOptionsKey === this.compilerOptionsKey() ? cache.run() : undefined;
+    if (run == null) {
+      return undefined;
+    }
+    const changed = cache.files.filter((f) => hashes.get(f.file) !== f.hash).map((f) => f.file);
+    const cachedFiles = new Set(cache.files.map((f) => f.file));
+    changed.push(...this.sourceFiles().filter((file) => !cachedFiles.has(file)));
+    this.addFileHashes(hashes);
+    this.last = run;
+    return changed;
+  }
+
+  /** Remember the hashes of files on disk, for the files whose text no check has read yet. */
+  public addFileHashes(hashes: ReadonlyMap<string, string>): void {
+    for (const [file, hash] of hashes) {
+      if (!this.fileHashes.has(file)) {
+        this.fileHashes.set(file, hash);
+      }
+    }
+  }
+
+  /** What the cache needs of the last run, or `undefined` when there is no run to keep. */
+  public cacheContents(): CacheContents | undefined {
+    const run = this.last;
+    return run == null
+      ? undefined
+      : {
+          settingsKey: settingsKey(this.projectRoot, this.projectInfo),
+          compilerOptionsKey: this.compilerOptionsKey(),
+          run,
+          fileHashes: new Map(this.fileHashes),
+          shapeOf: (file) => shapeOf(this.statementsOf(file), typeNamesIn(run, file)),
+        };
+  }
+
+  /** The files of the types of the last run that have no hash yet, such as the declarations of dependencies. */
+  public unhashedFiles(): string[] {
+    return [...new Set(this.last?.fileOfType.values() ?? [])].filter((file) => !this.fileHashes.has(file));
+  }
+
+  /** The source files of the project. */
+  public sourceFiles(): readonly string[] {
+    return this.host.getProject().rootFileNames;
+  }
+
+  private compilerOptionsKey(): string {
+    return hashText(JSON.stringify(this.host.getProject().parsedCommandLine.options));
+  }
+
+  /** The shape of a file before an edit: from the cache, or read from the program before it is updated. */
+  private shapeBefore(last: Run, file: string): FileShape {
+    return last.shapes != null
+      ? last.shapes.get(file) ?? shapeOf([], typeNamesIn(last, file))
+      : shapeOf(this.statementsOf(file), typeNamesIn(last, file));
+  }
+
+  /** Remember the hashes of the texts of `changed` files that the check reads: the open text, or the file on disk. */
+  private hashTexts(overlay: Readonly<Record<string, string>>, changed: readonly string[]): void {
+    for (const file of changed) {
+      const text = overlay[file] ?? readFileIfAny(file);
+      if (text == null) {
+        this.fileHashes.delete(file);
+      } else {
+        this.fileHashes.set(file, hashText(text));
+      }
+    }
   }
 
   /** Read `package.json` again when it changed since the last run, and tell what the change needs. */
@@ -136,13 +218,13 @@ export class JsiiChecker {
     layout: ReturnType<typeof outputLayout>,
     last: Run,
     changed: readonly string[],
-    statementsBefore: ReadonlyArray<readonly Statement[]>,
+    shapesBefore: readonly FileShape[],
   ): Run | undefined {
     const statementsAfter = changed.map((file) => this.statementsOf(file));
     let revisitFiles: Set<string> | undefined;
     const run = this.run(project, layout, {
       types: last.types,
-      exportWalk: keepsExportWalk(last, changed, statementsBefore, statementsAfter) ? last.exportWalk : undefined,
+      exportWalk: keepsExportWalk(last, changed, shapesBefore, statementsAfter) ? last.exportWalk : undefined,
       select: (declarations) => {
         const { fileOfType } = typeLocations(declarations);
         revisitFiles = filesToRevisit(last, changed, fileOfType, (fqns) =>
@@ -156,17 +238,20 @@ export class JsiiChecker {
           : undefined;
       },
     });
+    if (!run.assembled) {
+      // The run failed, maybe on a broken cache. A full pass gives the items.
+      return undefined;
+    }
     if (revisitFiles == null) {
       return run;
     }
+    // The text before the edit leaves out the types of the last run; the text after it also the types of this run,
+    // so that a type added by the edit is no change. A type that the edit only exports makes a full pass.
     const typeNames = (file: string) => new Set([...typeNamesIn(last, file), ...typeNamesIn(run, file)]);
     const sameAsFullPass =
-      run.assembled &&
       (last.validated || !run.validated) &&
       sameJson(run.submodules, last.submodules) &&
-      changed.every((file, i) =>
-        sameJson(withoutTypes(statementsBefore[i], typeNames(file)), withoutTypes(statementsAfter[i], typeNames(file))),
-      );
+      changed.every((file, i) => shapesBefore[i].outside === outsideHash(statementsAfter[i], typeNames(file)));
     return sameAsFullPass ? { ...run, diagnostics: mergeDiagnostics(last, run, revisitFiles) } : undefined;
   }
 
@@ -272,36 +357,54 @@ interface Statement {
 function keepsExportWalk(
   last: Run,
   changed: readonly string[],
-  statementsBefore: ReadonlyArray<readonly Statement[]>,
+  shapesBefore: readonly FileShape[],
   statementsAfter: ReadonlyArray<readonly Statement[]>,
 ): boolean {
-  const heads = (statements: readonly Statement[]) => statements.map((s) => s.head);
+  const { exportWalk } = last;
   return (
-    sameJson(statementsBefore.map(heads), statementsAfter.map(heads)) &&
-    !last.exportWalk.diagnostics.some((d) => d.file != null && changed.includes(d.file.fileName))
+    exportWalk != null &&
+    changed.every((_, i) => shapesBefore[i].heads === headsHash(statementsAfter[i])) &&
+    !exportWalk.diagnostics.some((d) => d.file != null && changed.includes(d.file.fileName))
   );
 }
 
-/** The text of the statements that are no import or export and do not declare one of the types `typeNames`. */
-function withoutTypes(statements: readonly Statement[], typeNames: ReadonlySet<string>): string[] {
-  return statements
-    .filter((s) => !s.importOrExport && (s.typeName == null || !typeNames.has(s.typeName)))
-    .map((s) => s.text);
+function shapeOf(statements: readonly Statement[], typeNames: ReadonlySet<string>): FileShape {
+  return { heads: headsHash(statements), outside: outsideHash(statements, typeNames) };
 }
 
-interface Run extends RunResult {
-  /** Whether the assembler finished. */
-  readonly assembled: boolean;
-  /** The fqns of the submodules. */
-  readonly submodules: readonly string[];
-  /** What the walk over the exports found, for the next run. */
-  readonly exportWalk: WalkedExports;
-  /** The names of the declarations of the jsii types in each file. */
-  readonly typeNames: ReadonlyMap<string, ReadonlySet<string>>;
+function headsHash(statements: readonly Statement[]): string {
+  return hashText(JSON.stringify(statements.map((s) => s.head)));
 }
 
-function typeNamesIn(run: Run, file: string): ReadonlySet<string> {
-  return run.typeNames.get(file) ?? new Set();
+/** The hash of the statements that are no import or export and do not declare one of the types `typeNames`. */
+function outsideHash(statements: readonly Statement[], typeNames: ReadonlySet<string>): string {
+  const outside = statements.filter((s) => !s.importOrExport && (s.typeName == null || !typeNames.has(s.typeName)));
+  return hashText(JSON.stringify(outside.map((s) => s.text)));
+}
+
+function readFileIfAny(file: string): Buffer | undefined {
+  try {
+    return fs.readFileSync(file);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The hash of the settings that feed the checks and can be read without TypeScript. A cache made with other settings
+ * is not used. The compiler options, as TypeScript resolves them, are compared once the project is open.
+ */
+export function settingsKey(projectRoot: string, projectInfo: ProjectInfo): string {
+  return hashText(
+    JSON.stringify({
+      jsii: VERSION,
+      projectRoot,
+      strip: stripDeprecatedSettings(JSII_WITHOUT_FLAGS, projectInfo),
+      packageJson: typeModelFields(projectInfo.packageJson as Record<string, unknown>),
+      dependencies: projectInfo.dependencyClosure.map((a) => [a.name, a.version, a.fingerprint]),
+      tsconfig: readFileIfAny(path.join(projectRoot, 'tsconfig.json'))?.toString('utf8'),
+    }),
+  );
 }
 
 /** The file of each type, and the names of the declarations of the types in each file. */
@@ -335,7 +438,7 @@ function checkedDiagnostic(
 }
 
 /** The diagnostics for the editor by the URI of their file, sorted by position. */
-function byUri(diagnostics: readonly CheckedDiagnostic[]): JsiiDiagnosticsByUri {
+export function byUri(diagnostics: readonly CheckedDiagnostic[]): JsiiDiagnosticsByUri {
   const result = new Map<string, LspDiagnostic[]>();
   for (const { lsp } of diagnostics) {
     if (lsp != null) {

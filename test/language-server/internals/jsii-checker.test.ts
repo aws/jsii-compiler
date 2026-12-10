@@ -5,8 +5,10 @@ import { pathToFileURL } from 'node:url';
 
 import { Assembler } from '../../../src/assembler';
 import { compileJsiiForTest } from '../../../src/helpers';
-import { isJsiiProject, JsiiChecker } from '../../../src/language-server/jsii-checker';
+import { hashFiles, readCache, writeCache } from '../../../src/language-server/check-cache';
+import { isJsiiProject, JsiiChecker, settingsKey } from '../../../src/language-server/jsii-checker';
 import { JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
+import { loadProjectInfo } from '../../../src/project-info';
 import { silencedWarnings } from '../../../src/warnings';
 
 let projectRoot: string;
@@ -329,4 +331,121 @@ test('strips deprecated APIs as jsii run without flags does, also when package.j
   expect(jsiiCodes(true)).toContain('JSII3999');
   expect(jsiiCodes(false)).not.toContain('JSII3999');
   expect(codes).not.toContain('JSII3999');
+});
+
+describe('the cache of the checks', () => {
+  const fileOf = (name: string) => path.join(projectRoot, name);
+  const cacheFile = (name: string) => path.join(projectRoot, 'node_modules/.cache/jsii/language-server', name);
+
+  beforeEach(async () => {
+    fs.writeFileSync(file, "export * from './a';\nexport * from './b';\n");
+    fs.writeFileSync(fileOf('a.ts'), 'export class Base {\n  public readonly size: string = "x";\n}\n');
+    fs.writeFileSync(
+      fileOf('b.ts'),
+      [
+        "import { Base } from './a';",
+        'export class Derived extends Base {',
+        '  public readonly default = 1;',
+        "  public readonly size: string = 'y';",
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // A checker runs a full pass and writes the cache, as the check process does once it is idle.
+    const checker = JsiiChecker.open(projectRoot);
+    try {
+      checker.check({}, []);
+      checker.addFileHashes(await hashFiles(checker.sourceFiles()));
+      expect(await writeCache(projectRoot, checker.cacheContents()!, () => false)).toBe(true);
+    } finally {
+      checker.close();
+    }
+  });
+
+  const readTheCache = () => readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot).projectInfo));
+
+  /**
+   * A new checker takes the cache, and checks the files changed since it was written. Gives its result, with the
+   * kinds of run it made, and checks that the result is the one of a fresh full pass. `seeded` is false when the
+   * checker did not take the cache.
+   */
+  async function checkFromCache() {
+    const cache = readTheCache();
+    const checker = JsiiChecker.open(projectRoot);
+    const runs: string[] = [];
+    const run = (JsiiChecker.prototype as any).run;
+    const spy = jest.spyOn(JsiiChecker.prototype as any, 'run').mockImplementation(function (this: any, ...args) {
+      runs.push(args[2] == null ? 'full' : 'partial');
+      return run.apply(this, args);
+    });
+    try {
+      const changed = cache && checker.seed(cache, await hashFiles(cache.files.map((f) => f.file)));
+      const result = checker.check({}, changed ?? []);
+      spy.mockRestore();
+      const fresh = JsiiChecker.open(projectRoot);
+      try {
+        expect(result).toEqual(fresh.check({}, []));
+      } finally {
+        fresh.close();
+      }
+      return { result, runs, seeded: changed != null, changed };
+    } finally {
+      spy.mockRestore();
+      checker.close();
+    }
+  }
+
+  test('gives the items of the last run, with no run when no file changed', async () => {
+    const items = readTheCache()?.diagnostics.flatMap((d) => (d.lsp != null ? [d.lsp.diagnostic.code] : []));
+    expect(items).toEqual(['JSII5018']);
+    expect(await checkFromCache()).toEqual(expect.objectContaining({ runs: [], seeded: true, changed: [] }));
+  });
+
+  test('checks again the files edited while the server was down, and those that depend on them', async () => {
+    fs.writeFileSync(fileOf('a.ts'), 'export class Base {\n  public readonly size: number = 1;\n}\n');
+    const { result, runs, changed } = await checkFromCache();
+    expect(changed).toEqual([fileOf('a.ts')]);
+    expect(runs).toEqual(['partial']);
+    expect([...result.values()].flat().map((d) => d.code)).toEqual(['JSII5018', 'JSII5004']);
+  });
+
+  test('is not used with other settings', async () => {
+    // Settings that can be read without TypeScript are in the key of the cache.
+    const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+    fs.writeFileSync(
+      path.join(projectRoot, 'package.json'),
+      JSON.stringify({ ...packageJson, stability: 'experimental' }),
+    );
+    expect(readTheCache()).toBeUndefined();
+    fs.writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify(packageJson));
+    expect(readTheCache()).toBeDefined();
+
+    // The compiler options are compared once TypeScript resolves them, here from a file the tsconfig extends.
+    const tsconfig = JSON.parse(fs.readFileSync(path.join(projectRoot, 'tsconfig.json'), 'utf8'));
+    fs.writeFileSync(path.join(projectRoot, 'base.json'), JSON.stringify({ compilerOptions: {} }));
+    fs.writeFileSync(path.join(projectRoot, 'tsconfig.json'), JSON.stringify({ ...tsconfig, extends: './base.json' }));
+    const extended = await checkFromCache();
+    expect(extended.seeded).toBe(false);
+  });
+
+  test('is ignored when a file of it is cut or broken', () => {
+    const types = fs.readFileSync(cacheFile('types.v1.jsonl'), 'utf8');
+    fs.writeFileSync(cacheFile('types.v1.jsonl'), types.slice(0, -10));
+    expect(readTheCache()).toBeUndefined();
+    fs.writeFileSync(cacheFile('types.v1.jsonl'), types);
+    fs.writeFileSync(cacheFile('manifest.v1.json'), '{');
+    expect(readTheCache()).toBeUndefined();
+  });
+
+  test('with a broken type makes a full pass', async () => {
+    // A line of the same length that holds another type: the run that reads it fails.
+    const types = fs.readFileSync(cacheFile('types.v1.jsonl'), 'utf8');
+    fs.writeFileSync(
+      cacheFile('types.v1.jsonl'),
+      types.replace('"fqn":"checker-pkg.Base"', '"fqn":"checker-pkg.Xase"'),
+    );
+    fs.writeFileSync(fileOf('b.ts'), `${fs.readFileSync(fileOf('b.ts'), 'utf8')}// A comment.\n`);
+    const { runs } = await checkFromCache();
+    expect(runs).toEqual(['partial', 'full']);
+  });
 });

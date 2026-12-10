@@ -8,6 +8,7 @@
  */
 import * as spec from '@jsii/spec';
 
+import type { WalkedExports } from '../assembler';
 import { LspDiagnostic } from './lsp-protocol';
 
 /**
@@ -31,13 +32,35 @@ export interface CheckedDiagnostic {
 
 /** What a run found. */
 export interface RunResult {
+  /** Whether the assembler finished. */
+  readonly assembled: boolean;
   /** The types of the assembly, by fqn. */
   readonly types: Readonly<Record<string, spec.Type>>;
+  /** The fqns of the submodules. */
+  readonly submodules: readonly string[];
   /** The file that declares each type, by fqn. */
   readonly fileOfType: ReadonlyMap<string, string>;
+  /** The names of the declarations of the jsii types at the top level of each file. */
+  readonly typeNames: ReadonlyMap<string, ReadonlySet<string>>;
   readonly diagnostics: readonly CheckedDiagnostic[];
   /** Whether the checks of the finished assembly ran. */
   readonly validated: boolean;
+  /** What the walk over the exports found, for the next run. A run read from the cache has none. */
+  readonly exportWalk?: WalkedExports;
+  /** The shape of each file as the run read it. Only a run read from the cache has them; else they are read again. */
+  readonly shapes?: ReadonlyMap<string, FileShape>;
+}
+
+/** What a partial run compares in an edited file, before and after the edit, as hashes of the text. */
+export interface FileShape {
+  /** The text that the walk over the exports reads: the statements, but the members of the types. */
+  readonly heads: string;
+  /** The text of the statements that are no import or export and declare no jsii type of the run. */
+  readonly outside: string;
+}
+
+export function typeNamesIn(run: RunResult, file: string): ReadonlySet<string> {
+  return run.typeNames.get(file) ?? new Set();
 }
 
 /**
@@ -143,7 +166,12 @@ export function packageJsonChange(before: Record<string, unknown>, after: Record
   if (sameJson(before, after)) {
     return 'none';
   }
-  return TYPE_MODEL_FIELDS.every((name) => sameJson(before[name], after[name])) ? 'metadata' : 'full';
+  return sameJson(typeModelFields(before), typeModelFields(after)) ? 'metadata' : 'full';
+}
+
+/** The fields of `package.json` that the type model depends on. */
+export function typeModelFields(packageJson: Record<string, unknown>): unknown[] {
+  return TYPE_MODEL_FIELDS.map((name) => packageJson[name]);
 }
 
 export function sameJson(a: unknown, b: unknown): boolean {

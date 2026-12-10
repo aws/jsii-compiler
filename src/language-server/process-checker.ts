@@ -14,11 +14,22 @@ import { Checker, CheckCancelled } from './middleman';
 export class ProcessChecker implements Checker {
   private child: ChildProcess | undefined;
   private nextId = 0;
-  private pending: { id: number; resolve: (r: JsiiDiagnosticsByUri) => void; reject: (e: Error) => void } | undefined;
+  private pending:
+    | {
+        id: number;
+        resolve: (r: JsiiDiagnosticsByUri) => void;
+        reject: (e: Error) => void;
+        onCached?: (r: JsiiDiagnosticsByUri) => void;
+      }
+    | undefined;
 
   public constructor(private readonly projectRoot: string) {}
 
-  public check(overlay: Record<string, string>, changed: string[]): Promise<JsiiDiagnosticsByUri> {
+  public check(
+    overlay: Record<string, string>,
+    changed: string[],
+    onCached?: (cached: JsiiDiagnosticsByUri) => void,
+  ): Promise<JsiiDiagnosticsByUri> {
     // A new process starts from the disk, so it reads every open file again.
     const fresh = this.child == null;
     const child = (this.child ??= this.start());
@@ -29,7 +40,7 @@ export class ProcessChecker implements Checker {
       changed: fresh ? Object.keys(overlay) : changed,
     };
     return new Promise((resolve, reject) => {
-      this.pending = { id: request.id, resolve, reject };
+      this.pending = { id: request.id, resolve, reject, onCached };
       child.send(request);
     });
   }
@@ -62,6 +73,10 @@ export class ProcessChecker implements Checker {
 
   private onReply(reply: CheckReply) {
     if (reply.type === 'ready' || this.pending?.id !== reply.id) {
+      return;
+    }
+    if (reply.type === 'cached') {
+      this.pending.onCached?.(new Map(reply.diagnostics));
       return;
     }
     const { resolve, reject } = this.pending;

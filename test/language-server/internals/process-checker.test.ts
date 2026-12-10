@@ -19,7 +19,10 @@ class FakeChild extends EventEmitter {
   public constructor(public readonly args: readonly string[]) {
     super();
     const channel: CheckChannel = {
-      send: (reply: CheckReply) => this.emit('message', reply),
+      send: (reply: CheckReply, sent?: () => void) => {
+        this.emit('message', reply);
+        sent?.();
+      },
       on: (event: string, listener: (...a: any[]) => void) => this.channel.on(event, listener),
     };
     serve(args[0], channel, () => this.emit('exit', 0));
@@ -121,4 +124,28 @@ test('a failed run, and a child that stops, reject the run', async () => {
   await expect(stopping).rejects.toThrow('The jsii check process stopped');
   // An answer to a run that is no longer waited for is dropped.
   children[0].emit('message', { type: 'result', id: 99, diagnostics: [], ms: 0 });
+});
+
+test('writes the cache once idle, and a new child sends its items before it checks', async () => {
+  fs.writeFileSync(file, 'export class Greeter { public default = 1; }\n');
+  const first = new ProcessChecker(projectRoot);
+  const result = await first.check({}, []);
+  const manifest = path.join(projectRoot, 'node_modules/.cache/jsii/language-server/manifest.v1.json');
+  for (let i = 0; i < 100 && !fs.existsSync(manifest); i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  first.close();
+  expect(fs.existsSync(manifest)).toBe(true);
+
+  const second = new ProcessChecker(projectRoot);
+  const events: string[] = [];
+  const verified = await second.check({}, [], (cached) => {
+    events.push('cached');
+    expect(cached).toEqual(result);
+  });
+  events.push('verified');
+  expect(events).toEqual(['cached', 'verified']);
+  expect(verified).toEqual(result);
+  second.close();
 });

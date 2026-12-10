@@ -42,15 +42,16 @@ class FakeChecker implements Checker {
   public readonly runs: Array<{
     overlay: Record<string, string>;
     changed: string[];
+    onCached?: (r: JsiiDiagnosticsByUri) => void;
     resolve: (r: JsiiDiagnosticsByUri) => void;
     reject: (e: Error) => void;
   }> = [];
   public restarted = 0;
   public closed = false;
 
-  public check(overlay: Record<string, string>, changed: string[]) {
+  public check(overlay: Record<string, string>, changed: string[], onCached?: (r: JsiiDiagnosticsByUri) => void) {
     return new Promise<JsiiDiagnosticsByUri>((resolve, reject) => {
-      this.runs.push({ overlay, changed, resolve, reject });
+      this.runs.push({ overlay, changed, resolve, reject, onCached });
     });
   }
 
@@ -146,6 +147,19 @@ test('messages are forwarded unchanged in both directions', async () => {
   expect(t.roots).toEqual([projectRoot]);
   t.middleman.close();
   expect(t.checker.closed).toBe(true);
+});
+
+test('the items of a cache are shown while the run checks them, and its result replaces them', async () => {
+  const t = setUp();
+  initialize(t, false);
+  open(t);
+  await tick();
+  t.checker.runs[0].onCached!(new Map([[uri, [jsiiItem('cached')]]]));
+  await tick();
+  expect(t.toClient.at(-1)?.params.diagnostics).toEqual([jsiiItem('cached')]);
+  t.checker.runs[0].resolve(new Map());
+  await tick();
+  expect(t.toClient.at(-1)?.params.diagnostics).toEqual([]);
 });
 
 test('a pull answer gets the items of jsii, and a run that changes them asks the client to pull again', async () => {

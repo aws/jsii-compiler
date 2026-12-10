@@ -31,8 +31,15 @@ import { ProjectRoots } from './project-roots';
 
 /** Runs the checks of jsii on the text of the open files. */
 export interface Checker {
-  /** Resolves with the diagnostics, or rejects with {@link CheckCancelled} when `restart` is called first. */
-  check(overlay: Record<string, string>, changed: string[]): Promise<JsiiDiagnosticsByUri>;
+  /**
+   * Resolves with the diagnostics, or rejects with {@link CheckCancelled} when `restart` is called first. Before it
+   * resolves, `onCached` may get the diagnostics of a cache of an earlier run.
+   */
+  check(
+    overlay: Record<string, string>,
+    changed: string[],
+    onCached?: (cached: JsiiDiagnosticsByUri) => void,
+  ): Promise<JsiiDiagnosticsByUri>;
   /** Stop the run in progress, if any, and read the whole project again with the next run. */
   restart(): void;
   close(): void;
@@ -150,7 +157,12 @@ class ProjectChecks {
     const overlay = Object.fromEntries([...this.documents.values()].map((d) => [d.path, d.text]));
     const changed = [...this.changedPaths];
     this.changedPaths.clear();
-    this.checker.check(overlay, changed).then(
+    const showCached = (cached: JsiiDiagnosticsByUri) => {
+      if (this.changedPaths.size === 0) {
+        this.showResult(cached);
+      }
+    };
+    this.checker.check(overlay, changed, showCached).then(
       (result) => {
         this.running = false;
         // When the text changed during the run, its positions can be out of date. The next run, already scheduled,
