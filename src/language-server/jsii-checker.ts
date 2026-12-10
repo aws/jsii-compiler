@@ -28,6 +28,7 @@ import {
   JSII_SOURCE,
   JsiiDiagnosticsByUri,
   LspDiagnostic,
+  LspRange,
   rangeOf,
   SEVERITY_HINT,
   SEVERITY_INFORMATION,
@@ -612,7 +613,12 @@ function checkedDiagnostic(
 ): CheckedDiagnostic {
   const owner = assembler.ownerOf(diagnostic);
   const directive = assembler.suppressionOf(diagnostic);
-  const suppressed = directive != null ? { directive: keyOf(directive) } : isSilenced(diagnostic) ? {} : undefined;
+  const suppressed =
+    directive != null
+      ? { directive: keyOf(directive), ...(directive.reason != null ? { reason: directive.reason } : {}) }
+      : isSilenced(diagnostic)
+      ? {}
+      : undefined;
   const lsp = toLspDiagnostic(diagnostic);
   const data =
     lsp != null && suppressed == null
@@ -702,7 +708,14 @@ export function itemsOf(run: Pick<Run, 'diagnostics' | 'suppressions'>, projectR
   return result;
 }
 
-/** A note on the `jsii` field of `package.json` with the number of suppressed warnings of each code, if any. */
+/** The most warnings suppressed in code that the note on `package.json` points at, one by one. */
+const MAX_SUPPRESSED_LISTED = 200;
+
+/**
+ * A note on the `jsii` field of `package.json` with the number of suppressed warnings of each code, if any. Its
+ * related information points at each warning suppressed in code, with its code and the reason of the directive, by
+ * file and line. The editor lists them under the note.
+ */
 function suppressedWarningsNote(diagnostics: readonly CheckedDiagnostic[], projectRoot: string) {
   const counts = new Map<string | number, { inCode: number; bySettings: number }>();
   for (const { suppressed, lsp } of diagnostics) {
@@ -721,20 +734,44 @@ function suppressedWarningsNote(diagnostics: readonly CheckedDiagnostic[], proje
   const file = path.join(projectRoot, 'package.json');
   const text = readFileIfAny(file)?.toString('utf8') ?? '';
   const start = Math.max(text.indexOf('"jsii"'), 0);
+  const uri = pathToFileURL(file).href;
+  const range = rangeOf({ file: { text }, start, length: start > 0 ? '"jsii"'.length : 0 });
+  const inCode = diagnostics
+    .flatMap(({ suppressed, lsp }) =>
+      suppressed?.directive != null && lsp != null
+        ? [
+            {
+              location: { uri: lsp.uri, range: lsp.diagnostic.range },
+              message: `${lsp.diagnostic.code}: ${suppressed.reason ?? 'no reason'}`,
+            },
+          ]
+        : [],
+    )
+    .sort((a, b) => a.location.uri.localeCompare(b.location.uri) || compareRanges(a.location.range, b.location.range));
+  const relatedInformation =
+    inCode.length > MAX_SUPPRESSED_LISTED
+      ? [
+          ...inCode.slice(0, MAX_SUPPRESSED_LISTED),
+          { location: { uri, range }, message: `... and ${inCode.length - MAX_SUPPRESSED_LISTED} more` },
+        ]
+      : inCode;
   return {
-    uri: pathToFileURL(file).href,
+    uri,
     diagnostic: {
-      range: rangeOf({ file: { text }, start, length: start > 0 ? '"jsii"'.length : 0 }),
+      range,
       severity: SEVERITY_INFORMATION,
       code: 'suppressed-warnings',
       source: JSII_SOURCE,
       message: `Suppressed jsii warnings:\n${lines.join('\n')}`,
+      ...(relatedInformation.length > 0 ? { relatedInformation } : {}),
     },
   };
 }
 
+function compareRanges(a: LspRange, b: LspRange): number {
+  return a.start.line - b.start.line || a.start.character - b.start.character;
+}
+
 function comparePosition(a: LspDiagnostic, b: LspDiagnostic): number {
-  const { start: x } = a.range;
-  const { start: y } = b.range;
-  return x.line - y.line || x.character - y.character;
+  return compareRanges(a.range, b.range);
 }

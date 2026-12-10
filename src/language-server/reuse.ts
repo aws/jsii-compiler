@@ -29,7 +29,7 @@ export interface CheckedDiagnostic {
   /** The diagnostic for the editor, with the URI of its file, if it has a location. */
   readonly lsp?: { readonly uri: string; readonly diagnostic: LspDiagnostic };
   /** Set on a suppressed warning: by a `@jsii suppress` directive (its key), else by `--silence-warnings`. */
-  readonly suppressed?: { readonly directive?: string };
+  readonly suppressed?: { readonly directive?: string; readonly reason?: string };
 }
 
 /** A `@jsii suppress` directive that a run read, for the editor. */

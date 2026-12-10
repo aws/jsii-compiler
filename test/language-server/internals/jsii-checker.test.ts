@@ -638,11 +638,71 @@ describe('suppressed warnings', () => {
         expect.objectContaining({
           severity: 3,
           message: 'Suppressed jsii warnings:\nJSII5018: 2 suppressed in code, 0 by settings',
+          // Each warning suppressed in code, at its place, with the reason of its directive.
+          relatedInformation: [
+            {
+              location: {
+                uri: pathToFileURL(file).href,
+                range: expect.objectContaining({ start: { line: 2, character: 18 } }),
+              },
+              message: 'JSII5018: this name is intentional',
+            },
+            {
+              location: {
+                uri: pathToFileURL(file).href,
+                range: expect.objectContaining({ start: { line: 4, character: 18 } }),
+              },
+              message: 'JSII5018: no reason',
+            },
+          ],
         }),
       ]);
     } finally {
       checker.close();
     }
+  });
+
+  test('the note lists at most 200 warnings suppressed in code, sorted by file and line, and counts the rest', () => {
+    const suppressedAt = (name: string, line: number, reason?: string, inCode = true) => ({
+      isError: false,
+      fromValidation: false,
+      lsp: {
+        uri: pathToFileURL(path.join(projectRoot, name)).href,
+        diagnostic: {
+          range: { start: { line, character: 0 }, end: { line, character: 1 } },
+          severity: 4,
+          code: 'JSII5018',
+          source: 'jsii',
+          message: 'm',
+        },
+      },
+      suppressed: inCode ? { directive: `${name}:${line}`, ...(reason != null ? { reason } : {}) } : {},
+    });
+    const diagnostics = [
+      ...Array.from({ length: 200 }, (_, i) => suppressedAt('b.ts', 200 - i, 'TODO: why is this OK?')),
+      suppressedAt('a.ts', 7),
+      // Suppressed by settings: only counted.
+      suppressedAt('a.ts', 1, undefined, false),
+    ];
+    const [note] = itemsOf({ diagnostics, suppressions: new Map() }, projectRoot).get(
+      pathToFileURL(path.join(projectRoot, 'package.json')).href,
+    )!;
+    const related = note.relatedInformation!;
+
+    expect(note.message).toBe('Suppressed jsii warnings:\nJSII5018: 201 suppressed in code, 1 by settings');
+    expect(related).toHaveLength(201);
+    const first = diagnostics[200].lsp;
+    expect(related[0]).toEqual({
+      location: { uri: first.uri, range: first.diagnostic.range },
+      message: 'JSII5018: no reason',
+    });
+    expect(related[1]).toMatchObject({
+      message: 'JSII5018: TODO: why is this OK?',
+      location: { range: { start: { line: 1 } } },
+    });
+    expect(related[199].location.range.start.line).toBe(199);
+    const packageJsonUri = pathToFileURL(path.join(projectRoot, 'package.json')).href;
+    expect(related[200]).toEqual({ location: { uri: packageJsonUri, range: note.range }, message: '... and 1 more' });
   });
 
   test('give the result of a full pass after an edit', () => {

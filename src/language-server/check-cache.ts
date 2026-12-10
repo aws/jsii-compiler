@@ -20,7 +20,7 @@ import type * as spec from '@jsii/spec';
 import type { CheckedDiagnostic, FileShape, ReadSuppression, RunResult } from './reuse';
 
 /** The version of the format of the cache. Change it whenever what is written changes. */
-export const CACHE_VERSION = 2;
+export const CACHE_VERSION = 3;
 const SCHEMA = 'jsii/language-server-cache';
 
 const MANIFEST = `manifest.v${CACHE_VERSION}.json`;
