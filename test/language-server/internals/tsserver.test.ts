@@ -6,10 +6,10 @@ import * as path from 'node:path';
 import { MessageReader } from '../../../src/language-server/lsp-protocol';
 import { TsServerMessage } from '../../../src/language-server/tsserver-proxy';
 
-// These tests start `tsdk-ts6/lib/tsserver.js` as VS Code's built-in TypeScript support does, on a small jsii project.
+// These tests start `tsdk/ts6/lib/tsserver.js` as VS Code's built-in TypeScript support does, on a small jsii project.
 // It wraps the TypeScript 6 of this repository's dev dependencies.
 
-const TSSERVER = path.resolve(__dirname, '../../../tsdk-ts6/lib/tsserver.js');
+const TSSERVER = path.resolve(__dirname, '../../../tsdk/ts6/lib/tsserver.js');
 
 jest.setTimeout(60_000);
 
@@ -170,4 +170,14 @@ test('a syntactic server only forwards the messages', async () => {
   await exited;
 
   expect(received.find((m) => m.request_seq === 2)).toMatchObject({ success: true, command: 'navtree' });
+});
+
+test('the TypeScript 7 extension still takes tsdk/, and VS Code finds the version of tsdk/ts6/lib', () => {
+  const tsdk = path.resolve(__dirname, '../../../tsdk');
+  // The TypeScript 7 extension skips a tsdk folder with one of these (`pathHasTsserverJs`).
+  expect(fs.existsSync(path.join(tsdk, 'tsserver.js'))).toBe(false);
+  expect(fs.existsSync(path.join(tsdk, 'lib', 'tsserver.js'))).toBe(false);
+  // VS Code reads the version from the package.json two levels above tsserver.js.
+  const version = JSON.parse(fs.readFileSync(path.join(path.dirname(TSSERVER), '..', 'package.json'), 'utf8')).version;
+  expect(version).toMatch(/^6\./);
 });

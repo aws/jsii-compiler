@@ -1,7 +1,7 @@
 /*
  * ---------------------------------------------------------------------------
  * The entry point of the jsii language server for VS Code's built-in
- * TypeScript support, started by `tsdk-ts6/lib/tsserver.js`. It starts the
+ * TypeScript support, started by `tsdk/ts6/lib/tsserver.js`. It starts the
  * `tsserver.js` of TypeScript 6 (`tsserver-location.ts`) with the same
  * arguments, and sits between it and VS Code (`tsserver-proxy.ts`).
  *
