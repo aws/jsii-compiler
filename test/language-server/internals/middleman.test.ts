@@ -392,6 +392,68 @@ test.each([
   expect(clearCache.kind).toBe('source.jsii.clearCache');
 });
 
+test('a rename fix is listed without its edit, and resolved with the rename of TypeScript', async () => {
+  const t = setUp();
+  t.fromClient({
+    id: 1,
+    method: 'initialize',
+    params: {
+      rootUri: pathToFileURL(projectRoot).href,
+      capabilities: { textDocument: { codeAction: { resolveSupport: { properties: ['edit'] } } } },
+    },
+  });
+  t.fromServer({ id: 1, result: { capabilities: {} } });
+  open(t, 'export class foo {}\n');
+  await tick();
+  const error = {
+    ...jsiiItem('Type names must be PascalCased. Rename "foo" to "Foo"'),
+    code: 'JSII8000',
+    data: {
+      fixes: [
+        {
+          title: 'Rename to "Foo"',
+          isPreferred: true,
+          rename: { position: { line: 0, character: 13 }, newName: 'Foo' },
+        },
+      ],
+    },
+  };
+  t.checker.runs[0].resolve(new Map([[uri, [error]]]));
+  await tick();
+  const cursor = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+  t.fromClient({
+    id: 2,
+    method: 'textDocument/codeAction',
+    params: { textDocument: { uri }, range: cursor, context: {} },
+  });
+  t.fromServer({ id: 2, result: [] });
+  await tick();
+  const [action] = t.toClient.find((m) => m.id === 2)?.result;
+  expect(action).toEqual({
+    title: 'Rename to "Foo"',
+    kind: 'quickfix',
+    diagnostics: [error],
+    isPreferred: true,
+    data: { jsiiRename: { uri, position: { line: 0, character: 13 }, newName: 'Foo' } },
+  });
+
+  t.fromClient({ id: 3, method: 'codeAction/resolve', params: action });
+  await tick();
+  const rename = t.toServer.at(-1)!;
+  expect(rename).toMatchObject({
+    method: 'textDocument/rename',
+    params: { textDocument: { uri }, position: { line: 0, character: 13 }, newName: 'Foo' },
+  });
+  const renameEdit = { changes: { [uri]: [{ range: cursor, newText: 'Foo' }] } };
+  t.fromServer({ id: rename.id, result: renameEdit });
+  // TypeScript resolves no code actions of its own: others come back as they are.
+  t.fromClient({ id: 4, method: 'codeAction/resolve', params: { title: 'TypeScript', edit: renameEdit } });
+  await tick();
+  expect(t.toClient.find((m) => m.id === 3)?.result).toEqual({ ...action, edit: renameEdit });
+  expect(t.toClient.find((m) => m.id === 4)?.result).toEqual({ title: 'TypeScript', edit: renameEdit });
+  expect(t.toServer.some((m) => m.method === 'codeAction/resolve')).toBe(false);
+});
+
 test('completion and hover in a doc comment get the help of jsii after the answers of TypeScript', async () => {
   const t = setUp();
   initialize(t, true);
@@ -430,7 +492,7 @@ test('a code action clears the cache of the checks and checks the project again'
   t.fromServer({ id: 1, result: { capabilities: { codeActionProvider: { codeActionKinds: ['quickfix'] } } } });
   await tick();
   expect(t.toClient.at(-1)?.result.capabilities).toEqual({
-    codeActionProvider: { codeActionKinds: ['quickfix', 'source.jsii.clearCache'] },
+    codeActionProvider: { codeActionKinds: ['quickfix', 'source.jsii.clearCache'], resolveProvider: true },
     executeCommandProvider: { commands: ['jsii.clearCache'] },
   });
 

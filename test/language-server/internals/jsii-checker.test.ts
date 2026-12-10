@@ -8,8 +8,14 @@ import { compileJsiiForTest } from '../../../src/helpers';
 import { CACHE_VERSION, readCache, writeCache } from '../../../src/language-server/check-cache';
 import { hashFiles, hashText } from '../../../src/language-server/hash-files';
 import { isJsiiProject, itemsOf, JsiiChecker, settingsKey } from '../../../src/language-server/jsii-checker';
-import { applyContentChanges, JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
-import { suppressionQuickFixes } from '../../../src/language-server/suppress-fix';
+import {
+  applyContentChanges,
+  FixData,
+  JsiiDiagnosticsByUri,
+  JsiiItemData,
+  offsetAt,
+} from '../../../src/language-server/lsp-protocol';
+import { docTagEdit, jsiiQuickFixes } from '../../../src/language-server/quick-fixes';
 import { loadProjectInfo } from '../../../src/project-info';
 import { silencedWarnings } from '../../../src/warnings';
 
@@ -678,7 +684,7 @@ describe('suppressed warnings', () => {
       const [warning] = checker.check({ [file]: text }, [file]).get(uri)!;
       expect(warning).toMatchObject({ code: 'JSII5018', severity: 2, data: { declarationStart: expect.anything() } });
 
-      const [fix] = suppressionQuickFixes(uri, text, [warning], warning.range, false) as any[];
+      const [fix] = jsiiQuickFixes(uri, text, [warning], warning.range, { snippets: false, resolves: false }) as any[];
       const fixed = applyContentChanges(text, [
         { range: fix.edit.changes[uri][0].range, text: fix.edit.changes[uri][0].newText },
       ]);
@@ -689,6 +695,77 @@ describe('suppressed warnings', () => {
           message: expect.stringMatching(/\(JSII5018 suppressed: reason\)$/),
         }),
       ]);
+    } finally {
+      checker.close();
+    }
+  });
+});
+
+describe('the quick fixes of errors', () => {
+  /** The text after a fix of `item`. A rename is made as TypeScript's server would, on every use of the name. */
+  function applyFix(text: string, fix: FixData): string {
+    if (fix.rename != null) {
+      const start = offsetAt(text, fix.rename.position);
+      const oldName = /^[\w$]+/.exec(text.slice(start))![0];
+      return text.replace(new RegExp(`\\b${oldName}\\b`, 'g'), fix.rename.newName);
+    }
+    const edits = [
+      ...(fix.edits ?? []),
+      ...(fix.docTag != null ? [docTagEdit(text, fix.docTag.declarationStart, fix.docTag.tag)] : []),
+    ];
+    // From the last edit to the first, so that the ranges of the others stay right.
+    const sorted = [...edits].sort((a, b) => offsetAt(text, b.range.start) - offsetAt(text, a.range.start));
+    return applyContentChanges(
+      text,
+      sorted.map((e) => ({ range: e.range, text: e.newText })),
+    );
+  }
+
+  test.each([
+    ['JSII1000', 'export const enum Color {\n  RED = 0,\n}\n', 'Remove "const"'],
+    ['JSII2100', '/**\n * @jsii struct\n */\nexport class Foo {}\n', 'Remove "@jsii struct"'],
+    ['JSII2100', '/** @jsii struct */\nexport class Foo {}\n', 'Remove "@jsii struct"'],
+    [
+      'JSII3001',
+      'interface Hidden {\n  readonly a: string;\n}\nexport class Foo {\n  public bar(h: Hidden): string {\n    return h.a;\n  }\n}\n',
+      'Export "Hidden"',
+    ],
+    ['JSII3008', 'export interface Props {\n  name: string;\n}\n', 'Make the property readonly'],
+    [
+      'JSII7000',
+      'export class Foo {\n  /**\n   * @param nope a missing param\n   */\n  public greet(who: string) {\n    return who;\n  }\n}\n',
+      'Rename @param "nope" to "who"',
+    ],
+    [
+      'JSII7000',
+      'export class Foo {\n  /**\n   * Greets.\n   * @param nope a missing param\n   *   on two lines\n   * @returns nothing\n   */\n  public greet() {\n    return 1;\n  }\n}\n',
+      'Remove @param "nope"',
+    ],
+    [
+      'JSII7000',
+      'export class Foo {\n  /** @param nope a missing param */\n  public greet() {\n    return 1;\n  }\n}\n',
+      'Remove @param "nope"',
+    ],
+    ['JSII8000', 'export class foo {}\n', 'Rename to "Foo"'],
+    ['JSII8001', 'export enum Color {\n  red = 0,\n}\n', 'Rename to "RED"'],
+    ['JSII8002', 'export class Foo {\n  public Bar = 1;\n}\n', 'Rename to "bar"'],
+    ['JSII8003', 'export class Foo {\n  public static readonly some_value = 1;\n}\n', 'Rename to "SOME_VALUE"'],
+    ['JSII8006', 'export class Foo {\n  public _hidden = 1;\n}\n', 'Mark as @internal'],
+    ['JSII8007', 'export interface Greeter {\n  greet(): void;\n}\n', 'Rename to "IGreeter"'],
+  ])('%s: "%s" with its fix gives no item of the code, and no new items', (code, text, title) => {
+    void title;
+    const checker = JsiiChecker.open(projectRoot);
+    try {
+      const uri = pathToFileURL(file).href;
+      const before = checker.check({ [file]: text }, [file]).get(uri) ?? [];
+      const item = before.find((i) => i.code === code);
+      const fix = (item?.data as JsiiItemData | undefined)?.fixes?.[0];
+      expect(fix?.title).toBe(title);
+
+      const fixed = applyFix(text, fix!);
+      const after = checker.check({ [file]: fixed }, [file]).get(uri) ?? [];
+      expect(after.map((i) => i.code)).not.toContain(code);
+      expect(after.filter((i) => !before.some((b) => b.code === i.code)).map((i) => i.code)).toEqual([]);
     } finally {
       checker.close();
     }

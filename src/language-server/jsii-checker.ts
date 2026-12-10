@@ -28,13 +28,13 @@ import {
   JSII_SOURCE,
   JsiiDiagnosticsByUri,
   LspDiagnostic,
-  positionAt,
   rangeOf,
   SEVERITY_HINT,
   SEVERITY_INFORMATION,
   TAG_UNNECESSARY,
   toLspDiagnostic,
 } from './lsp-protocol';
+import { FixContext, quickFixData } from './quick-fix-data';
 import {
   CheckedDiagnostic,
   FileShape,
@@ -437,6 +437,7 @@ export class JsiiChecker {
       // A failure of the assembler is not a diagnostic for a file. The ones it reported before are still given.
     }
     const { fileOfType, typeNames } = typeLocations(assembler.typeDeclarations());
+    const fixContext = { ts: this.host.ts, project: this.host.getProject(), projectRoot: this.projectRoot };
     return {
       assembled: assembly != null,
       validated: !assembler.typeModelFailed,
@@ -445,7 +446,7 @@ export class JsiiChecker {
       exportWalk: assembler.exportWalk(),
       fileOfType,
       typeNames,
-      diagnostics: assembler.diagnostics.map((d) => checkedDiagnostic(assembler, d, fileOfType, this.host.ts)),
+      diagnostics: assembler.diagnostics.map((d) => checkedDiagnostic(assembler, d, fileOfType, fixContext)),
       suppressions: readSuppressions(assembler),
     };
   }
@@ -607,13 +608,19 @@ function checkedDiagnostic(
   assembler: Assembler,
   diagnostic: JsiiDiagnostic,
   fileOfType: ReadonlyMap<string, string>,
-  ts: TypeScriptApi,
+  fixContext: Pick<FixContext, 'ts' | 'project' | 'projectRoot'>,
 ): CheckedDiagnostic {
   const owner = assembler.ownerOf(diagnostic);
   const directive = assembler.suppressionOf(diagnostic);
   const suppressed = directive != null ? { directive: keyOf(directive) } : isSilenced(diagnostic) ? {} : undefined;
-  const warning = suppressed == null ? { diagnostic, assembler, ts } : undefined;
-  const lsp = withSuppressionTarget(toLspDiagnostic(diagnostic), warning);
+  const lsp = toLspDiagnostic(diagnostic);
+  const data =
+    lsp != null && suppressed == null
+      ? quickFixData({ diagnostic, node: assembler.nodeOf(diagnostic), ...fixContext })
+      : undefined;
+  if (lsp != null && data != null) {
+    lsp.diagnostic = { ...lsp.diagnostic, data };
+  }
   const code = `JSII${String(diagnostic.jsiiCode).padStart(4, '0')}`;
   const why =
     directive != null
@@ -637,48 +644,6 @@ function checkedDiagnostic(
         : lsp,
     suppressed,
   };
-}
-
-/** The declarations that can have a doc comment of their own, from which `@jsii suppress` directives are read. */
-function documentedKinds({ SyntaxKind }: TypeScriptApi): ReadonlySet<number> {
-  return new Set([
-    SyntaxKind.ClassDeclaration,
-    SyntaxKind.InterfaceDeclaration,
-    SyntaxKind.EnumDeclaration,
-    SyntaxKind.EnumMember,
-    SyntaxKind.ModuleDeclaration,
-    SyntaxKind.TypeAliasDeclaration,
-    SyntaxKind.FunctionDeclaration,
-    SyntaxKind.VariableStatement,
-    SyntaxKind.Constructor,
-    SyntaxKind.MethodDeclaration,
-    SyntaxKind.MethodSignature,
-    SyntaxKind.PropertyDeclaration,
-    SyntaxKind.PropertySignature,
-    SyntaxKind.GetAccessor,
-    SyntaxKind.SetAccessor,
-  ]);
-}
-
-/**
- * The item of a warning that `@jsii suppress` can suppress, with where the quick fix writes the directive: the start
- * of the innermost declaration around the node of the warning, in `data.declarationStart`.
- */
-function withSuppressionTarget(
-  lsp: ReturnType<typeof toLspDiagnostic>,
-  warning: { diagnostic: JsiiDiagnostic; assembler: Assembler; ts: TypeScriptApi } | undefined,
-): ReturnType<typeof toLspDiagnostic> {
-  let node = warning != null && lsp != null ? warning.assembler.suppressibleNodeOf(warning.diagnostic) : undefined;
-  const kinds = node != null ? documentedKinds(warning!.ts) : undefined;
-  while (node != null && !kinds!.has(node.kind)) {
-    node = node.parent;
-  }
-  const file = warning?.diagnostic.file;
-  if (node == null || file == null || node.getSourceFile().fileName !== file.fileName) {
-    return lsp;
-  }
-  const declarationStart = positionAt(file.text, node.getStart(node.getSourceFile()));
-  return { ...lsp!, diagnostic: { ...lsp!.diagnostic, data: { declarationStart } } };
 }
 
 /** The `@jsii suppress` directives that a run read, by file. */

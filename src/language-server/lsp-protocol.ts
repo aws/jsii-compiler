@@ -150,28 +150,84 @@ export function mapThroughChanges(items: readonly LspDiagnostic[], changes: read
       }
       const moved = (p: LspPosition) => positionAfterChange(p, range, change.text);
       const movedItem = { ...item, range: { start: moved(item.range.start), end: moved(item.range.end) } };
-      return [withDeclarationStartAfterChange(movedItem, range, change.text)];
+      return [withDataAfterChange(movedItem, range, change.text)];
     });
   }
   return result;
 }
 
-/** What the checks of jsii keep in the `data` of an item. */
+/** What the checks of jsii keep in the `data` of an item, for its quick fixes. */
 export interface JsiiItemData {
   /** Of a warning that `@jsii suppress` can suppress: where the declaration whose docs would get the directive starts. */
   readonly declarationStart?: LspPosition;
+  /** The fixes of an item whose code has some (`quick-fix-data.ts`). */
+  readonly fixes?: readonly FixData[];
 }
 
-/** The declaration start of an item that a change after it moved. A change over the start drops it. */
-function withDeclarationStartAfterChange(item: LspDiagnostic, range: LspRange, text: string): LspDiagnostic {
-  const start = (item.data as JsiiItemData | undefined)?.declarationStart;
-  if (start == null || comparePositions(start, range.start) <= 0) {
+/** A quick fix of a jsii item. Its positions are in the file of the item, unless they are under `external`. */
+export interface FixData {
+  readonly title: string;
+  readonly isPreferred?: boolean;
+  readonly edits?: ReadonlyArray<{ readonly range: LspRange; readonly newText: string }>;
+  /** Edits of another file. Their positions do not move with the edits of the file of the item. */
+  readonly external?: { readonly uri: string; readonly edits: ReadonlyArray<{ range: LspRange; newText: string }> };
+  /** A rename of the name at `position`, which TypeScript's server makes in every file. */
+  readonly rename?: { readonly position: LspPosition; readonly newName: string };
+  /** A tag line for the doc comment of the declaration that starts at `declarationStart`, such as `@internal`. */
+  readonly docTag?: { readonly declarationStart: LspPosition; readonly tag: string };
+}
+
+/**
+ * The data of an item that a change after its start moved: its positions move as well. A change over one of them drops
+ * the data, and with it the quick fixes, until the next check.
+ */
+function withDataAfterChange(item: LspDiagnostic, range: LspRange, text: string): LspDiagnostic {
+  if (item.data == null) {
     return item;
   }
-  const { data: _data, ...rest } = item;
-  return comparePositions(start, range.end) < 0
-    ? rest
-    : { ...rest, data: { declarationStart: positionAfterChange(start, range, text) } };
+  const { data, ...rest } = item;
+  const moved = positionsAfterChange(data, range, text);
+  return moved === undefined ? rest : { ...rest, data: moved };
+}
+
+/** `value` with each position in it moved by a change, or `undefined` when the change is over one of them. */
+function positionsAfterChange(value: unknown, range: LspRange, text: string): unknown {
+  if (value == null || typeof value !== 'object') {
+    return value;
+  }
+  const { start, end } = value as Partial<LspRange>;
+  if (
+    start != null &&
+    end != null &&
+    isPosition(start) &&
+    isPosition(end) &&
+    comparePositions(start, range.end) < 0 &&
+    comparePositions(range.start, end) < 0
+  ) {
+    // A range that the change is in.
+    return undefined;
+  }
+  if (isPosition(value)) {
+    if (comparePositions(value, range.start) <= 0) {
+      return value;
+    }
+    return comparePositions(value, range.end) < 0 ? undefined : positionAfterChange(value, range, text);
+  }
+  const entries = Array.isArray(value) ? value.map((v, i) => [String(i), v] as const) : Object.entries(value);
+  const result: Record<string, unknown> = {};
+  for (const [key, v] of entries) {
+    const moved = key === 'external' ? v : positionsAfterChange(v, range, text);
+    if (moved === undefined && v !== undefined) {
+      return undefined;
+    }
+    result[key] = moved;
+  }
+  return Array.isArray(value) ? Object.values(result) : result;
+}
+
+function isPosition(value: object): value is LspPosition {
+  const keys = Object.keys(value);
+  return keys.length === 2 && typeof (value as any).line === 'number' && typeof (value as any).character === 'number';
 }
 
 /** Where a position at or after the end of `range` is once `range` is replaced by `text`. */

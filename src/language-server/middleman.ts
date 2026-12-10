@@ -26,7 +26,7 @@ import {
   mergePublishParams,
   mergePullResponse,
 } from './lsp-protocol';
-import { suppressionQuickFixes } from './suppress-fix';
+import { jsiiQuickFixes, RenameActionData } from './quick-fixes';
 
 export interface MiddlemanOptions {
   /** The messages of the editor: read from `input`, answered on `output`. */
@@ -41,6 +41,7 @@ export interface MiddlemanOptions {
 }
 
 const REFRESH_ID_PREFIX = 'jsii-refresh-';
+const RENAME_ID_PREFIX = 'jsii-rename-';
 
 /** The command of the code action that deletes the cache of the checks and checks the project again. */
 const CLEAR_CACHE_COMMAND = 'jsii.clearCache';
@@ -68,9 +69,10 @@ function withJsiiCodeActions(result: any): any {
     ...result,
     capabilities: {
       ...capabilities,
+      // The renames of jsii are resolved when the client picks them.
       codeActionProvider:
         codeActions === true
-          ? true
+          ? { resolveProvider: true }
           : {
               ...codeActions,
               codeActionKinds: [
@@ -78,6 +80,7 @@ function withJsiiCodeActions(result: any): any {
                 ...(kinds.includes(QUICK_FIX_KIND) ? [] : [QUICK_FIX_KIND]),
                 CLEAR_CACHE_KIND,
               ],
+              resolveProvider: true,
             },
       executeCommandProvider: {
         ...capabilities.executeCommandProvider,
@@ -100,7 +103,12 @@ export class Middleman {
   private clientPulls = false;
   private clientRefreshes = false;
   private clientSnippetEdits = false;
+  private clientResolvesEdits = false;
+  private serverResolvesCodeActions = false;
   private refreshCount = 0;
+  private renameCount = 0;
+  /** The renames asked of TypeScript's server, by the id of the request, with the client's request they answer. */
+  private readonly renames = new Map<string, { readonly id: number | string; readonly action: unknown }>();
 
   public constructor(private readonly options: MiddlemanOptions) {
     const { createChecker, debounceMs, log } = options;
@@ -135,8 +143,24 @@ export class Middleman {
     switch (message.method) {
       case 'initialize':
         this.initialize(params);
-        this.answersToAmend.set(message.id!, withJsiiCodeActions);
+        this.answersToAmend.set(message.id!, (result) => {
+          this.serverResolvesCodeActions = result?.capabilities?.codeActionProvider?.resolveProvider === true;
+          return withJsiiCodeActions(result);
+        });
         break;
+      case 'codeAction/resolve': {
+        const rename = (params?.data as RenameActionData | undefined)?.jsiiRename;
+        if (rename != null) {
+          this.resolveRename(message.id!, params, rename);
+          return;
+        }
+        if (!this.serverResolvesCodeActions) {
+          // TypeScript resolves no code actions of its own: the action is complete as it is.
+          this.toClient({ id: message.id, result: params });
+          return;
+        }
+        break;
+      }
       case 'textDocument/codeAction': {
         const actions = this.jsiiCodeActions(params);
         if (actions.length > 0) {
@@ -206,7 +230,10 @@ export class Middleman {
     const only = params.context?.only;
     return [
       ...(text != null && wantsKind(only, QUICK_FIX_KIND)
-        ? suppressionQuickFixes(uri, text, this.items.itemsOf(uri), params.range, this.clientSnippetEdits)
+        ? jsiiQuickFixes(uri, text, this.items.itemsOf(uri), params.range, {
+            snippets: this.clientSnippetEdits,
+            resolves: this.clientResolvesEdits,
+          })
         : []),
       ...(root != null && wantsKind(only, CLEAR_CACHE_KIND) ? [clearCacheAction(root)] : []),
     ];
@@ -220,6 +247,8 @@ export class Middleman {
 
   private initialize(params: any) {
     this.clientSnippetEdits = params?.capabilities?.workspace?.workspaceEdit?.snippetEditSupport === true;
+    const resolvable: unknown = params?.capabilities?.textDocument?.codeAction?.resolveSupport?.properties;
+    this.clientResolvesEdits = Array.isArray(resolvable) && resolvable.includes('edit');
     this.clientPulls = params?.capabilities?.textDocument?.diagnostic != null;
     this.clientRefreshes = params?.capabilities?.workspace?.diagnostics?.refreshSupport === true;
     const folders: string[] = (params?.workspaceFolders ?? []).map((f: { uri: string }) => fileURLToPath(f.uri));
@@ -244,6 +273,16 @@ export class Middleman {
       this.toClient(mergePullResponse(message, uri, this.items.itemsOfProject(uri)));
       return;
     }
+    const rename = message.method == null && typeof message.id === 'string' ? this.renames.get(message.id) : undefined;
+    if (rename != null) {
+      this.renames.delete(message.id as string);
+      this.toClient(
+        message.error != null || message.result == null
+          ? { id: rename.id, error: message.error ?? { code: -32803, message: 'TypeScript cannot rename this name' } }
+          : { id: rename.id, result: { ...(rename.action as object), edit: message.result } },
+      );
+      return;
+    }
     const amend = message.method == null && message.id != null ? this.answersToAmend.get(message.id) : undefined;
     if (amend != null) {
       this.answersToAmend.delete(message.id!);
@@ -251,6 +290,17 @@ export class Middleman {
       return;
     }
     this.toClient(message);
+  }
+
+  /** Answer the client's `codeAction/resolve` of a rename of jsii with the edit of TypeScript's rename, in every file. */
+  private resolveRename(id: number | string, action: unknown, rename: RenameActionData['jsiiRename']) {
+    const renameId = `${RENAME_ID_PREFIX}${++this.renameCount}`;
+    this.renames.set(renameId, { id, action });
+    this.toServer({
+      id: renameId,
+      method: 'textDocument/rename',
+      params: { textDocument: { uri: rename.uri }, position: rename.position, newName: rename.newName },
+    });
   }
 
   // ---- the checks of jsii -----------------------------------------------------------------------------------------

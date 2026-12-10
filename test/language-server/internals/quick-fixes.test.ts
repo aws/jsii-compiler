@@ -5,7 +5,7 @@ import {
   offsetAt,
   positionAt,
 } from '../../../src/language-server/lsp-protocol';
-import { suppressionEdit, suppressionQuickFixes } from '../../../src/language-server/suppress-fix';
+import { jsiiQuickFixes, suppressionEdit } from '../../../src/language-server/quick-fixes';
 
 // The quick fix that writes `@jsii suppress` in the doc comment of a declaration.
 
@@ -213,7 +213,7 @@ test('a quick fix for each warning at the cursor that can be suppressed, as a sn
   ];
   const cursor = { start: { line: 1, character: 20 }, end: { line: 1, character: 20 } };
 
-  const snippets = suppressionQuickFixes(uri, text, items, cursor, true) as any[];
+  const snippets = jsiiQuickFixes(uri, text, items, cursor, { snippets: true, resolves: false }) as any[];
   expect(snippets).toEqual([
     {
       title: 'Suppress JSII5018 with @jsii suppress',
@@ -234,7 +234,7 @@ test('a quick fix for each warning at the cursor that can be suppressed, as a sn
       },
     },
   ]);
-  const plain = suppressionQuickFixes(uri, text, items, cursor, false) as any[];
+  const plain = jsiiQuickFixes(uri, text, items, cursor, { snippets: false, resolves: false }) as any[];
   expect(plain[0].edit).toEqual({
     changes: {
       [uri]: [

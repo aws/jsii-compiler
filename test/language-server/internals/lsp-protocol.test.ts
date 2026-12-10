@@ -236,4 +236,31 @@ describe('mapThroughChanges', () => {
     // Over the start of the declaration.
     expect(declarationStart(mapThroughChanges([withDeclaration], [change([1, 3], [2, 2], '')]))).toEqual([undefined]);
   });
+
+  test('moves the positions of the fixes of an item, but not those in another file', () => {
+    const external = {
+      uri: 'file:///other.ts',
+      edits: [{ range: { start: at(0, 0), end: at(0, 0) }, newText: 'export ' }],
+    };
+    const fix = {
+      title: 'fix',
+      edits: [{ range: { start: at(2, 0), end: at(2, 6) }, newText: '' }],
+      rename: { position: at(2, 13), newName: 'B' },
+      external,
+    };
+    const withFix = { ...onBox(), data: { fixes: [fix] } };
+    const [moved] = mapThroughChanges([withFix], [change([0, 0], [0, 0], '\n')]);
+    expect(moved.data).toEqual({
+      fixes: [
+        {
+          title: 'fix',
+          edits: [{ range: { start: at(3, 0), end: at(3, 6) }, newText: '' }],
+          rename: { position: at(3, 13), newName: 'B' },
+          external,
+        },
+      ],
+    });
+    // A change over the range of an edit drops the fixes.
+    expect(mapThroughChanges([withFix], [change([2, 2], [2, 3], 'x')])[0].data).toBeUndefined();
+  });
 });
