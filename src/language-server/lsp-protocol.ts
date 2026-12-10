@@ -122,6 +122,12 @@ export function applyContentChanges(
   return result;
 }
 
+/** `DiagnosticSeverity` values of the protocol. A hint is not listed among the problems. */
+export const SEVERITY_INFORMATION = 3;
+export const SEVERITY_HINT = 4;
+/** `DiagnosticTag.Unnecessary`: the editor fades the range. */
+export const TAG_UNNECESSARY = 1;
+
 const SEVERITY: Record<number, number> = {
   [DiagnosticCategory.Error]: 1,
   [DiagnosticCategory.Warning]: 2,
@@ -138,7 +144,7 @@ function jsiiCodeName(diagnostic: JsiiDiagnostic): string {
  * The LSP range of a diagnostic. The end leaves out the whitespace after the last word: the node of a JSDoc tag
  * such as `@struct` ends after the line break that follows it, which would underline the next line as well.
  */
-function rangeOf(d: { file: NonNullable<JsiiDiagnostic['file']>; start?: number; length?: number }): LspRange {
+export function rangeOf(d: { file: { readonly text: string }; start?: number; length?: number }): LspRange {
   const text = d.file.text;
   const start = d.start ?? 0;
   let end = start + (d.length ?? 0);

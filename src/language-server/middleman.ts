@@ -376,14 +376,21 @@ export class Middleman {
 
   // ---- the checks of jsii -----------------------------------------------------------------------------------------
 
+  /**
+   * Show the items of the URIs that changed: a client that pulls is asked to pull again. The items of a file that is
+   * no TypeScript or JavaScript, such as the note on `package.json`, are pushed, as the client only pulls for those.
+   */
   private showChangedUris(changedUris: string[], project: ProjectChecks) {
-    if (this.clientPulls) {
-      if (this.clientRefreshes) {
-        this.toClient({ id: `${REFRESH_ID_PREFIX}${++this.refreshCount}`, method: 'workspace/diagnostic/refresh' });
+    const notPulled = changedUris.filter((uri) => !/\.[cm]?[jt]sx?$/.test(uri));
+    for (const uri of notPulled) {
+      for (const item of project.diagnostics.get(uri) ?? []) {
+        this.options.log(item.message);
       }
-      return;
     }
-    for (const uri of changedUris) {
+    if (this.clientPulls && this.clientRefreshes && notPulled.length < changedUris.length) {
+      this.toClient({ id: `${REFRESH_ID_PREFIX}${++this.refreshCount}`, method: 'workspace/diagnostic/refresh' });
+    }
+    for (const uri of this.clientPulls ? notPulled : changedUris) {
       this.toClient({
         method: 'textDocument/publishDiagnostics',
         params: mergePublishParams(

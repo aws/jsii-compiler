@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { Assembler } from '../../../src/assembler';
 import { compileJsiiForTest } from '../../../src/helpers';
 import { CACHE_VERSION, hashFiles, readCache, writeCache } from '../../../src/language-server/check-cache';
-import { isJsiiProject, JsiiChecker, settingsKey } from '../../../src/language-server/jsii-checker';
+import { isJsiiProject, itemsOf, JsiiChecker, settingsKey } from '../../../src/language-server/jsii-checker';
 import { JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
 import { loadProjectInfo } from '../../../src/project-info';
 import { silencedWarnings } from '../../../src/warnings';
@@ -64,12 +64,24 @@ test('checks the text of open files, and the disk again once they are closed', (
   }
 });
 
-test('leaves out silenced warnings, and gives nothing without an entry point', () => {
+test('gives silenced warnings as hints, and gives nothing without an entry point', () => {
   silencedWarnings.add(5018);
   const checker = JsiiChecker.open(projectRoot);
   try {
     const edited = checker.check({ [file]: 'export class Greeter {\n  public readonly default = "x";\n}\n' }, [file]);
-    expect(edited.size).toBe(0);
+    expect(edited.get(pathToFileURL(file).href)).toEqual([
+      expect.objectContaining({
+        code: 'JSII5018',
+        severity: 4,
+        message: expect.stringMatching(/\(JSII5018 suppressed by --silence-warnings\)$/),
+      }),
+    ]);
+    expect(edited.get(pathToFileURL(path.join(projectRoot, 'package.json')).href)).toEqual([
+      expect.objectContaining({
+        severity: 3,
+        message: 'Suppressed jsii warnings:\nJSII5018: 0 suppressed in code, 1 by settings',
+      }),
+    ]);
   } finally {
     checker.close();
   }
@@ -565,5 +577,87 @@ describe('a change of a declaration file outside the project', () => {
   test('that declares global names makes a full pass', () => {
     const { runs } = checkAfterChange(globalsFile(), 'declare type GlobalName = symbol;\n');
     expect(runs).toEqual(['full', 'full']);
+  });
+});
+
+describe('suppressed warnings', () => {
+  const source = [
+    'export class Greeter {',
+    '  /** @jsii suppress JSII5018 this name is intentional */',
+    '  public readonly default = 1;',
+    '  /** @jsii suppress reserved-word */',
+    '  public readonly package = 2;',
+    '  /** @jsii suppress JSII5019 */',
+    '  public readonly fine = 3;',
+    '}',
+    '',
+  ].join('\n');
+
+  test('are hints at their place, a directive that suppresses nothing is faded, and package.json counts them', async () => {
+    const checker = JsiiChecker.open(projectRoot);
+    try {
+      const items = checker.check({ [file]: source }, [file]);
+      expect(items.get(pathToFileURL(file).href)).toEqual([
+        expect.objectContaining({
+          code: 'JSII5018',
+          severity: 4,
+          range: expect.objectContaining({ start: { line: 2, character: 18 } }),
+          message: expect.stringMatching(/\(JSII5018 suppressed: this name is intentional\)$/),
+        }),
+        expect.objectContaining({
+          code: 'JSII5018',
+          severity: 4,
+          message: expect.stringMatching(/\(JSII5018 suppressed by @jsii suppress\)$/),
+        }),
+        {
+          // The range of the tag, `@jsii suppress JSII5019`.
+          range: { start: { line: 5, character: 6 }, end: { line: 5, character: 29 } },
+          severity: 4,
+          tags: [1],
+          code: 'JSII5019',
+          source: 'jsii',
+          message: '@jsii suppress JSII5019: nothing to suppress',
+        },
+      ]);
+      // The cache gives the same items.
+      checker.addFileHashes(await hashFiles(checker.programFiles()));
+      await writeCache(projectRoot, checker.cacheContents()!, () => false);
+      const cache = readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot).projectInfo))!;
+      expect(itemsOf(cache, projectRoot)).toEqual(items);
+
+      const packageJson = items.get(pathToFileURL(path.join(projectRoot, 'package.json')).href);
+      expect(packageJson).toEqual([
+        expect.objectContaining({
+          severity: 3,
+          message: 'Suppressed jsii warnings:\nJSII5018: 2 suppressed in code, 0 by settings',
+        }),
+      ]);
+    } finally {
+      checker.close();
+    }
+  });
+
+  test('give the result of a full pass after an edit', () => {
+    const checker = JsiiChecker.open(projectRoot);
+    try {
+      checker.check({ [file]: source }, [file]);
+      const edited = source.replace('readonly default', 'readonly fallback');
+      const result = checker.check({ [file]: edited }, [file]);
+      const fresh = JsiiChecker.open(projectRoot);
+      try {
+        expect(result).toEqual(fresh.check({ [file]: edited }, [file]));
+      } finally {
+        fresh.close();
+      }
+      // The first directive now suppresses nothing.
+      expect(
+        result
+          .get(pathToFileURL(file).href)
+          ?.filter((d) => d.tags != null)
+          .map((d) => d.code),
+      ).toEqual(['JSII5018', 'JSII5019']);
+    } finally {
+      checker.close();
+    }
   });
 });

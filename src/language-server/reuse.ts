@@ -9,7 +9,7 @@
 import * as spec from '@jsii/spec';
 
 import type { WalkedExports } from '../assembler';
-import { LspDiagnostic } from './lsp-protocol';
+import { LspDiagnostic, LspRange } from './lsp-protocol';
 
 /**
  * Above this many types to visit again, a run visits all types: visiting a few thousand types takes as long as the
@@ -28,6 +28,17 @@ export interface CheckedDiagnostic {
   readonly fromValidation: boolean;
   /** The diagnostic for the editor, with the URI of its file, if it has a location. */
   readonly lsp?: { readonly uri: string; readonly diagnostic: LspDiagnostic };
+  /** Set on a suppressed warning: by a `@jsii suppress` directive (its key), else by `--silence-warnings`. */
+  readonly suppressed?: { readonly directive?: string };
+}
+
+/** A `@jsii suppress` directive that a run read, for the editor. */
+export interface ReadSuppression {
+  /** Its file and offset, which the diagnostics it suppresses name. */
+  readonly key: string;
+  readonly code: string;
+  readonly uri: string;
+  readonly range: LspRange;
 }
 
 /** What a run found. */
@@ -43,6 +54,8 @@ export interface RunResult {
   /** The names of the declarations of the jsii types at the top level of each file. */
   readonly typeNames: ReadonlyMap<string, ReadonlySet<string>>;
   readonly diagnostics: readonly CheckedDiagnostic[];
+  /** The `@jsii suppress` directives the run read, by file. */
+  readonly suppressions: ReadonlyMap<string, readonly ReadSuppression[]>;
   /** Whether the checks of the finished assembly ran. */
   readonly validated: boolean;
   /** What the walk over the exports found, for the next run. A run read from the cache has none. */
@@ -138,6 +151,16 @@ export function mergeDiagnostics(
     d.ownerFile != null ? revisitFiles.has(d.ownerFile) : d.file == null || revisitFiles.has(d.file);
   const kept = last.diagnostics.filter((d) => !fromNewRun(d) && (fresh.validated || !d.fromValidation));
   return [...kept, ...fresh.diagnostics.filter(fromNewRun)];
+}
+
+/** The `@jsii suppress` directives of a full pass: those of `revisitFiles` from the new run, the others from the last. */
+export function mergeSuppressions(
+  last: RunResult,
+  fresh: RunResult,
+  revisitFiles: ReadonlySet<string>,
+): Map<string, readonly ReadSuppression[]> {
+  const kept = [...last.suppressions].filter(([file]) => !revisitFiles.has(file));
+  return new Map([...kept, ...[...fresh.suppressions].filter(([file]) => revisitFiles.has(file))]);
 }
 
 /**

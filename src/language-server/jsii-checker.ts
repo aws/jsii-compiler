@@ -9,6 +9,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import * as spec from '@jsii/spec';
 
@@ -16,18 +17,30 @@ import { Assembler, ReusedTypes } from '../assembler';
 import { loadReadme, outputLayout, stripDeprecatedSettings } from '../compiler';
 import { CompilerHost, TypeScriptProject } from '../compiler-host';
 import { DiagnosticCategory } from '../diagnostic';
+import { SuppressionDirective } from '../directives';
 import { configureCategories, JsiiDiagnostic } from '../jsii-diagnostic';
 import { loadProjectInfo, ProjectInfo } from '../project-info';
 import { VERSION } from '../version';
 import { isSilenced } from '../warnings';
 import { Cache, CacheContents, hashText } from './check-cache';
-import { JsiiDiagnosticsByUri, LspDiagnostic, toLspDiagnostic } from './lsp-protocol';
+import {
+  JSII_SOURCE,
+  JsiiDiagnosticsByUri,
+  LspDiagnostic,
+  rangeOf,
+  SEVERITY_HINT,
+  SEVERITY_INFORMATION,
+  TAG_UNNECESSARY,
+  toLspDiagnostic,
+} from './lsp-protocol';
 import {
   CheckedDiagnostic,
   FileShape,
   filesToRevisit,
   hasErrorsOutside,
   mergeDiagnostics,
+  mergeSuppressions,
+  ReadSuppression,
   PackageJsonChange,
   packageJsonChange,
   RunResult as Run,
@@ -97,7 +110,7 @@ export class JsiiChecker {
     }
     const last = this.last;
     if (last != null && changed.length === 0 && packageChange === 'none') {
-      return byUri(last.diagnostics);
+      return itemsOf(last, this.projectRoot);
     }
     const edited = changed.filter((file) => !this.isExternal(file));
     const shapesBefore = last != null ? edited.map((file) => this.shapeBefore(last, file)) : [];
@@ -119,7 +132,7 @@ export class JsiiChecker {
     const programFiles = new Set(this.programFiles());
     const externals = changed.filter((file) => this.isExternal(file) && programFiles.has(file));
     if (last != null && edited.length === 0 && externals.length === 0 && packageChange === 'none') {
-      return byUri(last.diagnostics);
+      return itemsOf(last, this.projectRoot);
     }
     const dependents = externals.length > 0 ? this.filesDependingOn(externals) : [];
     const run =
@@ -127,7 +140,7 @@ export class JsiiChecker {
         ? this.partialRun(project, layout, last, edited, shapesBefore, [...externals, ...dependents])
         : undefined) ?? this.run(project, layout);
     this.last = run.assembled ? run : undefined;
-    return byUri(run.diagnostics);
+    return itemsOf(run, this.projectRoot);
   }
 
   /** Whether a file is outside the sources of the project, such as a declaration file of a dependency. */
@@ -317,7 +330,13 @@ export class JsiiChecker {
       changed.every((file, i) =>
         sameJson(outside(shapesBefore[i], typeNames(file)), outside(shapeOf(statementsAfter[i]), typeNames(file))),
       );
-    return sameAsFullPass ? { ...run, diagnostics: mergeDiagnostics(last, run, revisitFiles) } : undefined;
+    return sameAsFullPass
+      ? {
+          ...run,
+          diagnostics: mergeDiagnostics(last, run, revisitFiles),
+          suppressions: mergeSuppressions(last, run, revisitFiles),
+        }
+      : undefined;
   }
 
   /**
@@ -369,9 +388,8 @@ export class JsiiChecker {
       exportWalk: assembler.exportWalk(),
       fileOfType,
       typeNames,
-      diagnostics: assembler.diagnostics
-        .filter((d) => !isSilenced(d))
-        .map((d) => checkedDiagnostic(assembler, d, fileOfType)),
+      diagnostics: assembler.diagnostics.map((d) => checkedDiagnostic(assembler, d, fileOfType)),
+      suppressions: readSuppressions(assembler),
     };
   }
 
@@ -497,33 +515,129 @@ function typeLocations(declarations: ReadonlyMap<string, any>) {
   return { fileOfType, typeNames };
 }
 
+/**
+ * A diagnostic of a run. A suppressed warning becomes a hint, which the editor shows faintly at its place and leaves
+ * out of the problems, with why it is suppressed.
+ */
 function checkedDiagnostic(
   assembler: Assembler,
   diagnostic: JsiiDiagnostic,
   fileOfType: ReadonlyMap<string, string>,
 ): CheckedDiagnostic {
   const owner = assembler.ownerOf(diagnostic);
+  const directive = assembler.suppressionOf(diagnostic);
+  const suppressed = directive != null ? { directive: keyOf(directive) } : isSilenced(diagnostic) ? {} : undefined;
+  const lsp = toLspDiagnostic(diagnostic);
+  const code = `JSII${String(diagnostic.jsiiCode).padStart(4, '0')}`;
+  const why =
+    directive != null
+      ? `suppressed${directive.reason != null ? `: ${directive.reason}` : ' by @jsii suppress'}`
+      : 'suppressed by --silence-warnings';
   return {
     ownerFile: owner != null ? fileOfType.get(owner) : undefined,
     file: diagnostic.file?.fileName,
     isError: diagnostic.category === DiagnosticCategory.Error,
     fromValidation: assembler.isFromValidation(diagnostic),
-    lsp: toLspDiagnostic(diagnostic),
+    lsp:
+      lsp != null && suppressed != null
+        ? {
+            uri: lsp.uri,
+            diagnostic: {
+              ...lsp.diagnostic,
+              severity: SEVERITY_HINT,
+              message: `${lsp.diagnostic.message} (${code} ${why})`,
+            },
+          }
+        : lsp,
+    suppressed,
   };
 }
 
-/** The diagnostics for the editor by the URI of their file, sorted by position. */
-export function byUri(diagnostics: readonly CheckedDiagnostic[]): JsiiDiagnosticsByUri {
+/** The `@jsii suppress` directives that a run read, by file. */
+function readSuppressions(assembler: Assembler): Map<string, ReadSuppression[]> {
+  const result = new Map<string, ReadSuppression[]>();
+  for (const directive of assembler.suppressionDirectives()) {
+    const file = directive.location.file.fileName;
+    const read = {
+      key: keyOf(directive),
+      code: directive.code,
+      uri: pathToFileURL(file).href,
+      range: rangeOf(directive.location),
+    };
+    result.set(file, [...(result.get(file) ?? []), read]);
+  }
+  return result;
+}
+
+function keyOf(directive: SuppressionDirective): string {
+  return `${directive.location.file.fileName}:${directive.location.start}`;
+}
+
+/**
+ * The items for the editor of a run, by the URI of their file and sorted by position: its diagnostics, a faded hint
+ * at each `@jsii suppress` directive that suppresses nothing, and a note on `package.json` that counts the suppressed
+ * warnings.
+ */
+export function itemsOf(run: Pick<Run, 'diagnostics' | 'suppressions'>, projectRoot: string): JsiiDiagnosticsByUri {
   const result = new Map<string, LspDiagnostic[]>();
-  for (const { lsp } of diagnostics) {
+  const add = (uri: string, item: LspDiagnostic) => result.set(uri, [...(result.get(uri) ?? []), item]);
+  for (const { lsp } of run.diagnostics) {
     if (lsp != null) {
-      result.set(lsp.uri, [...(result.get(lsp.uri) ?? []), lsp.diagnostic]);
+      add(lsp.uri, lsp.diagnostic);
     }
+  }
+  const used = new Set(run.diagnostics.map((d) => d.suppressed?.directive));
+  for (const directive of [...run.suppressions.values()].flat()) {
+    if (!used.has(directive.key)) {
+      add(directive.uri, {
+        range: directive.range,
+        severity: SEVERITY_HINT,
+        tags: [TAG_UNNECESSARY],
+        code: directive.code,
+        source: JSII_SOURCE,
+        message: `@jsii suppress ${directive.code}: nothing to suppress`,
+      });
+    }
+  }
+  const note = suppressedWarningsNote(run.diagnostics, projectRoot);
+  if (note != null) {
+    add(note.uri, note.diagnostic);
   }
   for (const items of result.values()) {
     items.sort(comparePosition);
   }
   return result;
+}
+
+/** A note on the `jsii` field of `package.json` with the number of suppressed warnings of each code, if any. */
+function suppressedWarningsNote(diagnostics: readonly CheckedDiagnostic[], projectRoot: string) {
+  const counts = new Map<string | number, { inCode: number; bySettings: number }>();
+  for (const { suppressed, lsp } of diagnostics) {
+    if (suppressed != null && lsp != null) {
+      const count = counts.get(lsp.diagnostic.code) ?? { inCode: 0, bySettings: 0 };
+      count[suppressed.directive != null ? 'inCode' : 'bySettings']++;
+      counts.set(lsp.diagnostic.code, count);
+    }
+  }
+  if (counts.size === 0) {
+    return undefined;
+  }
+  const lines = [...counts]
+    .sort(([a], [b]) => String(a).localeCompare(String(b)))
+    .map(([code, { inCode, bySettings }]) => `${code}: ${inCode} suppressed in code, ${bySettings} by settings`);
+  const file = path.join(projectRoot, 'package.json');
+  const text = readFileIfAny(file)?.toString('utf8') ?? '';
+  const start = Math.max(text.indexOf('"jsii"'), 0);
+  return {
+    uri: pathToFileURL(file).href,
+    diagnostic: {
+      range: rangeOf({ file: { text }, start, length: start > 0 ? '"jsii"'.length : 0 }),
+      severity: SEVERITY_INFORMATION,
+      code: 'suppressed-warnings',
+      source: JSII_SOURCE,
+      message: `Suppressed jsii warnings:\n${lines.join('\n')}`,
+    },
+  };
 }
 
 function comparePosition(a: LspDiagnostic, b: LspDiagnostic): number {

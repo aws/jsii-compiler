@@ -19,7 +19,7 @@ import { Worker } from 'node:worker_threads';
 
 import type * as spec from '@jsii/spec';
 
-import type { CheckedDiagnostic, FileShape, RunResult } from './reuse';
+import type { CheckedDiagnostic, FileShape, ReadSuppression, RunResult } from './reuse';
 
 /** The version of the format of the cache. Change it whenever what is written changes. */
 export const CACHE_VERSION = 2;
@@ -59,6 +59,8 @@ export interface CachedFile extends FileShape {
   readonly typeNames: readonly string[];
   /** The fqns of the jsii types declared in the file. */
   readonly types: readonly string[];
+  /** The `@jsii suppress` directives of the file that the run read. */
+  readonly suppressions: readonly ReadSuppression[];
 }
 
 /** What the cache is written from. */
@@ -78,6 +80,7 @@ export interface CacheContents {
 export interface Cache {
   readonly compilerOptionsKey: string;
   readonly diagnostics: readonly CheckedDiagnostic[];
+  readonly suppressions: ReadonlyMap<string, readonly ReadSuppression[]>;
   readonly files: readonly CachedFile[];
   /** The run of the cache, with its types read on first use, or `undefined` when the index of the types is broken. */
   run(): RunResult | undefined;
@@ -106,11 +109,13 @@ export function readCache(projectRoot: string, settingsKey: string): Cache | und
     }
     const files: CachedFile[] = JSON.parse(fs.readFileSync(path.join(dir, FILES), 'utf8'));
     const diagnostics: CheckedDiagnostic[] = JSON.parse(fs.readFileSync(path.join(dir, DIAGNOSTICS), 'utf8'));
+    const suppressions = new Map(files.map((f) => [f.file, f.suppressions]));
     return {
       compilerOptionsKey: manifest.compilerOptionsKey,
       diagnostics,
+      suppressions,
       files,
-      run: () => cachedRun(dir, manifest, files, diagnostics),
+      run: () => cachedRun(dir, manifest, files, diagnostics, suppressions),
     };
   } catch {
     return undefined;
@@ -122,6 +127,7 @@ function cachedRun(
   manifest: Manifest,
   files: readonly CachedFile[],
   diagnostics: readonly CheckedDiagnostic[],
+  suppressions: ReadonlyMap<string, readonly ReadSuppression[]>,
 ): RunResult | undefined {
   const types = lazyTypes(dir, manifest);
   if (types == null) {
@@ -135,6 +141,7 @@ function cachedRun(
     fileOfType: new Map(files.flatMap((f) => f.types.map((fqn) => [fqn, f.file] as const))),
     typeNames: new Map(files.map((f) => [f.file, new Set(f.typeNames)])),
     diagnostics,
+    suppressions,
     shapes: new Map(files.map((f) => [f.file, { heads: f.heads, statements: f.statements }])),
   };
 }
@@ -193,7 +200,8 @@ export async function writeCache(
     typesByFile.set(file, [...(typesByFile.get(file) ?? []), fqn]);
   }
   const files: CachedFile[] = [];
-  for (const [i, file] of [...new Set([...contents.fileHashes.keys(), ...typesByFile.keys()])].entries()) {
+  const fileNames = new Set([...contents.fileHashes.keys(), ...typesByFile.keys(), ...run.suppressions.keys()]);
+  for (const [i, file] of [...fileNames].entries()) {
     if (i % CHUNK === 0 && (await pausedAndStopped(stopped))) {
       return false;
     }
@@ -203,6 +211,7 @@ export async function writeCache(
       ...contents.shapeOf(file),
       typeNames: [...(run.typeNames.get(file) ?? [])],
       types: typesByFile.get(file) ?? [],
+      suppressions: run.suppressions.get(file) ?? [],
     });
   }
 

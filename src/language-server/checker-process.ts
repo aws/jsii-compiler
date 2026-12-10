@@ -11,7 +11,7 @@
  */
 import { loadProjectInfo } from '../project-info';
 import { hashFiles, readCache, writeCache } from './check-cache';
-import { byUri, JsiiChecker, settingsKey } from './jsii-checker';
+import { itemsOf, JsiiChecker, settingsKey } from './jsii-checker';
 import { JsiiDiagnosticsByUri, LspDiagnostic } from './lsp-protocol';
 
 /** A message from the language server to this process. */
@@ -104,7 +104,7 @@ class CheckService {
     );
     if (cache != null) {
       await new Promise<void>((sent) =>
-        this.channel.send({ type: 'cached', id, diagnostics: toWire(byUri(cache.diagnostics)) }, sent),
+        this.channel.send({ type: 'cached', id, diagnostics: toWire(itemsOf(cache, this.projectRoot)) }, sent),
       );
     }
     const hashing = cache != null ? hashFiles(cache.files.map((f) => f.file)) : undefined;

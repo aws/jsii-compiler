@@ -290,6 +290,21 @@ test('an edit is checked when typing pauses', async () => {
   expect(t.checker.runs[1].overlay).toEqual({ [path.join(projectRoot, 'index.ts')]: 'three' });
 });
 
+test('the items of package.json are pushed and logged, also to a client that pulls', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t);
+  await tick();
+  const packageJson = pathToFileURL(path.join(projectRoot, 'package.json')).href;
+  const note = { ...jsiiItem('Suppressed jsii warnings:\nJSII5018: 1 suppressed in code, 0 by settings'), severity: 3 };
+  t.checker.runs[0].resolve(new Map([[packageJson, [note]]]));
+  await tick();
+  expect(t.toClient).toEqual([
+    { jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params: { uri: packageJson, diagnostics: [note] } },
+  ]);
+  expect(t.logs).toEqual([note.message]);
+});
+
 test('a change of a declaration file outside the projects is checked by each project', async () => {
   const t = setUp();
   initialize(t, true);
