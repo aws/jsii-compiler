@@ -236,6 +236,59 @@ describe('JSII5020 language-compatibility/static-member-name-conflicts-with-nest
   });
 });
 
+describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructor', () => {
+  const initializer: spec.Initializer = {};
+
+  test('is reported for a type named like the constructor of a class in the same submodule', () => {
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.sub.Project': klass('Project', { fqn: 'testpkg.sub.Project', namespace: 'sub', initializer }),
+        'testpkg.sub.NewProject': klass('NewProject', { fqn: 'testpkg.sub.NewProject', namespace: 'sub' }),
+      }),
+    );
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        jsiiCode: 5022,
+        messageText:
+          'The type "NewProject" has the same name as the function "NewProject" that Go generates to construct class "Project". This would result in invalid code in Go. Consider renaming "NewProject".',
+      }),
+    ]);
+  });
+
+  test('is not reported for a type in another submodule, which is another Go package', () => {
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.Project': klass('Project', { initializer }),
+        'testpkg.sub.NewProject': klass('NewProject', { fqn: 'testpkg.sub.NewProject', namespace: 'sub' }),
+      }),
+    );
+
+    expect(diagnostics).toEqual([]);
+  });
+
+  test('uses the Go name of a nested class, and finds the Go name of a nested type', () => {
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.Outer': klass('Outer'),
+        'testpkg.Outer.Inner': klass('Inner', { fqn: 'testpkg.Outer.Inner', namespace: 'Outer', initializer }),
+        'testpkg.NewOuter': klass('NewOuter'),
+        'testpkg.NewOuter.Inner_Override': klass('Inner_Override', {
+          fqn: 'testpkg.NewOuter.Inner_Override',
+          namespace: 'NewOuter',
+        }),
+      }),
+    );
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        jsiiCode: 5022,
+        messageText: expect.stringContaining('the function "NewOuter_Inner_Override"'),
+      }),
+    ]);
+  });
+});
+
 function validate(assembly: spec.Assembly, dependencyClosure: spec.Assembly[] = []): JsiiDiagnostic[] {
   // The validator only reads the dependency closure from the project info.
   const projectInfo = { dependencyClosure } as unknown as ProjectInfo;

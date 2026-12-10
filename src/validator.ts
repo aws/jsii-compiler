@@ -54,6 +54,7 @@ function _defaultValidations(): ValidationFunction[] {
     _allTypeReferencesAreValid,
     _inheritanceDoesNotChangeContracts,
     _staticMembersAndNestedTypesMustNotSharePascalCaseName,
+    _typeNamesMustNotConflictWithGoConstructors,
     _abstractClassesMustImplementAllProperties,
   ];
 
@@ -696,6 +697,73 @@ function _defaultValidations(): ValidationFunction[] {
         ].map((member) => ({ name: Case.pascal(member.name), member }));
       }
       return type.members.map((member) => ({ name: member.name, member }));
+    }
+  }
+
+  /**
+   * Go generates a `New<Class>` function to construct a class that has a public constructor and is not abstract, and a
+   * `New<Class>_Override` function for a subclassable class. Those functions live in the same Go package (the
+   * submodule) as the types, so a type with the same name results in invalid code
+   * (https://github.com/aws/jsii/issues/3259).
+   *
+   * Go names a nested type after its nesting types, joined with `_` (`Outer_Inner`).
+   */
+  function _typeNamesMustNotConflictWithGoConstructors(
+    _: Validator,
+    assembly: spec.Assembly,
+    diagnostic: DiagnosticEmitter,
+  ) {
+    const typesByGoName = new Map<string, spec.Type>();
+    for (const type of _allTypes(assembly)) {
+      typesByGoName.set(goQualifiedName(type), type);
+    }
+
+    for (const cls of _allTypes(assembly)) {
+      if (!spec.isClassType(cls) || cls.initializer == null) {
+        continue;
+      }
+      const { pkg, name } = goName(cls);
+      const constructors = [
+        ...(cls.abstract ? [] : [`New${name}`]),
+        ...(cls.docs?.subclassable ?? true ? [`New${name}_Override`] : []),
+      ];
+      for (const constructorName of constructors) {
+        const type = typesByGoName.get(`${pkg}:${constructorName}`);
+        if (type == null) {
+          continue;
+        }
+        let diag = JsiiDiagnostic.JSII_5022_TYPE_NAME_CONFLICTS_WITH_GO_CONSTRUCTOR.create(
+          getRelatedNode(type)!,
+          type,
+          constructorName,
+          cls,
+        );
+        const classNode = getRelatedNode(cls);
+        if (classNode != null) {
+          diag = diag.addRelatedInformation(classNode, 'This is the class that the Go function constructs');
+        }
+        diagnostic(diag);
+      }
+    }
+
+    /** The Go package of a type (its submodule) and its name in that package. */
+    function goName(type: spec.Type): { pkg: string; name: string } {
+      let name = type.name;
+      let namespace = type.namespace;
+      for (
+        let parent = namespace != null ? assembly.types?.[`${assembly.name}.${namespace}`] : undefined;
+        parent != null;
+        parent = namespace != null ? assembly.types?.[`${assembly.name}.${namespace}`] : undefined
+      ) {
+        name = `${parent.name}_${name}`;
+        namespace = parent.namespace;
+      }
+      return { pkg: namespace ?? '', name };
+    }
+
+    function goQualifiedName(type: spec.Type): string {
+      const { pkg, name } = goName(type);
+      return `${pkg}:${name}`;
     }
   }
 }
