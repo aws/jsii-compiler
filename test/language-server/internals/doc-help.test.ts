@@ -77,6 +77,11 @@ test('after @jsii suppress: only the codes jsii reports on the declaration, minu
   ]);
   expect(labels(source.replace('reserved-word', 'JSII5019'), items)).toEqual(['JSII5018']);
   expect(labels(source, [])).toEqual([]);
+  // The class has no warnings of its own: its members' warnings are not offered on it.
+  const onClass = `/** @jsii suppress | */\n${text}`;
+  const shifted = onClass.replace('|', '');
+  const itemsAfterShift = [warning(shifted, 'JSII5018', 'public readonly default')];
+  expect(labels(onClass, itemsAfterShift)).toEqual([]);
 });
 
 test('nothing outside doc comments', () => {
