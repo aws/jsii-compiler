@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "version": "6.0.0",
+  "description": "The jsii language server for VS Code's built-in TypeScript support. VS Code shows this version; the server wraps a tsserver.js of TypeScript 6 or older."
+}

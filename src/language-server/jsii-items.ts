@@ -79,7 +79,7 @@ export class JsiiItems {
   /** The folders of the workspace, where the search for the jsii project of a file stops. */
   public addFolders(folders: readonly string[]): void {
     const before = this.folders.size;
-    folders.forEach((folder) => this.folders.add(folder));
+    for (const folder of folders) this.folders.add(folder);
     if (this.folders.size !== before) {
       this.projectRoots = new ProjectRoots([...this.folders]);
     }

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 
+import { CheckCancelled, Checker } from '../../../src/language-server/jsii-items';
 import {
   encodeMessage,
   JsiiDiagnosticsByUri,
@@ -11,7 +12,6 @@ import {
   LspMessage,
   MessageReader,
 } from '../../../src/language-server/lsp-protocol';
-import { CheckCancelled, Checker } from '../../../src/language-server/jsii-items';
 import { Middleman } from '../../../src/language-server/middleman';
 
 // The middleman between a fake editor and a fake TypeScript server, with a checker the tests answer by hand.
@@ -25,7 +25,11 @@ beforeEach(() => {
   uri = pathToFileURL(path.join(projectRoot, 'index.ts')).href;
 });
 
+/** The middlemen of a test, closed after it, so that no run that waits keeps the tests going. */
+const middlemen: Middleman[] = [];
+
 afterEach(() => {
+  for (const middleman of middlemen.splice(0)) middleman.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 });
 
@@ -94,6 +98,7 @@ function setUp() {
     debounceMs: 5,
     log: (m) => logs.push(m),
   });
+  middlemen.push(middleman);
   return {
     middleman,
     checker,
