@@ -21,10 +21,12 @@ import { cacheDir } from './check-cache';
 import { isJsiiProject } from './jsii-checker';
 import {
   applyContentChanges,
+  ContentChange,
   encodeMessage,
   JsiiDiagnosticsByUri,
   LspDiagnostic,
   LspMessage,
+  mapThroughChanges,
   MessageReader,
   mergePublishParams,
   mergePullResponse,
@@ -111,6 +113,11 @@ function withClearCacheCommand(result: any): any {
   };
 }
 
+/** `items` with the items of `uri` replaced. */
+function withItems(items: JsiiDiagnosticsByUri, uri: string, itemsOfUri: LspDiagnostic[]): JsiiDiagnosticsByUri {
+  return items.has(uri) ? new Map([...items, [uri, itemsOfUri]]) : items;
+}
+
 /** The checks of one jsii project: its open documents, its checker and the items of jsii found last. */
 class ProjectChecks {
   /** Open documents of the project, by URI. */
@@ -119,6 +126,8 @@ class ProjectChecks {
   private readonly changedPaths = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
   private running = false;
+  /** The edits of open documents since the run in progress started, in order. */
+  private changesDuringRun: Array<{ readonly uri: string; readonly changes: readonly ContentChange[] }> = [];
   private jsii: JsiiDiagnosticsByUri = new Map();
 
   public constructor(
@@ -153,8 +162,14 @@ class ProjectChecks {
     if (document == null) {
       return;
     }
+    const uri = params.textDocument.uri;
     document.text = applyContentChanges(document.text, params.contentChanges);
     document.version = params.textDocument.version;
+    // Until the next check, the items of the file move with the text.
+    this.jsii = withItems(this.jsii, uri, mapThroughChanges(this.jsii.get(uri) ?? [], params.contentChanges));
+    if (this.running) {
+      this.changesDuringRun.push({ uri, changes: params.contentChanges });
+    }
     this.changedPaths.add(document.path);
     this.schedule();
   }
@@ -202,25 +217,22 @@ class ProjectChecks {
       return;
     }
     this.running = true;
+    this.changesDuringRun = [];
     const overlay = Object.fromEntries([...this.documents.values()].map((d) => [d.path, d.text]));
     const changed = [...this.changedPaths];
     this.changedPaths.clear();
-    const showCached = (cached: JsiiDiagnosticsByUri) => {
-      if (this.changedPaths.size === 0) {
-        this.showResult(cached);
-      }
-    };
-    this.checker.check(overlay, changed, showCached).then(
+    // The run checks the text as it is now. Its items move with the edits made meanwhile; the next run, already
+    // scheduled then, gives them for the new text.
+    const showMapped = (items: JsiiDiagnosticsByUri) => this.showResult(this.mappedThroughChangesDuringRun(items));
+    this.checker.check(overlay, changed, showMapped).then(
       (result) => {
         this.running = false;
-        // When the text changed during the run, its positions can be out of date. The next run, already scheduled,
-        // gives the items for the new text.
-        if (this.changedPaths.size === 0) {
-          this.showResult(result);
-        }
+        showMapped(result);
+        this.changesDuringRun = [];
       },
       (error) => {
         this.running = false;
+        this.changesDuringRun = [];
         if (error instanceof CheckCancelled) {
           // The cancelled run did not read all of `changed`: the next one reads them again.
           for (const file of changed) {
@@ -232,6 +244,14 @@ class ProjectChecks {
         }
       },
     );
+  }
+
+  private mappedThroughChangesDuringRun(items: JsiiDiagnosticsByUri): JsiiDiagnosticsByUri {
+    let result = items;
+    for (const { uri, changes } of this.changesDuringRun) {
+      result = withItems(result, uri, mapThroughChanges(result.get(uri) ?? [], changes));
+    }
+    return result;
   }
 
   private showResult(result: JsiiDiagnosticsByUri) {

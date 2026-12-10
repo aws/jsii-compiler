@@ -122,6 +122,57 @@ export function applyContentChanges(
   return result;
 }
 
+/** A change of `textDocument/didChange`. Without a range, it replaces the whole text. */
+export interface ContentChange {
+  readonly range?: LspRange;
+  readonly text: string;
+}
+
+/**
+ * The items of a file after the `changes`, until a new check gives them again: an item after a change moves with
+ * the text, an item that a change touches goes, and a change of the whole text takes all items.
+ *
+ * shortcut: the related information of an item keeps its range; map it as well if it points into edited files.
+ */
+export function mapThroughChanges(items: readonly LspDiagnostic[], changes: readonly ContentChange[]): LspDiagnostic[] {
+  let result = [...items];
+  for (const change of changes) {
+    const range = change.range;
+    if (range == null) {
+      return [];
+    }
+    result = result.flatMap((item) => {
+      if (comparePositions(item.range.end, range.start) <= 0) {
+        return [item];
+      }
+      if (comparePositions(item.range.start, range.end) < 0) {
+        return [];
+      }
+      const moved = (p: LspPosition) => positionAfterChange(p, range, change.text);
+      return [{ ...item, range: { start: moved(item.range.start), end: moved(item.range.end) } }];
+    });
+  }
+  return result;
+}
+
+/** Where a position at or after the end of `range` is once `range` is replaced by `text`. */
+function positionAfterChange(position: LspPosition, range: LspRange, text: string): LspPosition {
+  const lines = text.split('\n');
+  const lastLine = range.start.line + lines.length - 1;
+  if (position.line !== range.end.line) {
+    return { line: position.line - range.end.line + lastLine, character: position.character };
+  }
+  const lastLineStart = lines.length === 1 ? range.start.character : 0;
+  return {
+    line: lastLine,
+    character: lastLineStart + lines[lines.length - 1].length + position.character - range.end.character,
+  };
+}
+
+function comparePositions(a: LspPosition, b: LspPosition): number {
+  return a.line - b.line || a.character - b.character;
+}
+
 /** `DiagnosticSeverity` values of the protocol. A hint is not listed among the problems. */
 export const SEVERITY_INFORMATION = 3;
 export const SEVERITY_HINT = 4;

@@ -259,7 +259,48 @@ const edit = (t: ReturnType<typeof setUp>, text: string, version = 2) =>
     params: { textDocument: { uri, version }, contentChanges: [{ text }] },
   });
 
-test('an edit during a run waits for it, its result is dropped, and the next run reads the changed file', async () => {
+test('the items of a file move with its edits, also those of a run that ends after them', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t, 'export class Box<T> {}\n');
+  await tick();
+  const itemAt = (start: number, end: number) => ({
+    ...jsiiItem('bad'),
+    range: { start: { line: 0, character: start }, end: { line: 0, character: end } },
+  });
+  const deleteCharacter = (version: number, character: number) =>
+    t.fromClient({
+      method: 'textDocument/didChange',
+      params: {
+        textDocument: { uri, version },
+        contentChanges: [
+          { range: { start: { line: 0, character }, end: { line: 0, character: character + 1 } }, text: '' },
+        ],
+      },
+    });
+  const pull = async (id: number) => {
+    t.fromClient({ id, method: 'textDocument/diagnostic', params: { textDocument: { uri } } });
+    t.fromServer({ id, result: { kind: 'full', items: [] } });
+    await tick();
+    return t.toClient.at(-1)?.result.items;
+  };
+
+  t.checker.runs[0].resolve(new Map([[uri, [itemAt(13, 16)]]]));
+  await tick();
+  // `export` becomes `expor`: the item on `Box` moves one character to the left at once.
+  deleteCharacter(2, 5);
+  expect(await pull(10)).toEqual([itemAt(12, 15)]);
+
+  // A run that checked `expor class Box<T> {}` ends after one more deletion, `expor` to `expo`.
+  await tick();
+  expect(t.checker.runs).toHaveLength(2);
+  deleteCharacter(3, 4);
+  t.checker.runs[1].resolve(new Map([[uri, [itemAt(12, 15)]]]));
+  await tick();
+  expect(await pull(11)).toEqual([itemAt(11, 14)]);
+});
+
+test('an edit during a run waits for it, and the next run reads the changed file', async () => {
   const t = setUp();
   initialize(t, true);
   open(t, 'one');
