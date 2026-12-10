@@ -10,7 +10,8 @@
  * ---------------------------------------------------------------------------
  */
 import { loadProjectInfo } from '../project-info';
-import { hashFiles, readCache, writeCache } from './check-cache';
+import { readCache, writeCache } from './check-cache';
+import { hashFiles } from './hash-files';
 import { itemsOf, JsiiChecker, settingsKey } from './jsii-checker';
 import { JsiiDiagnosticsByUri, LspDiagnostic } from './lsp-protocol';
 

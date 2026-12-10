@@ -12,10 +12,8 @@
  * on first use. Showing the items reads only the manifest and the diagnostics.
  * ---------------------------------------------------------------------------
  */
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { Worker } from 'node:worker_threads';
 
 import type * as spec from '@jsii/spec';
 
@@ -84,10 +82,6 @@ export interface Cache {
   readonly files: readonly CachedFile[];
   /** The run of the cache, with its types read on first use, or `undefined` when the index of the types is broken. */
   run(): RunResult | undefined;
-}
-
-export function hashText(text: string | Buffer): string {
-  return crypto.hash('sha1', text, 'base64');
 }
 
 export function cacheDir(projectRoot: string): string {
@@ -274,34 +268,3 @@ async function pausedAndStopped(stopped: () => boolean): Promise<boolean> {
   await new Promise((resolve) => setImmediate(resolve));
   return stopped();
 }
-
-/**
- * The hash of the text of each of `files` that can be read, computed in a worker thread, so that the check process
- * can open the project meanwhile. A worker that fails gives no hashes, and the files count as changed.
- */
-export function hashFiles(files: readonly string[]): Promise<Map<string, string>> {
-  return new Promise((resolve) => {
-    try {
-      const worker = new Worker(HASH_FILES_WORKER, { eval: true, workerData: files });
-      worker.once('message', (hashes: Array<[string, string]>) => resolve(new Map(hashes)));
-      worker.once('error', () => resolve(new Map()));
-      worker.once('exit', () => resolve(new Map()));
-    } catch {
-      resolve(new Map());
-    }
-  });
-}
-
-/** The code of the worker of {@link hashFiles}. It hashes the way {@link hashText} does. */
-const HASH_FILES_WORKER = `
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const { parentPort, workerData } = require('node:worker_threads');
-const hashes = [];
-for (const file of workerData) {
-  try {
-    hashes.push([file, crypto.hash('sha1', fs.readFileSync(file), 'base64')]);
-  } catch {}
-}
-parentPort.postMessage(hashes);
-`;

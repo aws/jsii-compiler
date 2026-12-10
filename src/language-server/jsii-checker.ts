@@ -22,7 +22,8 @@ import { configureCategories, JsiiDiagnostic } from '../jsii-diagnostic';
 import { loadProjectInfo, ProjectInfo } from '../project-info';
 import { VERSION } from '../version';
 import { isSilenced } from '../warnings';
-import { Cache, CacheContents, hashText } from './check-cache';
+import { Cache, CacheContents } from './check-cache';
+import { hashText } from './hash-files';
 import {
   JSII_SOURCE,
   JsiiDiagnosticsByUri,

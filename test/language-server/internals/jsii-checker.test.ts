@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url';
 
 import { Assembler } from '../../../src/assembler';
 import { compileJsiiForTest } from '../../../src/helpers';
-import { CACHE_VERSION, hashFiles, readCache, writeCache } from '../../../src/language-server/check-cache';
+import { CACHE_VERSION, readCache, writeCache } from '../../../src/language-server/check-cache';
+import { hashFiles, hashText } from '../../../src/language-server/hash-files';
 import { isJsiiProject, itemsOf, JsiiChecker, settingsKey } from '../../../src/language-server/jsii-checker';
 import { JsiiDiagnosticsByUri } from '../../../src/language-server/lsp-protocol';
 import { loadProjectInfo } from '../../../src/project-info';
@@ -659,5 +660,32 @@ describe('suppressed warnings', () => {
     } finally {
       checker.close();
     }
+  });
+});
+
+describe('hashFiles', () => {
+  test('hashes in a worker, and in this thread when no worker can start, with the same result', async () => {
+    const missing = path.join(projectRoot, 'missing.ts');
+    const expected = new Map([[file, hashText(fs.readFileSync(file))]]);
+    expect(await hashFiles([file, missing])).toEqual(expected);
+
+    let started = 0;
+    let inThisThread: typeof hashFiles | undefined;
+    jest.isolateModules(() => {
+      jest.doMock('node:worker_threads', () => ({
+        ...jest.requireActual('node:worker_threads'),
+        Worker: class {
+          public constructor() {
+            started++;
+            throw new Error('no worker');
+          }
+        },
+      }));
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      inThisThread = require('../../../src/language-server/hash-files').hashFiles;
+    });
+    jest.dontMock('node:worker_threads');
+    expect(await inThisThread!([file, missing])).toEqual(expected);
+    expect(started).toBe(1);
   });
 });
