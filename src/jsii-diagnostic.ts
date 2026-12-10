@@ -731,6 +731,13 @@ export class JsiiDiagnostic implements Diagnostic {
     name: 'language-compatibility/abstract-class-missing-prop-impl',
   });
 
+  public static readonly JSII_5022_TYPE_NAME_CONFLICTS_WITH_GO_CONSTRUCTOR = Code.warning({
+    code: 5022,
+    formatter: (type: spec.Type, constructorName: string, cls: spec.ClassType) =>
+      `The type "${type.name}" has the same name as the function "${constructorName}" that Go generates to construct class "${cls.name}". This would result in invalid code in Go. Consider renaming "${type.name}".`,
+    name: 'language-compatibility/type-name-conflicts-with-go-constructor',
+  });
+
   //////////////////////////////////////////////////////////////////////////////
   // 6000 => 6999 -- RESERVED
 
