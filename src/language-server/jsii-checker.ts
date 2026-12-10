@@ -99,7 +99,8 @@ export class JsiiChecker {
     if (last != null && changed.length === 0 && packageChange === 'none') {
       return byUri(last.diagnostics);
     }
-    const shapesBefore = last != null ? changed.map((file) => this.shapeBefore(last, file)) : [];
+    const edited = changed.filter((file) => !this.isExternal(file));
+    const shapesBefore = last != null ? edited.map((file) => this.shapeBefore(last, file)) : [];
     this.hashTexts(overlay, changed);
     if (changed.length > 0) {
       this.host.update(overlay, changed);
@@ -114,11 +115,72 @@ export class JsiiChecker {
       this.last = undefined;
       return new Map();
     }
+    // Files outside the project (the declarations of dependencies) count only when the program uses them.
+    const programFiles = new Set(this.programFiles());
+    const externals = changed.filter((file) => this.isExternal(file) && programFiles.has(file));
+    if (last != null && edited.length === 0 && externals.length === 0 && packageChange === 'none') {
+      return byUri(last.diagnostics);
+    }
+    const dependents = externals.length > 0 ? this.filesDependingOn(externals) : [];
     const run =
-      (last != null ? this.partialRun(project, layout, last, changed, shapesBefore) : undefined) ??
-      this.run(project, layout);
+      (last != null && dependents != null
+        ? this.partialRun(project, layout, last, edited, shapesBefore, [...externals, ...dependents])
+        : undefined) ?? this.run(project, layout);
     this.last = run.assembled ? run : undefined;
     return byUri(run.diagnostics);
+  }
+
+  /** Whether a file is outside the sources of the project, such as a declaration file of a dependency. */
+  private isExternal(file: string): boolean {
+    return file.includes('/node_modules/') || !file.startsWith(this.projectRoot + path.sep);
+  }
+
+  /**
+   * The source files whose types can depend on the files `externals`, which are outside the project: the files that
+   * import one of them, or a file of their package, directly or through other source files. Gives `undefined` when
+   * one of them declares global names, which any file can use.
+   */
+  private filesDependingOn(externals: readonly string[]): string[] | undefined {
+    const { program, api } = this.host.getProject();
+    if (externals.some((file) => program.getSourceFile(file)?.externalModuleIndicator == null)) {
+      return undefined;
+    }
+    const scopes = externals.map((file) => api.getCanonicalFileName(packageDirOf(file) ?? file));
+    const inScope = (target: string) => scopes.some((scope) => target === scope || target.startsWith(`${scope}/`));
+    const importers = new Map<string, string[]>();
+    for (const [file, target] of this.imports()) {
+      importers.set(target, [...(importers.get(target) ?? []), file]);
+    }
+    const reached = new Set<string>();
+    const pending = [...importers].filter(([target]) => inScope(target)).flatMap(([, files]) => files);
+    for (let file = pending.pop(); file != null; file = pending.pop()) {
+      if (!reached.has(file)) {
+        reached.add(file);
+        pending.push(...(importers.get(api.getCanonicalFileName(file)) ?? []));
+      }
+    }
+    return [...reached];
+  }
+
+  /** Each import of the source files, as the file that imports and the canonical path of the file it imports. */
+  private imports(): Array<[string, string]> {
+    const { SyntaxKind } = this.host.ts;
+    const { program, checker } = this.host.getProject();
+    const specifiers: Array<[string, any]> = [];
+    for (const file of this.sourceFiles()) {
+      for (const s of program.getSourceFile(file)?.statements ?? []) {
+        const specifier =
+          s.kind === SyntaxKind.ImportEqualsDeclaration ? s.moduleReference?.expression : s.moduleSpecifier;
+        if (specifier != null) {
+          specifiers.push([file, specifier]);
+        }
+      }
+    }
+    checker.getSymbolAtLocation.readAhead(specifiers.map(([, specifier]) => [specifier]));
+    return specifiers.flatMap(([file, specifier]): Array<[string, string]> => {
+      const target: string | undefined = checker.getSymbolAtLocation(specifier)?.declarations?.[0]?.path;
+      return target != null ? [[file, target]] : [];
+    });
   }
 
   /**
@@ -133,7 +195,7 @@ export class JsiiChecker {
     }
     const changed = cache.files.filter((f) => hashes.get(f.file) !== f.hash).map((f) => f.file);
     const cachedFiles = new Set(cache.files.map((f) => f.file));
-    changed.push(...this.sourceFiles().filter((file) => !cachedFiles.has(file)));
+    changed.push(...this.programFiles().filter((file) => !cachedFiles.has(file)));
     this.addFileHashes(hashes);
     this.last = run;
     return changed;
@@ -158,13 +220,13 @@ export class JsiiChecker {
           compilerOptionsKey: this.compilerOptionsKey(),
           run,
           fileHashes: new Map(this.fileHashes),
-          shapeOf: (file) => shapeOf(this.statementsOf(file)),
+          shapeOf: (file) => shapeOf(this.isExternal(file) ? [] : this.statementsOf(file)),
         };
   }
 
-  /** The files of the types of the last run that have no hash yet, such as the declarations of dependencies. */
-  public unhashedFiles(): string[] {
-    return [...new Set(this.last?.fileOfType.values() ?? [])].filter((file) => !this.fileHashes.has(file));
+  /** All files of the program: the sources, and the declaration files they use, such as those of dependencies. */
+  public programFiles(): readonly string[] {
+    return this.host.getProject().program.getSourceFileNames();
   }
 
   /** The source files of the project. */
@@ -217,15 +279,18 @@ export class JsiiChecker {
     last: Run,
     changed: readonly string[],
     shapesBefore: readonly FileShape[],
+    externalImpact: readonly string[],
   ): Run | undefined {
     const statementsAfter = changed.map((file) => this.statementsOf(file));
+    // A change outside the project can change what the walk over the exports finds, such as re-exported types.
+    const keepWalk = externalImpact.length === 0 && keepsExportWalk(last, changed, shapesBefore, statementsAfter);
     let revisitFiles: Set<string> | undefined;
     const run = this.run(project, layout, {
       types: last.types,
-      exportWalk: keepsExportWalk(last, changed, shapesBefore, statementsAfter) ? last.exportWalk : undefined,
+      exportWalk: keepWalk ? last.exportWalk : undefined,
       select: (declarations) => {
         const { fileOfType } = typeLocations(declarations);
-        revisitFiles = filesToRevisit(last, changed, fileOfType, (fqns) =>
+        revisitFiles = filesToRevisit(last, [...changed, ...externalImpact], fileOfType, (fqns) =>
           this.filesUsing(project, declarations, fqns),
         );
         return revisitFiles != null
@@ -384,6 +449,12 @@ function headsHash(statements: readonly Statement[]): string {
 /** The hashes of the statements of a shape that do not declare one of the types `typeNames`. */
 function outside(shape: FileShape, typeNames: ReadonlySet<string>): string[] {
   return shape.statements.filter((s) => s.typeName == null || !typeNames.has(s.typeName)).map((s) => s.hash);
+}
+
+/** The directory of the package in `node_modules` that holds a file, such as `.../node_modules/@types/node`. */
+function packageDirOf(file: string): string | undefined {
+  const match = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(file);
+  return match?.[1];
 }
 
 function readFileIfAny(file: string): Buffer | undefined {

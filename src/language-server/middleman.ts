@@ -133,6 +133,12 @@ class ProjectChecks {
     this.schedule();
   }
 
+  /** A file that is not open changed on disk. */
+  public fileChanged(file: string) {
+    this.changedPaths.add(file);
+    this.schedule();
+  }
+
   public documentClosed(uri: string) {
     const document = this.documents.get(uri);
     if (document != null) {
@@ -255,7 +261,9 @@ export class Middleman {
         break;
       case 'workspace/didChangeWatchedFiles':
         for (const change of message.params?.changes ?? []) {
-          this.settingsFileChanged(change.uri);
+          if (!this.settingsFileChanged(change.uri)) {
+            this.declarationFileChanged(change.uri);
+          }
         }
         break;
       case 'textDocument/didClose':
@@ -299,6 +307,19 @@ export class Middleman {
     }
     project.settingsChanged(path.basename(file!));
     return true;
+  }
+
+  /**
+   * Tell each jsii project that a declaration file outside the projects changed, such as one of a dependency in
+   * `node_modules`. The check process has its own TypeScript process, which does not watch the files.
+   */
+  private declarationFileChanged(uri: string): void {
+    const file = uri.startsWith('file:') ? fileURLToPath(uri) : undefined;
+    if (file?.endsWith('.d.ts') && this.projectRoots.of(file) == null) {
+      for (const project of this.projects.values()) {
+        project.fileChanged(file);
+      }
+    }
   }
 
   /** The jsii project that the file at `uri` belongs to, once one of its files has been opened. */

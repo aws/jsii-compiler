@@ -369,7 +369,7 @@ describe('the cache of the checks', () => {
     const checker = JsiiChecker.open(projectRoot);
     try {
       checker.check({}, []);
-      checker.addFileHashes(await hashFiles(checker.sourceFiles()));
+      checker.addFileHashes(await hashFiles(checker.programFiles()));
       expect(await writeCache(projectRoot, checker.cacheContents()!, () => false)).toBe(true);
     } finally {
       checker.close();
@@ -469,5 +469,101 @@ describe('the cache of the checks', () => {
     fs.writeFileSync(fileOf('b.ts'), `${fs.readFileSync(fileOf('b.ts'), 'utf8')}// A comment.\n`);
     const { runs } = await checkFromCache();
     expect(runs).toEqual(['partial', 'full']);
+  });
+});
+
+describe('a change of a declaration file outside the project', () => {
+  const fileOf = (name: string) => path.join(projectRoot, name);
+  const depFile = () => fileOf('node_modules/dep/index.d.ts');
+  const globalsFile = () => fileOf('node_modules/@types/globals/index.d.ts');
+  const write = (name: string, text: string) => {
+    fs.mkdirSync(path.dirname(fileOf(name)), { recursive: true });
+    fs.writeFileSync(fileOf(name), text);
+  };
+
+  beforeEach(() => {
+    write('node_modules/dep/package.json', JSON.stringify({ name: 'dep', version: '1.0.0', types: 'index.d.ts' }));
+    write('node_modules/dep/index.d.ts', 'export type DepName = string;\n');
+    write('node_modules/@types/globals/package.json', JSON.stringify({ name: '@types/globals', version: '1.0.0' }));
+    write('node_modules/@types/globals/index.d.ts', 'declare type GlobalName = string;\n');
+    write('index.ts', "export * from './a';\nexport * from './b';\nexport * from './c';\n");
+    // `a.ts` uses the type of the dependency, `c.ts` through `local.ts`, and `b.ts` not at all.
+    write('a.ts', "import { DepName } from 'dep';\nexport class User {\n  public readonly name?: DepName;\n}\n");
+    write('local.ts', "import { DepName } from 'dep';\nexport type LocalName = DepName;\n");
+    write(
+      'c.ts',
+      "import { LocalName } from './local';\nexport class ViaLocal {\n  public readonly name?: LocalName;\n}\n",
+    );
+    write(
+      'b.ts',
+      '/// <reference types="globals" />\nexport class Other {\n  public readonly default?: GlobalName;\n}\n',
+    );
+  });
+
+  /** A full pass, then a check after `file` changed on disk, which must give the result of a fresh full pass. */
+  function checkAfterChange(file: string, text: string) {
+    const runs: string[] = [];
+    const run = (JsiiChecker.prototype as any).run;
+    const checker = JsiiChecker.open(projectRoot);
+    const spy = jest.spyOn(JsiiChecker.prototype as any, 'run').mockImplementation(function (this: any, ...args) {
+      if (this === checker) {
+        runs.push(args[2] == null ? 'full' : 'partial');
+      }
+      return run.apply(this, args);
+    });
+    try {
+      checker.check({}, []);
+      fs.writeFileSync(file, text);
+      const result = checker.check({}, [file]);
+      const fresh = JsiiChecker.open(projectRoot);
+      try {
+        expect(result).toEqual(fresh.check({}, []));
+      } finally {
+        fresh.close();
+      }
+      return { result, runs };
+    } finally {
+      checker.close();
+      spy.mockRestore();
+    }
+  }
+  const filesWithItems = (result: JsiiDiagnosticsByUri) =>
+    [...result]
+      .filter(([, items]) => items.length > 0)
+      .map(([uri]) => path.basename(uri))
+      .sort();
+
+  test('checks again the files that import its package, directly or through other files', () => {
+    const { result, runs } = checkAfterChange(depFile(), 'export type DepName = symbol;\n');
+    expect(runs).toEqual(['full', 'partial']);
+    expect(filesWithItems(result)).toEqual(['a.ts', 'b.ts', 'c.ts']);
+  });
+
+  test('while the server was down is found from the cache', async () => {
+    const first = JsiiChecker.open(projectRoot);
+    try {
+      first.check({}, []);
+      first.addFileHashes(await hashFiles(first.programFiles()));
+      await writeCache(projectRoot, first.cacheContents()!, () => false);
+    } finally {
+      first.close();
+    }
+    fs.writeFileSync(depFile(), 'export type DepName = symbol;\n');
+    const cache = readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot).projectInfo))!;
+    const checker = JsiiChecker.open(projectRoot);
+    const fresh = JsiiChecker.open(projectRoot);
+    try {
+      const changed = checker.seed(cache, await hashFiles(cache.files.map((f) => f.file)));
+      expect(changed).toEqual([depFile()]);
+      expect(checker.check({}, changed!)).toEqual(fresh.check({}, []));
+    } finally {
+      checker.close();
+      fresh.close();
+    }
+  });
+
+  test('that declares global names makes a full pass', () => {
+    const { runs } = checkAfterChange(globalsFile(), 'declare type GlobalName = symbol;\n');
+    expect(runs).toEqual(['full', 'full']);
   });
 });

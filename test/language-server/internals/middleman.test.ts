@@ -290,6 +290,24 @@ test('an edit is checked when typing pauses', async () => {
   expect(t.checker.runs[1].overlay).toEqual({ [path.join(projectRoot, 'index.ts')]: 'three' });
 });
 
+test('a change of a declaration file outside the projects is checked by each project', async () => {
+  const t = setUp();
+  initialize(t, true);
+  open(t);
+  await tick();
+  t.checker.runs[0].resolve(new Map());
+  const declarationFile = path.join(projectRoot, 'node_modules', 'dep', 'index.d.ts');
+  const changes = [
+    { uri: pathToFileURL(declarationFile).href, type: 2 },
+    { uri: pathToFileURL(path.join(projectRoot, 'node_modules', 'dep', 'index.js')).href, type: 2 },
+  ];
+  t.fromClient({ method: 'workspace/didChangeWatchedFiles', params: { changes } });
+  await tick();
+  expect(t.checker.runs[1].changed).toEqual([declarationFile]);
+  // TypeScript gets the notification too.
+  expect(t.toServer.at(-1)?.method).toBe('workspace/didChangeWatchedFiles');
+});
+
 test('a change of package.json runs the checks, and a change of tsconfig.json restarts the checker', async () => {
   const t = setUp();
   initialize(t, true);

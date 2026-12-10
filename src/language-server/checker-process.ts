@@ -115,7 +115,7 @@ class CheckService {
       return changed;
     }
     // Without a cache, the files are hashed while the first run checks them.
-    this.hashing = hashFiles(checker.sourceFiles()).then((hashes) => checker.addFileHashes(hashes));
+    this.hashing = hashFiles(checker.programFiles()).then((hashes) => checker.addFileHashes(hashes));
     return [];
   }
 
@@ -128,10 +128,6 @@ class CheckService {
   private async writeCache(): Promise<void> {
     this.stopWrite = false;
     await this.hashing;
-    const unhashed = this.checker?.unhashedFiles() ?? [];
-    if (unhashed.length > 0) {
-      this.checker?.addFileHashes(await hashFiles(unhashed));
-    }
     const contents = this.checker?.cacheContents();
     if (this.stopWrite || contents == null || contents.run === this.cachedRun) {
       return;
