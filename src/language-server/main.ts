@@ -1,8 +1,9 @@
 /*
  * ---------------------------------------------------------------------------
- * The entry point of the jsii language server, started by `tsdk/tsgo`. The
- * arguments (`--lsp --stdio`) go to the TypeScript 7 compiler, which runs as
- * the real language server, and this process sits between it and the editor.
+ * The entry point of the jsii language server, started by `tsdk/tsgo` or by
+ * `jsii --lsp --stdio`. The arguments (`--lsp --stdio`) go to the TypeScript 7
+ * compiler, which runs as the real language server, and this process sits
+ * between it and the editor.
  * ---------------------------------------------------------------------------
  */
 import { spawn } from 'node:child_process';

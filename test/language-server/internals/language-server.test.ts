@@ -9,6 +9,7 @@ import { encodeMessage, LspMessage, MessageReader } from '../../../src/language-
 // These tests start `tsdk/tsgo` as an editor does, on a small jsii project, and talk to it over stdio.
 
 const TSGO = path.resolve(__dirname, '../../../tsdk/tsgo');
+const JSII = path.resolve(__dirname, '../../../bin/jsii');
 
 jest.setTimeout(60_000);
 
@@ -51,16 +52,17 @@ afterEach(() => {
 
 /** A client that starts the server and sends and waits for messages. */
 class TestClient {
-  private readonly child = spawn(process.execPath, [TSGO, '--lsp', '--stdio'], {
-    cwd: projectRoot,
-    stdio: ['pipe', 'pipe', 'ignore'],
-  });
+  private readonly child;
   private readonly reader = new MessageReader();
   private readonly received: LspMessage[] = [];
   private readonly waiters: Array<() => void> = [];
   private nextId = 1;
 
-  public constructor(private readonly pullDiagnostics: boolean) {
+  public constructor(private readonly pullDiagnostics: boolean, command = TSGO) {
+    this.child = spawn(process.execPath, [command, '--lsp', '--stdio'], {
+      cwd: projectRoot,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
     this.child.stdout.on('data', (chunk: Buffer) => {
       for (const message of this.reader.push(chunk)) {
         this.received.push(message);
@@ -169,4 +171,16 @@ test('a project without a jsii field gets only the answers of TypeScript', async
   await client.stop();
 
   expect((answer.result.items as Array<{ source: string }>).map((i) => i.source)).toEqual(['ts']);
+});
+
+test('`jsii --lsp --stdio` runs the same server', async () => {
+  const client = new TestClient(true, JSII);
+  await client.start();
+  client.open('export class Greeter {\n  public readonly default = "x";\n}\n');
+
+  await client.waitFor((m) => m.method === 'workspace/diagnostic/refresh');
+  const answer = await client.request('textDocument/diagnostic', { textDocument: { uri } });
+  await client.stop();
+
+  expect(answer.result.items).toEqual([expect.objectContaining({ source: 'jsii', code: 'JSII5018' })]);
 });

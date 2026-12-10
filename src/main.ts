@@ -38,6 +38,14 @@ enum OPTION_GROUP {
 }
 
 (async () => {
+  const args = process.argv.slice(2);
+  if (args.includes('--lsp')) {
+    // `jsii --lsp --stdio` runs the jsii language server, as `tsdk/tsgo` does, for editors that start a language server
+    // by its command. stdout carries the protocol, so nothing else runs. The compiler does not load this module.
+    (await import('./language-server/main.js')).main(args);
+    return;
+  }
+
   await emitSupportPolicyInformation();
 
   await yargs
