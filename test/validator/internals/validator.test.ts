@@ -73,6 +73,183 @@ describe('type references', () => {
   });
 });
 
+<<<<<<< HEAD
+=======
+describe('assemblies without types', () => {
+  // "types" is optional in the assembly schema.
+  test('an assembly without types is valid', () => {
+    const assembly = assemblyWith({});
+    delete assembly.types;
+
+    expect(validate(assembly)).toEqual([]);
+  });
+});
+
+describe('member names', () => {
+  test('members without a name are skipped by the Java getter and setter checks', () => {
+    // The spec requires a name, the validator still guards against its absence.
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.Klass': klass('Klass', { methods: [{} as spec.Method, { name: 'getFoo' }] }),
+      }),
+    );
+
+    expect(diagnostics).toEqual([expect.objectContaining({ jsiiCode: 5000 })]);
+  });
+
+  test('a member that is not bound to a source node gets a diagnostic without a location', () => {
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.Klass': klass('Klass', { methods: [{ name: 'getFoo' }] }),
+      }),
+    );
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        jsiiCode: 5000,
+        messageText: expect.stringContaining('Rename "Klass.getFoo"'),
+        file: undefined,
+        start: undefined,
+      }),
+    ]);
+  });
+});
+
+describe('inheritance', () => {
+  test('members of a class whose base class cannot be resolved are not marked as overrides', () => {
+    const method: spec.Method = { name: 'method' };
+    const property: spec.Property = { name: 'prop', type: { primitive: spec.PrimitiveType.String } };
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.Klass': klass('Klass', { base: 'testpkg.Missing', methods: [method], properties: [property] }),
+      }),
+    );
+
+    // The unresolvable base itself is reported...
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        jsiiCode: 3000,
+        messageText: 'Exported APIs cannot use un-exported type "testpkg.Missing"',
+      }),
+    ]);
+    // ...and nothing is recorded as overriding it.
+    expect(method.overrides).toBeUndefined();
+    expect(property.overrides).toBeUndefined();
+  });
+
+  test('an abstract class "implementing" a class is not checked for optional properties', () => {
+    // JSII5021 only applies to interfaces. A class in the "interfaces" list is reported elsewhere (JSII3005).
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.Other': klass('Other', {
+          properties: [{ name: 'prop', optional: true, type: { primitive: spec.PrimitiveType.String } }],
+        }),
+        'testpkg.Klass': klass('Klass', { abstract: true, interfaces: ['testpkg.Other'] }),
+      }),
+    );
+
+    expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(5021);
+  });
+
+  test('JSII5021: an abstract class that does not declare an optional interface property', () => {
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.IOther': {
+          assembly: 'testpkg',
+          fqn: 'testpkg.IOther',
+          kind: spec.TypeKind.Interface,
+          name: 'IOther',
+          properties: [
+            { abstract: true, name: 'prop', optional: true, type: { primitive: spec.PrimitiveType.String } },
+          ],
+        },
+        'testpkg.Klass': klass('Klass', { abstract: true, interfaces: ['testpkg.IOther'] }),
+      }),
+    );
+
+    expect(diagnostics).toEqual([expect.objectContaining({ jsiiCode: 5021 })]);
+  });
+});
+
+describe('JSII5020 language-compatibility/static-member-name-conflicts-with-nested-type', () => {
+  test('is reported for an enum member and a type nested in the enum', () => {
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.Enum': {
+          assembly: 'testpkg',
+          fqn: 'testpkg.Enum',
+          kind: spec.TypeKind.Enum,
+          name: 'Enum',
+          members: [{ name: 'A' }, { name: 'B' }],
+        },
+        'testpkg.Enum.A': klass('A', { fqn: 'testpkg.Enum.A', namespace: 'Enum' }),
+      }),
+    );
+
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        jsiiCode: 5020,
+        messageText:
+          'The static member "Enum.A" has the same PascalCased representation as nested type "Enum.A". This would result in invalid code in Go.',
+      }),
+    );
+  });
+});
+
+describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructor', () => {
+  const initializer: spec.Initializer = {};
+
+  test('is reported for a type named like the constructor of a class in the same submodule', () => {
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.sub.Project': klass('Project', { fqn: 'testpkg.sub.Project', namespace: 'sub', initializer }),
+        'testpkg.sub.NewProject': klass('NewProject', { fqn: 'testpkg.sub.NewProject', namespace: 'sub' }),
+      }),
+    );
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        jsiiCode: 5022,
+        messageText:
+          'The type "NewProject" has the same name as the function "NewProject" that Go generates to construct class "Project". This would result in invalid code in Go. Consider renaming "NewProject".',
+      }),
+    ]);
+  });
+
+  test('is not reported for a type in another submodule, which is another Go package', () => {
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.Project': klass('Project', { initializer }),
+        'testpkg.sub.NewProject': klass('NewProject', { fqn: 'testpkg.sub.NewProject', namespace: 'sub' }),
+      }),
+    );
+
+    expect(diagnostics).toEqual([]);
+  });
+
+  test('uses the Go name of a nested class, and finds the Go name of a nested type', () => {
+    const diagnostics = validate(
+      assemblyWith({
+        'testpkg.Outer': klass('Outer'),
+        'testpkg.Outer.Inner': klass('Inner', { fqn: 'testpkg.Outer.Inner', namespace: 'Outer', initializer }),
+        'testpkg.NewOuter': klass('NewOuter'),
+        'testpkg.NewOuter.Inner_Override': klass('Inner_Override', {
+          fqn: 'testpkg.NewOuter.Inner_Override',
+          namespace: 'NewOuter',
+        }),
+      }),
+    );
+
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        jsiiCode: 5022,
+        messageText: expect.stringContaining('the function "NewOuter_Inner_Override"'),
+      }),
+    ]);
+  });
+});
+
+>>>>>>> 9812bb18 (feat: warn when a type name conflicts with a Go constructor function (#3492))
 function validate(assembly: spec.Assembly, dependencyClosure: spec.Assembly[] = []): JsiiDiagnostic[] {
   // The validator only reads the dependency closure from the project info.
   const projectInfo = { dependencyClosure } as unknown as ProjectInfo;
