@@ -64,18 +64,38 @@ test('after @jsii suppress: only the codes jsii reports on the declaration, minu
     { ...warning(text, 'JSII9998', 'public readonly default'), severity: 3 },
   ];
   const { position } = at(source);
+  const documentation = {
+    kind: 'markdown',
+    value: '**JSII5019** `language-compatibility/member-name-conflicts-with-type-name`\n\nHere: a name clash',
+  };
+  // Without snippets, the reason is plain text after the code or name.
   expect(jsiiCompletions(text, position, items)).toEqual([
     {
       label: 'JSII5019',
       kind: 21,
       detail: 'language-compatibility/member-name-conflicts-with-type-name',
-      documentation: {
-        kind: 'markdown',
-        value: '**JSII5019** `language-compatibility/member-name-conflicts-with-type-name`\n\nHere: a name clash',
-      },
+      documentation,
+      insertText: 'JSII5019 TODO: why is this OK?',
+    },
+    {
+      label: 'member-name-conflicts-with-type-name',
+      kind: 21,
+      detail: 'JSII5019',
+      documentation,
+      insertText: 'member-name-conflicts-with-type-name TODO: why is this OK?',
     },
   ]);
-  expect(labels(source.replace('reserved-word', 'JSII5019'), items)).toEqual(['JSII5018']);
+  // With snippets, the reason is a placeholder, selected after the code or name is picked.
+  expect(
+    (jsiiCompletions(text, position, items, true) as any[]).map(({ insertText, insertTextFormat }) => ({
+      insertText,
+      insertTextFormat,
+    })),
+  ).toEqual([
+    { insertText: 'JSII5019 ${1:TODO: why is this OK?}', insertTextFormat: 2 },
+    { insertText: 'member-name-conflicts-with-type-name ${1:TODO: why is this OK?}', insertTextFormat: 2 },
+  ]);
+  expect(labels(source.replace('reserved-word', 'JSII5019'), items)).toEqual(['JSII5018', 'reserved-word']);
   expect(labels(source, [])).toEqual([]);
   // The class has no warnings of its own: its members' warnings are not offered on it.
   const onClass = `/** @jsii suppress | */\n${text}`;

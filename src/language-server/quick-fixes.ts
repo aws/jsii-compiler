@@ -14,8 +14,8 @@ import { FixData, JsiiItemData, LspDiagnostic, LspPosition, LspRange, offsetAt, 
 /** The `severity` of a warning in the protocol. */
 const SEVERITY_WARNING = 2;
 
-/** The words the quick fix writes as the reason, for the user to replace. */
-const REASON = 'reason';
+/** The words the quick fix and the completion write as the reason of `@jsii suppress`, for the user to replace. */
+export const SUPPRESSION_REASON = 'TODO: why is this OK?';
 /** Where the reason goes in the text of an edit, until it becomes the reason or a snippet placeholder. */
 const REASON_MARK = '\u0000';
 
@@ -191,8 +191,8 @@ function replacement(text: string, start: number, end: number, newText: string):
   ];
   return {
     range: { start: positionAt(text, start), end: positionAt(text, end) },
-    newText: newText.replace(REASON_MARK, REASON),
-    snippet: escapeSnippet(snippetText.join('')).replace(REASON_MARK, `\${1:${REASON}}`),
+    newText: newText.replace(REASON_MARK, SUPPRESSION_REASON),
+    snippet: escapeSnippet(snippetText.join('')).replace(REASON_MARK, `\${1:${SUPPRESSION_REASON}}`),
   };
 }
 

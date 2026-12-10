@@ -11,10 +11,13 @@ import { JSII_DIRECTIVES } from '../directives';
 import { Code } from '../jsii-diagnostic';
 import { parseWarningCodes } from '../warnings';
 import { JsiiItemData, LspDiagnostic, LspPosition, offsetAt, positionAt } from './lsp-protocol';
+import { SUPPRESSION_REASON } from './quick-fixes';
 
 /** `CompletionItemKind` values of the protocol. */
 const KIND_KEYWORD = 14;
 const KIND_CONSTANT = 21;
+/** `InsertTextFormat.Snippet` of the protocol. */
+const INSERT_AS_SNIPPET = 2;
 
 /** The `severity` of a warning in the protocol. */
 const SEVERITY_WARNING = 2;
@@ -31,7 +34,12 @@ interface DocCommentAt {
 }
 
 /** The completion items of jsii at `position`, given the items of jsii of the file. */
-export function jsiiCompletions(text: string, position: LspPosition, items: readonly LspDiagnostic[]): unknown[] {
+export function jsiiCompletions(
+  text: string,
+  position: LspPosition,
+  items: readonly LspDiagnostic[],
+  snippets = false,
+): unknown[] {
   const comment = docCommentAt(text, offsetAt(text, position));
   if (comment == null) {
     return [];
@@ -51,12 +59,25 @@ export function jsiiCompletions(text: string, position: LspPosition, items: read
     }));
   }
   if (/^@jsii\s+suppress\s+[\w/-]*$/.test(comment.lineBefore)) {
-    return suppressibleCodes(text, comment, items).map(({ code, name, message }) => ({
-      label: code,
-      kind: KIND_CONSTANT,
-      detail: name,
-      documentation: { kind: 'markdown', value: `${codeDocs(code)}\n\nHere: ${message}` },
-    }));
+    return suppressibleCodes(text, comment, items).flatMap(({ code, name, message }) => {
+      const documentation = { kind: 'markdown', value: `${codeDocs(code)}\n\nHere: ${message}` };
+      // The code, and the last part of its name, which `@jsii suppress` reads as well.
+      const shortName = name?.split('/').pop();
+      const onlyThisCode = shortName != null && codeDocs(shortName) === codeDocs(code);
+      return [
+        { label: code, detail: name, written: code },
+        ...(onlyThisCode ? [{ label: shortName, detail: code, written: shortName }] : []),
+      ].map(({ label, detail, written }) => ({
+        label,
+        kind: KIND_CONSTANT,
+        detail,
+        documentation,
+        // The reason follows, as a selected placeholder when the client takes snippets.
+        ...(snippets
+          ? { insertText: `${written} \${1:${SUPPRESSION_REASON}}`, insertTextFormat: INSERT_AS_SNIPPET }
+          : { insertText: `${written} ${SUPPRESSION_REASON}` }),
+      }));
+    });
   }
   return [];
 }

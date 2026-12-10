@@ -692,7 +692,7 @@ describe('suppressed warnings', () => {
         expect.objectContaining({
           code: 'JSII5018',
           severity: 4,
-          message: expect.stringMatching(/\(JSII5018 suppressed: reason\)$/),
+          message: expect.stringMatching(/\(JSII5018 suppressed: TODO: why is this OK\?\)$/),
         }),
       ]);
     } finally {

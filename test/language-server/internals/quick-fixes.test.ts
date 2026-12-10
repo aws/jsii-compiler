@@ -36,7 +36,7 @@ test.each([
       'class A {',
       '  /**',
       '   * @param nope a missing param',
-      '   * @jsii suppress JSII5018 reason',
+      '   * @jsii suppress JSII5018 TODO: why is this OK?',
       '   */',
       '  public greet(who: string) { return who; }',
       '}',
@@ -47,7 +47,15 @@ test.each([
     'a declaration without docs gets a new block',
     lines('class A {', '  public lambda() {}', '}', ''),
     'public lambda',
-    lines('class A {', '  /**', '   * @jsii suppress JSII5018 reason', '   */', '  public lambda() {}', '}', ''),
+    lines(
+      'class A {',
+      '  /**',
+      '   * @jsii suppress JSII5018 TODO: why is this OK?',
+      '   */',
+      '  public lambda() {}',
+      '}',
+      '',
+    ),
   ],
   [
     'a multi-line doc comment gets a line before its closing line, with the indent of its lines',
@@ -57,7 +65,7 @@ test.each([
       'class A {',
       '  /**',
       '   * The name.',
-      '   * @jsii suppress JSII5018 reason',
+      '   * @jsii suppress JSII5018 TODO: why is this OK?',
       '   */',
       '  public readonly default = 1;',
       '}',
@@ -72,7 +80,7 @@ test.each([
       'class A {',
       '  /**',
       '   * The name.',
-      '   * @jsii suppress JSII5018 reason',
+      '   * @jsii suppress JSII5018 TODO: why is this OK?',
       '   */',
       '  public readonly default = 1;',
       '}',
@@ -86,7 +94,7 @@ test.each([
     lines(
       'class A {',
       '  /**',
-      '   * @jsii suppress JSII5018 reason',
+      '   * @jsii suppress JSII5018 TODO: why is this OK?',
       '   */',
       '  public readonly default = 1;',
       '}',
@@ -101,7 +109,7 @@ test.each([
       'class A {',
       '\t/**',
       '\t * The name.',
-      '\t * @jsii suppress JSII5018 reason',
+      '\t * @jsii suppress JSII5018 TODO: why is this OK?',
       '\t */',
       '\tpublic readonly default = 1;',
       '}',
@@ -132,7 +140,7 @@ test.each([
       '      /**',
       '       * Docs.',
       '       * @default 1',
-      '       * @jsii suppress JSII5018 reason',
+      '       * @jsii suppress JSII5018 TODO: why is this OK?',
       '       */',
       '      readonly default?: number;',
       '    }',
@@ -149,7 +157,7 @@ test.each([
       'class A {',
       '  /**',
       '   * The name.',
-      '   * @jsii suppress JSII5018 reason',
+      '   * @jsii suppress JSII5018 TODO: why is this OK?',
       '   */',
       '  public readonly default = 1;',
       '}',
@@ -160,7 +168,7 @@ test.each([
     'a declaration that does not start its line gets a one-line comment before it',
     'export interface I { readonly default: number }\n',
     'readonly default',
-    'export interface I { /** @jsii suppress JSII5018 reason */ readonly default: number }\n',
+    'export interface I { /** @jsii suppress JSII5018 TODO: why is this OK? */ readonly default: number }\n',
   ],
   [
     'a plain block comment is not a doc comment',
@@ -170,7 +178,7 @@ test.each([
       'class A {',
       '  /* note */',
       '  /**',
-      '   * @jsii suppress JSII5018 reason',
+      '   * @jsii suppress JSII5018 TODO: why is this OK?',
       '   */',
       '  public lambda() {}',
       '}',
@@ -186,7 +194,9 @@ test.each([
 test('the snippet escapes the text of the docs it rewrites', () => {
   const text = lines('class A {', '  /** Costs $1 {x} */', '  public lambda() {}', '}', '');
   const edit = suppressionEdit(text, positionAt(text, text.indexOf('public')), 'JSII5018');
-  expect(edit.snippet).toBe(lines('/**', ' * Costs \\$1 {x\\}', ' * @jsii suppress JSII5018 ${1:reason}', ' */'));
+  expect(edit.snippet).toBe(
+    lines('/**', ' * Costs \\$1 {x\\}', ' * @jsii suppress JSII5018 ${1:TODO: why is this OK?}', ' */'),
+  );
 });
 
 function warning(code: string, line: number, data?: unknown): LspDiagnostic {
@@ -226,7 +236,10 @@ test('a quick fix for each warning at the cursor that can be suppressed, as a sn
             edits: [
               {
                 range: { start: { line: 1, character: 2 }, end: { line: 1, character: 2 } },
-                snippet: { kind: 'snippet', value: '/**\n * @jsii suppress JSII5018 ${1:reason}\n */\n' },
+                snippet: {
+                  kind: 'snippet',
+                  value: '/**\n * @jsii suppress JSII5018 ${1:TODO: why is this OK?}\n */\n',
+                },
               },
             ],
           },
@@ -240,7 +253,7 @@ test('a quick fix for each warning at the cursor that can be suppressed, as a sn
       [uri]: [
         {
           range: { start: { line: 1, character: 2 }, end: { line: 1, character: 2 } },
-          newText: '/**\n   * @jsii suppress JSII5018 reason\n   */\n  ',
+          newText: '/**\n   * @jsii suppress JSII5018 TODO: why is this OK?\n   */\n  ',
         },
       ],
     },

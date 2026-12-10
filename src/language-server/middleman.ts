@@ -104,6 +104,8 @@ export class Middleman {
   private clientRefreshes = false;
   private clientSnippetEdits = false;
   private clientResolvesEdits = false;
+  /** Whether the client takes snippets as completion items. */
+  private clientSnippets = false;
   private serverResolvesCodeActions = false;
   private refreshCount = 0;
   private renameCount = 0;
@@ -171,7 +173,9 @@ export class Middleman {
       case 'textDocument/completion': {
         const text = this.textOfRequest(params);
         const jsii =
-          text != null ? jsiiCompletions(text, params.position, this.items.itemsOf(params.textDocument.uri)) : [];
+          text != null
+            ? jsiiCompletions(text, params.position, this.items.itemsOf(params.textDocument.uri), this.clientSnippets)
+            : [];
         if (jsii.length > 0) {
           this.answersToAmend.set(message.id!, (fromTypeScript) => mergeCompletions(fromTypeScript, jsii));
         }
@@ -249,6 +253,7 @@ export class Middleman {
     this.clientSnippetEdits = params?.capabilities?.workspace?.workspaceEdit?.snippetEditSupport === true;
     const resolvable: unknown = params?.capabilities?.textDocument?.codeAction?.resolveSupport?.properties;
     this.clientResolvesEdits = Array.isArray(resolvable) && resolvable.includes('edit');
+    this.clientSnippets = params?.capabilities?.textDocument?.completion?.completionItem?.snippetSupport === true;
     this.clientPulls = params?.capabilities?.textDocument?.diagnostic != null;
     this.clientRefreshes = params?.capabilities?.workspace?.diagnostics?.refreshSupport === true;
     const folders: string[] = (params?.workspaceFolders ?? []).map((f: { uri: string }) => fileURLToPath(f.uri));
