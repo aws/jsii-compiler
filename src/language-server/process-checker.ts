@@ -3,7 +3,7 @@ import * as path from 'node:path';
 
 import type { CheckReply, CheckRequest } from './checker-process';
 import { JsiiDiagnosticsByUri, LspDiagnostic } from './lsp-protocol';
-import { Checker, CheckCancelled } from './middleman';
+import { Checker, CheckCancelled } from './jsii-items';
 
 /**
  * A {@link Checker} that runs in a child process (`checker-process.js`), so that the checks, which block for seconds,

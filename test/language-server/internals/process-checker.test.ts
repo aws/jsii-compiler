@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 import { CACHE_VERSION } from '../../../src/language-server/check-cache';
 import { CheckChannel, CheckReply, serve } from '../../../src/language-server/checker-process';
-import { CheckCancelled } from '../../../src/language-server/middleman';
+import { CheckCancelled } from '../../../src/language-server/jsii-items';
 import { ProcessChecker } from '../../../src/language-server/process-checker';
 
 // The check process runs in this process: `fork` is replaced by a child whose channel is served by `serve`.

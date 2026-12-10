@@ -11,7 +11,8 @@ import {
   LspMessage,
   MessageReader,
 } from '../../../src/language-server/lsp-protocol';
-import { CheckCancelled, Checker, Middleman } from '../../../src/language-server/middleman';
+import { CheckCancelled, Checker } from '../../../src/language-server/jsii-items';
+import { Middleman } from '../../../src/language-server/middleman';
 
 // The middleman between a fake editor and a fake TypeScript server, with a checker the tests answer by hand.
 
