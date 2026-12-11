@@ -90,9 +90,70 @@ export interface AssemblerOptions {
   readonly compressAssembly?: boolean;
   /** Whether TypeScript reports an error anywhere in the program. It waits for the type check when that is still running. */
   readonly hasTypeScriptErrors: () => boolean;
+  /**
+   * Types of an earlier run to keep instead of visiting them again.
+   *
+   * @internal for the jsii language server, which sets it to check only what an edit can change.
+   */
+  readonly reuse?: ReusedTypes;
 }
 
-interface RegisteredType {
+/**
+ * The types of an earlier run, for a run that visits only the types an edit can change.
+ *
+ * @internal for the jsii language server.
+ */
+export interface ReusedTypes {
+  /** The types of the earlier run, by fqn. */
+  readonly types: Readonly<Record<string, spec.Type>>;
+  /**
+   * Called once the exports are walked, with the declaration of each type by fqn. Gives the types to visit again, or
+   * `undefined` to visit all of them.
+   */
+  readonly select: (declarations: ReadonlyMap<string, any>) => ReuseSelection | undefined;
+  /** The walk over the exports of the earlier run, to take instead of walking them again, when the edit keeps it. */
+  readonly exportWalk?: WalkedExports;
+}
+
+/**
+ * What a walk over the exports found: the registered types, the tables by symbol id, and the diagnostics.
+ *
+ * @internal for the jsii language server.
+ */
+export interface WalkedExports {
+  readonly exported: readonly RegisteredType[];
+  readonly exportedSeq: ReadonlyMap<RegisteredType, number>;
+  readonly typeFqnBySymbolId: ReadonlyMap<unknown, string>;
+  readonly exportedUnderOwnName: ReadonlySet<unknown>;
+  readonly strippedTypeSymIds: ReadonlySet<unknown>;
+  readonly strippedTypeDecls: ReadonlyMap<string, any>;
+  readonly strippedFqnBySymbolId: ReadonlyMap<unknown, string>;
+  readonly strippedSymbolIdByFqn: ReadonlyMap<string, unknown>;
+  readonly strippedDeclarations: readonly any[];
+  readonly strippedClasses: readonly spec.ClassType[];
+  readonly submoduleSymbols: ReadonlyMap<string, any>;
+  readonly submodules: Readonly<Record<string, spec.Submodule>>;
+  readonly diagnostics: readonly JsiiDiagnostic[];
+}
+
+/**
+ * The types that a run with `reuse` visits again.
+ *
+ * @internal for the jsii language server.
+ */
+export interface ReuseSelection {
+  /** The fqns of the types to visit again. Every other type that `types` has is taken from there. */
+  readonly revisit: ReadonlySet<string>;
+  /** Whether a type taken from `types` had an error in the earlier run. The validator does not run then. */
+  readonly errorsElsewhere: boolean;
+}
+
+/**
+ * A type that the walk over the exports registered, to be visited.
+ *
+ * @internal for the jsii language server, which keeps the walk of one run for the next.
+ */
+export interface RegisteredType {
   readonly name: string;
   readonly sym: any;
   readonly decl: any;
@@ -926,6 +987,10 @@ export class Assembler {
    * types that are visited later. Upgrade if the order of diagnostics matters.
    */
   private readonly deferred = new Array<{ readonly owner?: string; readonly check: () => void }>();
+  /** The diagnostics of the walk over the exports. */
+  private walkDiagnostics: JsiiDiagnostic[] = [];
+  /** The types this run takes from an earlier one (`options.reuse`), once the exports are walked. */
+  private reuseSelection?: ReuseSelection;
   /** The fqn of the type being visited, which owns the diagnostics and deferred checks made meanwhile. */
   private visitingFqn?: string;
   /** The fqn of the type whose visit, or a check it deferred, reported each diagnostic. */
@@ -979,7 +1044,14 @@ export class Assembler {
   public assemble(): spec.Assembly {
     this._diagnostics.push(...packageDiagnostics(this.assemblyName, this.options.projectInfo, this.options.readme));
     this._loadDependencyAssemblies();
-    this._registerEntryModuleExports();
+    const earlierWalk = this.options.reuse?.exportWalk;
+    if (earlierWalk != null) {
+      this._takeExportWalk(earlierWalk);
+    } else {
+      const before = this._diagnostics.length;
+      this._registerEntryModuleExports();
+      this.walkDiagnostics = this._diagnostics.slice(before);
+    }
     this._visitRegisteredTypes();
     this._propagateDatatype();
     for (const { owner, check } of this.deferred) {
@@ -997,7 +1069,8 @@ export class Assembler {
       this.declarationsStripping = { declarations: [], transformations: [] };
     }
     // As on main, the validator runs on the finished assembly, and only when the assembler reported no error.
-    this.typeModelFailed = this._diagnostics.some((d) => d.category === DiagnosticCategory.Error);
+    this.typeModelFailed =
+      !!this.reuseSelection?.errorsElsewhere || this._diagnostics.some((d) => d.category === DiagnosticCategory.Error);
     if (this.typeModelFailed) {
       LOG.debug('Skipping emit due to errors.');
     } else {
@@ -1008,6 +1081,116 @@ export class Assembler {
       }
     }
     return assembly;
+  }
+
+  /**
+   * What the walk over the exports found, for a later run of the language server that takes it (`reuse.exportWalk`).
+   *
+   * @internal for the jsii language server.
+   */
+  public exportWalk(): WalkedExports {
+    return {
+      exported: [...this.exported],
+      exportedSeq: new Map(this.exportedSeq),
+      typeFqnBySymbolId: new Map(this.typeFqnBySymbolId),
+      exportedUnderOwnName: new Set(this.exportedUnderOwnName),
+      strippedTypeSymIds: new Set(this.strippedTypeSymIds),
+      strippedTypeDecls: new Map(this.strippedTypeDecls),
+      strippedFqnBySymbolId: new Map(this.strippedFqnBySymbolId),
+      strippedSymbolIdByFqn: new Map(this.strippedSymbolIdByFqn),
+      strippedDeclarations: [...this.strippedDeclarations],
+      strippedClasses: [...this.strippedClasses],
+      submoduleSymbols: new Map(this.submoduleSymbols),
+      submodules: { ...this.submodules },
+      diagnostics: [...this.walkDiagnostics],
+    };
+  }
+
+  /**
+   * Take what an earlier walk over the exports found, instead of walking them again. The symbols of the types to
+   * visit again are read in this run's program once they are known (`_readSymbolsAgain`).
+   */
+  private _takeExportWalk(walk: WalkedExports): void {
+    this.exported.push(...walk.exported);
+    for (const [entry, seq] of walk.exportedSeq.entries()) this.exportedSeq.set(entry, seq);
+    for (const [id, fqn] of walk.typeFqnBySymbolId.entries()) this.typeFqnBySymbolId.set(id, fqn);
+    for (const id of walk.exportedUnderOwnName) this.exportedUnderOwnName.add(id);
+    for (const id of walk.strippedTypeSymIds) this.strippedTypeSymIds.add(id);
+    for (const [fqn, decl] of walk.strippedTypeDecls.entries()) this.strippedTypeDecls.set(fqn, decl);
+    for (const [id, fqn] of walk.strippedFqnBySymbolId.entries()) this.strippedFqnBySymbolId.set(id, fqn);
+    for (const [fqn, id] of walk.strippedSymbolIdByFqn.entries()) this.strippedSymbolIdByFqn.set(fqn, id);
+    this.strippedDeclarations.push(...walk.strippedDeclarations);
+    this.strippedClasses.push(...walk.strippedClasses);
+    for (const [fqn, sym] of walk.submoduleSymbols.entries()) this.submoduleSymbols.set(fqn, sym);
+    Object.assign(this.submodules, walk.submodules);
+    this._diagnostics.push(...walk.diagnostics);
+    this.walkDiagnostics = [...walk.diagnostics];
+  }
+
+  /**
+   * Read again, in this run's program, the symbols and declarations of the types `fqns` (all types without `fqns`),
+   * and of the types declared in several files. Symbols of the earlier run whose file did not change keep their
+   * ids, but not those of the edited files, nor those that merge declarations of several files.
+   */
+  private _readSymbolsAgain(fqns: ReadonlySet<string> | undefined): void {
+    const declaredInSeveralFiles = (sym: any) => new Set((sym.declarations ?? []).map((d: any) => d.path)).size > 1;
+    const stale = this.exported
+      .map((entry, index) => ({ entry, index }))
+      .filter(({ entry }) => fqns == null || fqns.has(entry.fqn) || declaredInSeveralFiles(entry.sym));
+    const decls = stale.map(({ entry }) => this._declarationInThisProgram(entry.decl));
+    this.checker.getSymbolAtLocation.readAhead(decls.map((d) => [d?.name ?? d]));
+    const newIds = new Map<unknown, unknown>();
+    for (const [i, { entry, index }] of stale.entries()) {
+      const decl = decls[i];
+      const sym = decl != null ? this.checker.getSymbolAtLocation(decl.name ?? decl) : undefined;
+      if (sym == null) {
+        throw new Error(`The declaration of ${entry.fqn} is not found again`);
+      }
+      newIds.set(entry.sym.id, sym.id);
+      const fresh = { ...entry, sym, decl };
+      this.exported[index] = fresh;
+      this.exportedSeq.set(fresh, this.exportedSeq.get(entry) ?? 0);
+      if (this.strippedTypeDecls.has(entry.fqn)) {
+        this.strippedTypeDecls.set(entry.fqn, decl);
+      }
+    }
+    const newId = (id: unknown) => (newIds.has(id) ? newIds.get(id) : id);
+    for (const map of [this.typeFqnBySymbolId, this.strippedFqnBySymbolId]) {
+      const entries = [...map].map(([id, fqn]) => [newId(id), fqn] as const);
+      map.clear();
+      for (const [id, fqn] of entries) map.set(id, fqn);
+    }
+    for (const set of [this.exportedUnderOwnName, this.strippedTypeSymIds]) {
+      const ids = [...set].map(newId);
+      set.clear();
+      for (const id of ids) set.add(id);
+    }
+    for (const [fqn, id] of this.strippedSymbolIdByFqn.entries()) this.strippedSymbolIdByFqn.set(fqn, newId(id));
+  }
+
+  /**
+   * The declaration in this run's program at the place of `decl`, a declaration of the earlier run: the same kinds
+   * and names from the top of its file. The edit did not change them, else the walk would run again.
+   */
+  private _declarationInThisProgram(decl: any): any {
+    const { SyntaxKind } = this.ts;
+    const steps: Array<{ kind: number; name: string | undefined }> = [];
+    for (let node = decl; node != null && node.kind !== SyntaxKind.SourceFile; node = node.parent) {
+      if (node.kind !== SyntaxKind.ModuleBlock) {
+        steps.unshift({ kind: node.kind, name: node.name?.text });
+      }
+    }
+    let found: any = this.program.getSourceFile(decl.getSourceFile().fileName);
+    for (const step of steps) {
+      const children: any[] =
+        found?.kind === SyntaxKind.SourceFile
+          ? found.statements
+          : found?.body?.kind === SyntaxKind.ModuleBlock
+          ? found.body.statements
+          : [found?.body].filter((b) => b != null);
+      found = children.find((c: any) => c.kind === step.kind && c.name?.text === step.name);
+    }
+    return found;
   }
 
   /** Walk the exports of the entry module, and register the types they export. */
@@ -1031,10 +1214,18 @@ export class Assembler {
    * that were made at a position come before the type visited at that position.
    */
   private _visitRegisteredTypes(): void {
-    this._prefetchMembersOfTypes();
-    this._prefetchEnumMembers();
+    const reuse = this.options.reuse;
+    const selection = (this.reuseSelection = reuse?.select(this.typeDeclarations()));
+    if (reuse?.exportWalk != null) {
+      this._readSymbolsAgain(selection?.revisit);
+    }
+    const reusedType = (entry: RegisteredType) =>
+      selection != null && !selection.revisit.has(entry.fqn) ? reuse!.types[entry.fqn] : undefined;
+    const visited = selection == null ? this.exported : this.exported.filter((e) => reusedType(e) == null);
+    this._prefetchMembersOfTypes(visited);
+    this._prefetchEnumMembers(visited);
     // Each type's symbolId starts from TypeScript's fully qualified name of its symbol.
-    this.checker.getFullyQualifiedName.readAhead(this.exported.map((e) => [e.sym]));
+    this.checker.getFullyQualifiedName.readAhead(visited.map((e) => [e.sym]));
     let walked = 0;
     const logWalkUpTo = (pos: number) => {
       for (; walked < this.walkTrace.length && this.walkTrace[walked].pos <= pos; walked++) {
@@ -1043,7 +1234,13 @@ export class Assembler {
     };
     for (const entry of this.exported) {
       logWalkUpTo(this.exportedSeq.get(entry) ?? 0);
-      this._owning(entry.fqn, () => this._visitNode(entry.name, entry.sym, entry.decl, entry.fqn));
+      const reused = reusedType(entry);
+      if (reused != null) {
+        this.types[entry.fqn] = reused;
+        this.relatedNodes.set(reused, entry.decl);
+      } else {
+        this._owning(entry.fqn, () => this._visitNode(entry.name, entry.sym, entry.decl, entry.fqn));
+      }
     }
     logWalkUpTo(Infinity);
   }
@@ -1096,6 +1293,15 @@ export class Assembler {
   /** Whether the checks of the finished assembly, which run only without errors in the type model, reported it. */
   public isFromValidation(diagnostic: JsiiDiagnostic): boolean {
     return this.validationDiagnostics.has(diagnostic);
+  }
+
+  /**
+   * The declaration of each type of the assembly, by fqn.
+   *
+   * @internal for the jsii language server.
+   */
+  public typeDeclarations(): ReadonlyMap<string, any> {
+    return new Map(this.exported.map((e) => [e.fqn, e.decl]));
   }
 
   /**
@@ -1758,9 +1964,9 @@ export class Assembler {
    * large requests before they are visited, instead of a few requests per type. `_visitMembers` then finds them in the caches it
    * reads anyway (the checker's type cache, the members cached on each type, `_jsDocTags` and `_docComment`).
    */
-  private _prefetchMembersOfTypes(): void {
+  private _prefetchMembersOfTypes(entries: readonly RegisteredType[]): void {
     const { SyntaxKind } = this.ts;
-    const decls = this.exported
+    const decls = entries
       .map((e) => e.decl)
       .filter((d) => d?.kind === SyntaxKind.ClassDeclaration || d?.kind === SyntaxKind.InterfaceDeclaration);
     const members = new Set<any>();
@@ -1772,7 +1978,7 @@ export class Assembler {
         for (const m of this._readPropertiesOfTypes(types)) members.add(m);
       }
       // The static side of each class: its type, its properties and its members (the constructor is one of them).
-      const classSyms = this.exported.filter((e) => e.decl?.kind === SyntaxKind.ClassDeclaration).map((e) => e.sym);
+      const classSyms = entries.filter((e) => e.decl?.kind === SyntaxKind.ClassDeclaration).map((e) => e.sym);
       this.checker.getTypeOfSymbol.readAhead(classSyms.map((s) => [s]));
       const staticProps = this._readPropertiesOfTypes(classSyms.map((s) => this.checker.getTypeOfSymbol(s)));
       // `prototype` has no declaration, so it has no docs to read.
@@ -3060,9 +3266,9 @@ export class Assembler {
    * Read ahead the type of each exported enum, the types of its union members, their symbols and the docs of those,
    * in a few requests instead of several per enum. `_enumMemberSymbols` and `_prefetchDocs` then find them cached.
    */
-  private _prefetchEnumMembers(): void {
+  private _prefetchEnumMembers(entries: readonly RegisteredType[]): void {
     const { SyntaxKind } = this.ts;
-    const decls = this.exported.map((e) => e.decl).filter((d) => d?.kind === SyntaxKind.EnumDeclaration);
+    const decls = entries.map((e) => e.decl).filter((d) => d?.kind === SyntaxKind.EnumDeclaration);
     try {
       const types: any[] = this.checker.getTypeAtLocation(decls).filter((t: any) => t != null);
       const isUnion = (t: any) => typeof t.isUnionType === 'function' && t.isUnionType();
