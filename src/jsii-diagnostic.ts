@@ -1004,14 +1004,20 @@ export class JsiiDiagnostic implements Diagnostic {
 
 export type DiagnosticMessageFormatter = (...args: any[]) => JsiiDiagnostic['messageText'];
 
-export function configureCategories(records: { [code: string]: DiagnosticCategory }) {
+/** Set the categories of diagnostic codes. Gives the categories they had, so that they can be set back. */
+export function configureCategories(records: { [code: string]: DiagnosticCategory }): {
+  [code: string]: DiagnosticCategory;
+} {
+  const previous: { [code: string]: DiagnosticCategory } = {};
   for (const [code, category] of Object.entries(records)) {
     const diagCode = Code.lookup(diagnosticCode(code));
     if (!diagCode) {
       throw new Error(`Unrecognized diagnostic code '${code}'`);
     }
+    previous[code] = diagCode.category;
     diagCode.category = category;
   }
+  return previous;
 }
 
 function diagnosticCode(str: string): string | number {
