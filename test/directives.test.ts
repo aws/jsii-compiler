@@ -500,24 +500,48 @@ describe('@jsii ignore', () => {
   });
 });
 
-describe('JSII2100 jsii-directive/struct-on-non-interface', () => {
-  // https://github.com/aws/jsii-compiler/issues/2942
-  test.each([
-    ['a class', '/** @jsii struct */ export class Klass {}'],
-    ['an enum', '/** @jsii struct */ export enum Enm { A }'],
-    ['a property', 'export class Klass {\n  /** @jsii struct */\n  public readonly a?: string;\n}'],
-  ])('is reported for "@jsii struct" on %s', (_, source) => {
-    const diagnostics = jsiiDiagnostics(source);
+const STRUCT_DIRECTIVE_MESSAGE =
+  'Illegal use of "@jsii struct" directive. It is only valid on interfaces with only readonly properties.';
+const STRUCT_HINT_MESSAGE =
+  'Illegal use of "@struct" hint. It is only valid on interfaces with only readonly properties.';
 
-    expect(diagnostics.map((d) => d.jsiiCode)).toContain(2100);
-    expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(2999);
+describe('JSII7001 "@jsii struct" on a non-interface', () => {
+  // https://github.com/aws/jsii-compiler/issues/2942
+  // https://github.com/aws/jsii-compiler/issues/3494: it is an error, like the "@struct" hint
+  test.each([
+    ['a class', '/** @jsii struct */ export class Klass {}', 'Klass'],
+    ['an enum', '/** @jsii struct */ export enum Enm { A }', 'Enm'],
+    ['a property', 'export class Klass {\n  /** @jsii struct */\n  public readonly a?: string;\n}', 'a'],
+  ])('is reported as an error for "@jsii struct" on %s', (_, source, annotated) => {
+    const all = jsiiDiagnostics(source);
+    const codes = all.map((d) => d.jsiiCode);
+    expect(codes).not.toContain(2100);
+    expect(codes).not.toContain(2999);
+
+    const diagnostics = all.filter((d) => d.jsiiCode === 7001);
+    expect(diagnostics).toHaveLength(1);
+    const [diag] = diagnostics;
+    expect(diag.category).toBe(ts.DiagnosticCategory.Error);
+    expect(diag.messageText).toBe(STRUCT_DIRECTIVE_MESSAGE);
+    expect(diag.file?.text.slice(diag.start, diag.start! + diag.length!).trim()).toBe('@jsii struct');
+    expect(diag.relatedInformation).toHaveLength(1);
+    const [related] = diag.relatedInformation!;
+    expect(related.messageText).toBe('The annotated declaration is here');
+    expect(related.file?.text.slice(related.start, related.start! + related.length!)).toBe(annotated);
   });
 
-  test('is not reported for the @struct hint, which reports JSII7001', () => {
-    const codes = jsiiDiagnostics('/** @struct */ export class Klass {}').map((d) => d.jsiiCode);
+  test('is reported with the same code and category as the "@struct" hint on a class', () => {
+    const report = (tag: string) =>
+      jsiiDiagnostics(`/** ${tag} */ export class Klass {}`)
+        .filter((d) => d.jsiiCode === 2100 || d.jsiiCode === 7001)
+        .map((d) => ({ code: d.jsiiCode, category: d.category, message: d.messageText }));
 
-    expect(codes).toContain(7001);
-    expect(codes).not.toContain(2100);
+    expect(report('@struct')).toEqual([
+      { code: 7001, category: ts.DiagnosticCategory.Error, message: STRUCT_HINT_MESSAGE },
+    ]);
+    expect(report('@jsii struct')).toEqual([
+      { code: 7001, category: ts.DiagnosticCategory.Error, message: STRUCT_DIRECTIVE_MESSAGE },
+    ]);
   });
 });
 
@@ -541,12 +565,30 @@ describe('@jsii struct', () => {
     expect(directive.diagnostics.map((d) => d.code)).toEqual(hint.diagnostics.map((d) => d.code));
   });
 
-  test('on an interface with a method reports JSII7001 at the directive', () => {
-    const [diag] = jsiiDiagnostics('/** @jsii struct */ export interface IConfig { method(): void }').filter(
+  // The message names what was written: the "@jsii struct" directive or the "@struct" hint.
+  test.each([
+    ['@jsii struct', STRUCT_DIRECTIVE_MESSAGE],
+    ['@struct', STRUCT_HINT_MESSAGE],
+  ])('%s on an interface with a method reports JSII7001 at the tag', (tag, message) => {
+    const diagnostics = jsiiDiagnostics(`/** ${tag} */ export interface IConfig { method(): void }`).filter(
       (d) => d.jsiiCode === 7001,
     );
 
-    expect(diag).toBeDefined();
+    expect(diagnostics).toHaveLength(1);
+    const [diag] = diagnostics;
+    expect(diag.category).toBe(ts.DiagnosticCategory.Error);
+    expect(diag.messageText).toBe(message);
+    expect(diag.file?.text.slice(diag.start, diag.start! + diag.length!)).toContain(tag);
+  });
+
+  test('on a later declaration of a merged interface with a method reports JSII7001 at the directive', () => {
+    const diagnostics = jsiiDiagnostics(
+      'export interface IConfig { readonly a: string }\n/** @jsii struct */\nexport interface IConfig { method(): void }',
+    ).filter((d) => d.jsiiCode === 7001);
+
+    expect(diagnostics).toHaveLength(1);
+    const [diag] = diagnostics;
+    expect(diag.messageText).toBe(STRUCT_DIRECTIVE_MESSAGE);
     expect(diag.file?.text.slice(diag.start, diag.start! + diag.length!)).toContain('@jsii struct');
   });
 });
@@ -581,7 +623,7 @@ describe('directives on overloads', () => {
     const later = kind === 'constructor' ? 'public constructor(a: string);' : 'm';
 
     test.each([
-      ['@jsii struct', 2100],
+      ['@jsii struct', 7001],
       ['@jsii bogus', 2999],
       ['@struct', 7001],
     ])('%s on the first overload is reported at the comment', (comment, code) => {
@@ -589,7 +631,7 @@ describe('directives on overloads', () => {
     });
 
     test.each([
-      ['@jsii struct', 2100],
+      ['@jsii struct', 7001],
       ['@jsii bogus', 2999],
       ['@struct', 7001],
     ])('%s on a later overload is reported at the comment', (comment, code) => {
@@ -597,7 +639,7 @@ describe('directives on overloads', () => {
     });
 
     test.each([
-      ['@jsii struct', 2100],
+      ['@jsii struct', 7001],
       ['@struct', 7001],
     ])('%s points at the overload it annotates', (comment, code) => {
       expect(diagnosticsFor(kind, comment, code, [1])).toEqual([expect.objectContaining({ related: [later] })]);
@@ -605,7 +647,7 @@ describe('directives on overloads', () => {
     });
 
     test.each([
-      ['@jsii struct', 2100],
+      ['@jsii struct', 7001],
       ['@jsii bogus', 2999],
       ['@struct', 7001],
     ])('%s on two overloads is reported once for each', (comment, code) => {
