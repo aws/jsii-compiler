@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// Set "js/ts.tsdk.path" to this directory and "js/ts.experimental.useTsgo" to true, and VS Code starts this file as
+// its TypeScript 7 language server with `--lsp --stdio`. It runs `jsii --lsp --stdio`.
+require('../lib/main.js');
