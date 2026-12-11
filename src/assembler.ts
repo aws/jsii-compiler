@@ -1977,7 +1977,11 @@ export class Assembler implements Emitter {
         (result.hints as { struct?: boolean }).struct = true;
       } else {
         this._diagnostics.push(
-          JsiiDiagnostic.JSII_2100_STRUCT_ON_NON_INTERFACE.create(structDirective).addRelatedInformationIf(
+          JsiiDiagnostic.JSII_7001_ILLEGAL_HINT.create(
+            structDirective,
+            'jsii struct',
+            'interfaces with only readonly properties',
+          ).addRelatedInformationIf(
             ts.getNameOfDeclaration(annotated) ?? annotated,
             'The annotated declaration is here',
           ),
@@ -2110,13 +2114,21 @@ export class Assembler implements Emitter {
       if ((jsiiType.methods ?? []).length === 0) {
         jsiiType.datatype = true;
       } else if (hints.struct) {
+        // Report the @struct hint if there is one, else the "@jsii struct" directive, on any of the merged declarations
+        const typeDecls = type.symbol.declarations ?? [];
+        const structHint = typeDecls.map((d) => _findHint(d, 'struct')).find((tag) => tag != null);
+        const structDirective = structHint
+          ? undefined
+          : typeDecls
+              .map((d) => Directives.of(d, (diag) => this._diagnostics.push(diag)).struct)
+              .find((node) => node != null);
         this._diagnostics.push(
           jsiiType.methods!.reduce((diag, mthod) => {
             const node = bindings.getMethodRelatedNode(mthod);
             return node
               ? diag.addRelatedInformation(ts.getNameOfDeclaration(node) ?? node, 'A method is declared here')
               : diag;
-          }, JsiiDiagnostic.JSII_7001_ILLEGAL_HINT.create(declaration && (_findHint(declaration, 'struct') ?? Directives.of(declaration, (diag) => this._diagnostics.push(diag)).struct), 'struct', 'interfaces with only readonly properties').addRelatedInformationIf(ts.getNameOfDeclaration(declaration) ?? declaration, 'The annotated declartion is here')),
+          }, JsiiDiagnostic.JSII_7001_ILLEGAL_HINT.create(structHint ?? structDirective, structDirective ? 'jsii struct' : 'struct', 'interfaces with only readonly properties').addRelatedInformationIf(ts.getNameOfDeclaration(declaration) ?? declaration, 'The annotated declartion is here')),
         );
       }
 
