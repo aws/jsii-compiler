@@ -181,12 +181,61 @@ export class CompilerHost {
     return new CompilerHost(ts, api, snapshot, tsconfigPath);
   }
 
+  /** The snapshot of the files on disk, without the layer {@link update} adds. */
+  private diskSnapshot: any;
+
   private constructor(
     public readonly ts: TypeScriptApi,
     private readonly api: any,
-    private readonly snapshot: any,
+    private snapshot: any,
     public readonly tsconfigPath: string,
-  ) {}
+  ) {
+    this.diskSnapshot = snapshot;
+  }
+
+  /**
+   * Make the project see `overlay` (file name to text, such as the unsaved text of an editor) instead of the files on
+   * disk, and re-read `changed` files. The TypeScript 7 process keeps what did not change.
+   *
+   * @internal for the jsii language server.
+   */
+  public update(overlay: Readonly<Record<string, string>>, changed: readonly string[]): void {
+    // A layer stays in every snapshot made from the one that has it. So the files on disk are kept in a snapshot of
+    // their own, and the snapshot the project reads is that one with the current layer.
+    // Without `ensurePrograms`, a new snapshot keeps the old program and does not read the changes.
+    const previous = this.snapshot;
+    const onDisk = changed.filter((file) => !Object.hasOwn(overlay, file));
+    if (onDisk.length > 0) {
+      const base = this.diskSnapshot.update({ fileNotifications: { changed: onDisk }, ensurePrograms: true });
+      if (base !== this.diskSnapshot && this.diskSnapshot !== previous) {
+        this.diskSnapshot.dispose();
+      }
+      this.diskSnapshot = base;
+    }
+    const open = Object.keys(overlay);
+    this.snapshot =
+      open.length === 0
+        ? this.diskSnapshot
+        : this.diskSnapshot.update({
+            fileNotifications: { changed: open },
+            fileSystem: { kind: 'layer', files: { ...overlay } },
+            ensurePrograms: true,
+          });
+    if (previous !== this.snapshot && previous !== this.diskSnapshot) {
+      previous.dispose();
+    }
+  }
+
+  /**
+   * The files that refer to the symbol a name node declares, as TypeScript finds the references.
+   *
+   * @internal for the jsii language server.
+   */
+  public filesReferring(name: any): string[] {
+    const project = this.snapshot.getConfiguredProject(this.tsconfigPath);
+    const entries: any[] = project.languageService.getReferencedSymbolsForNode(name, name.end - 1);
+    return entries.flatMap((entry) => entry.references.map((reference: any) => reference.path as string));
+  }
 
   /** RPC timing info (requestCount/bytes) when JSII_TS7_TIMING is enabled. */
   public getTimingInfo(): any {
@@ -218,6 +267,9 @@ export class CompilerHost {
     // dispose/close can throw EPIPE, which must not mask the real result.
     try {
       this.snapshot.dispose();
+      if (this.diskSnapshot !== this.snapshot) {
+        this.diskSnapshot.dispose();
+      }
     } catch {
       /* ignore */
     }

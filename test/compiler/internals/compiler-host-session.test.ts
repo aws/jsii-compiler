@@ -6,8 +6,8 @@ import { CompilerHost } from '../../../src/compiler-host';
 import { compileJsiiForTest } from '../../../src/helpers';
 
 // The session with the TypeScript 7 process. Compiling a project is what drives it (opening it, the program and the
-// checker, the types of nodes, closing it): that is what the first test does. The others are what happens when the
-// process does not answer, which no project makes happen, so they use the host directly.
+// checker, the types of nodes, closing it): that is what the first test does. The others use the host directly, for
+// what no project makes happen: a process that does not answer, and what only the language server asks for.
 
 let projectRoot: string;
 let host: CompilerHost | undefined;
@@ -75,4 +75,28 @@ test('closes when the snapshot and the process cannot be closed any more', () =>
   // Close the real ones, so the process does not outlive the test.
   real.snapshot.dispose();
   real.api.close();
+});
+
+// Direct: only the jsii language server changes the files of an open project.
+test('reads the text of an overlay instead of the disk, and the disk again once the overlay is gone', () => {
+  host = CompilerHost.open(projectRoot);
+  const file = path.join(projectRoot, 'a.ts');
+  const textOf = () => host!.getProject().program.getSourceFile(file)?.text;
+  expect(textOf()).toContain('class A');
+
+  host.update({ [file]: 'export class Edited {}\n' }, [file]);
+  expect(textOf()).toBe('export class Edited {}\n');
+
+  fs.writeFileSync(file, 'export class OnDisk {}\n');
+  host.update({}, [file]);
+  expect(textOf()).toBe('export class OnDisk {}\n');
+});
+
+// Direct: only the jsii language server asks which files use a declaration.
+test('finds the files that refer to a declaration', () => {
+  fs.writeFileSync(path.join(projectRoot, 'c.ts'), "import { A } from './a';\nexport const c = new A();\n");
+  host = CompilerHost.open(projectRoot);
+  const declaration = host.getProject().program.getSourceFile(path.join(projectRoot, 'a.ts')).statements[0];
+  const files = host.filesReferring(declaration.name).map((f) => path.basename(f));
+  expect([...new Set(files)].sort()).toEqual(['a.ts', 'c.ts']);
 });
