@@ -38,6 +38,13 @@ interface JSDocContainer {
   readonly jsDoc?: ReadonlyArray<{ readonly tags?: readonly DirectiveJSDocTag[] }>;
 }
 
+/** The directives of `@jsii <directive>` that `Directives` reads, with a line on what each does. */
+export const JSII_DIRECTIVES = {
+  ignore: 'Leave this declaration out of the jsii assembly.',
+  struct: 'Make this interface a struct (a data type), also when its name looks like a behavioral interface.',
+  suppress: 'Suppress a jsii warning on this declaration: `@jsii suppress <code or name> [reason]`.',
+} as const;
+
 /**
  * TSDoc-style directives that can be attached to a symbol.
  */
@@ -70,9 +77,12 @@ export class Directives {
   public readonly struct?: DirectiveJSDocNode;
   /** Suppression codes from `@jsii suppress <code>` directives. */
   public readonly suppressions: readonly string[] = [];
+  /** The `@jsii suppress <code> [reason]` directives, with where they are written. */
+  public readonly suppressionDirectives: readonly SuppressionDirective[] = [];
 
   private constructor(node: DirectiveNode, onDiagnostic: (diag: JsiiDiagnostic) => void) {
     const suppressions: string[] = [];
+    const suppressionDirectives: SuppressionDirective[] = [];
     for (const tag of jsDocTagsOf(node)) {
       switch (tag.tagName.text) {
         case 'internal':
@@ -86,7 +96,7 @@ export class Directives {
           }
           for (const { text, jsdocNode } of comments) {
             const [subcommand, ...rest] = text.split(/\s+/);
-            switch (subcommand) {
+            switch (subcommand as keyof typeof JSII_DIRECTIVES) {
               case 'ignore':
                 this.ignore ??= jsdocNode;
                 break;
@@ -94,9 +104,14 @@ export class Directives {
                 this.struct ??= jsdocNode;
                 break;
               case 'suppress': {
-                const code = rest[0];
+                const [code, ...reason] = rest;
                 if (code) {
                   suppressions.push(code);
+                  suppressionDirectives.push({
+                    code,
+                    reason: reason.length > 0 ? reason.join(' ') : undefined,
+                    location: locationOf(node, jsdocNode),
+                  });
                 }
                 break;
               }
@@ -110,7 +125,16 @@ export class Directives {
       }
     }
     this.suppressions = suppressions;
+    this.suppressionDirectives = suppressionDirectives;
   }
+}
+
+/** A `@jsii suppress <code> [reason]` directive. */
+export interface SuppressionDirective {
+  /** The code or name of the warnings it suppresses, as written. */
+  readonly code: string;
+  readonly reason?: string;
+  readonly location: DiagnosticLocation;
 }
 
 /**
