@@ -2,10 +2,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as log4js from 'log4js';
-import * as ts from 'typescript';
 
 import { makeProjectInfo } from './make-project-info';
-import { Compiler } from '../../../src/compiler';
+import { Compiler, EmitResult, stripDeprecatedSettings } from '../../../src/compiler';
+import { DiagnosticCategory } from '../../../src/diagnostic';
 import { stripAnsi } from '../../../src/utils';
 
 /**
@@ -81,7 +81,7 @@ describe('Compiler configuration', () => {
     const result = compiler.emit();
 
     expect(result.diagnostics).toContainEqual(
-      expect.objectContaining({ category: ts.DiagnosticCategory.Error, code: 5033 }),
+      expect.objectContaining({ category: DiagnosticCategory.Error, code: 5033 }),
     );
   });
 
@@ -90,8 +90,8 @@ describe('Compiler configuration', () => {
       rmSync(join(sourceDir, 'README.md'));
       const compiler = new Compiler({ projectInfo: makeProjectInfo(sourceDir, 'index.d.ts') });
 
-      let compiled!: (result: ts.EmitResult) => void;
-      const firstCompilation = new Promise<ts.EmitResult>((resolve) => {
+      let compiled!: (result: EmitResult) => void;
+      const firstCompilation = new Promise<EmitResult>((resolve) => {
         compiled = resolve;
       });
       const watch = await compiler.watch({
@@ -222,5 +222,24 @@ describe('Compiler project references', () => {
 
   test('ignores dependencies that are Node.js built-in modules', () => {
     expect(compileWithDependencies({ punycode: '*' }).references).toEqual([]);
+  });
+});
+
+describe('stripDeprecatedSettings', () => {
+  const withCdkBuild = (stripDeprecated: boolean) =>
+    makeProjectInfo(sourceDir, 'index.d.ts', { packageJson: { 'cdk-build': { stripDeprecated } } });
+
+  test('takes the options when they give a setting, as the CLI always does', () => {
+    expect(
+      stripDeprecatedSettings({ stripDeprecated: false, stripDeprecatedAllowListFile: 'list.txt' }, withCdkBuild(true)),
+    ).toEqual({ stripDeprecated: false, stripDeprecatedAllowListFile: 'list.txt' });
+  });
+
+  test('else takes cdk-build.stripDeprecated of package.json, with no allow-list', () => {
+    expect(stripDeprecatedSettings({}, withCdkBuild(true))).toEqual({
+      stripDeprecated: true,
+      stripDeprecatedAllowListFile: undefined,
+    });
+    expect(stripDeprecatedSettings({}, makeProjectInfo(sourceDir, 'index.d.ts')).stripDeprecated).toBe(false);
   });
 });
