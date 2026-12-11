@@ -763,6 +763,22 @@ export interface BuildProjectOptions {
   readonly listWatchInputs?: boolean;
 }
 
+/**
+ * The --strip-deprecated settings of the assembler: those of the options when they give them, else
+ * `cdk-build.stripDeprecated` of package.json with no allow-list. The CLI always gives them, from its flag.
+ *
+ * @internal for the jsii language server, which builds its assembler like a build does.
+ */
+export function stripDeprecatedSettings(
+  options: Pick<BuildProjectOptions, 'stripDeprecated' | 'stripDeprecatedAllowListFile'>,
+  projectInfo: ProjectInfo,
+): { readonly stripDeprecated: boolean; readonly stripDeprecatedAllowListFile?: string } {
+  return {
+    stripDeprecated: options.stripDeprecated ?? !!(projectInfo.packageJson as any)['cdk-build']?.stripDeprecated,
+    stripDeprecatedAllowListFile: options.stripDeprecatedAllowListFile,
+  };
+}
+
 export interface BuildProjectResult {
   readonly assembly?: spec.Assembly;
   readonly typeCount: number;
@@ -912,8 +928,12 @@ function openProject(options: BuildProjectOptions): { host: CompilerHost; projec
   return { host: reopened, project: reopened.getProject() };
 }
 
-/** Where the build reads the package from and writes its output, as the assembly records it. */
-interface OutputLayout {
+/**
+ * Where the build reads the package from and writes its output, as the assembly records it.
+ *
+ * @internal for the jsii language server, which builds its assembler like a build does.
+ */
+export interface OutputLayout {
   readonly tscOutDir?: string;
   /** Only set with an `outDir`. */
   readonly tscRootDir?: string;
@@ -925,8 +945,10 @@ interface OutputLayout {
  * Take `outDir` and `rootDir` from the tsconfig the program uses, as jsii on TypeScript 6 does: as written in
  * `package.json` for a generated tsconfig, and from the program's options for a user tsconfig. `rootDir` only counts
  * with an `outDir`. When it is not set, the common directory of the sources is used, as tsc did.
+ *
+ * @internal for the jsii language server, which builds its assembler like a build does.
  */
-function outputLayout(options: BuildProjectOptions, project: TypeScriptProject): OutputLayout {
+export function outputLayout(options: BuildProjectOptions, project: TypeScriptProject): OutputLayout {
   const { projectRoot, projectInfo } = options;
   const programOptions = project.program.getCompilerOptions();
   // @TODO(NEXT): generated-config dirs stay as written in package.json (`./build`, `.`) because main records them so
@@ -1134,8 +1156,7 @@ class ProjectBuild {
       entry: this.layout.entry,
       assemblyName: projectInfo.name,
       defaultStability: projectInfo.stability,
-      stripDeprecated: this.options.stripDeprecated ?? !!(projectInfo.packageJson as any)['cdk-build']?.stripDeprecated,
-      stripDeprecatedAllowListFile: this.options.stripDeprecatedAllowListFile,
+      ...stripDeprecatedSettings(this.options, projectInfo),
       tscRootDir: this.layout.tscRootDir,
       tscOutDir: this.layout.tscOutDir,
       readme: loadReadme(projectRoot),
@@ -1404,8 +1425,10 @@ function syntheticErrorDiagnostic(messageText: string): Diagnostic {
 /**
  * Load and render the package README the same way the default backend does
  * (including literate example inclusion), so `assembly.readme` matches.
+ *
+ * @internal for the jsii language server, which builds its assembler like a build does.
  */
-function loadReadme(projectRoot: string): spec.ReadMe | undefined {
+export function loadReadme(projectRoot: string): spec.ReadMe | undefined {
   const fileName = fs.readdirSync(projectRoot).find((file) => file.toLocaleLowerCase() === 'readme.md');
   if (fileName == null) {
     return undefined;

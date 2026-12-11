@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import * as log4js from 'log4js';
 
 import { makeProjectInfo } from './make-project-info';
-import { Compiler, EmitResult } from '../../../src/compiler';
+import { Compiler, EmitResult, stripDeprecatedSettings } from '../../../src/compiler';
 import { DiagnosticCategory } from '../../../src/diagnostic';
 import { stripAnsi } from '../../../src/utils';
 
@@ -222,5 +222,24 @@ describe('Compiler project references', () => {
 
   test('ignores dependencies that are Node.js built-in modules', () => {
     expect(compileWithDependencies({ punycode: '*' }).references).toEqual([]);
+  });
+});
+
+describe('stripDeprecatedSettings', () => {
+  const withCdkBuild = (stripDeprecated: boolean) =>
+    makeProjectInfo(sourceDir, 'index.d.ts', { packageJson: { 'cdk-build': { stripDeprecated } } });
+
+  test('takes the options when they give a setting, as the CLI always does', () => {
+    expect(
+      stripDeprecatedSettings({ stripDeprecated: false, stripDeprecatedAllowListFile: 'list.txt' }, withCdkBuild(true)),
+    ).toEqual({ stripDeprecated: false, stripDeprecatedAllowListFile: 'list.txt' });
+  });
+
+  test('else takes cdk-build.stripDeprecated of package.json, with no allow-list', () => {
+    expect(stripDeprecatedSettings({}, withCdkBuild(true))).toEqual({
+      stripDeprecated: true,
+      stripDeprecatedAllowListFile: undefined,
+    });
+    expect(stripDeprecatedSettings({}, makeProjectInfo(sourceDir, 'index.d.ts')).stripDeprecated).toBe(false);
   });
 });
