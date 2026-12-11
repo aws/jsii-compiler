@@ -30,7 +30,7 @@ export interface FixContext {
 /** The fixes of each code that has some. */
 const FIXES: Record<number, (context: FixContext) => FixData[]> = {
   1000: removeConstOfEnum,
-  2100: removeStructDirective,
+  7001: removeStructMarker,
   3000: exportHiddenType,
   3001: exportHiddenType,
   3008: makePropertyReadonly,
@@ -161,28 +161,36 @@ function removeConstOfEnum({ node, text }: FixContext): FixData[] {
   ];
 }
 
-/** JSII2100: remove the `@jsii struct` directive, with its line when nothing else is on it. */
-function removeStructDirective({ node, text }: FixContext): FixData[] {
-  const tag = text.lastIndexOf('@jsii', startOf(node));
-  if (tag < 0) {
+/** The two ways to ask for a struct, as JSII7001 names them, and how each is written. */
+const STRUCT_MARKERS = [
+  {
+    message: '"@jsii struct" directive',
+    tag: '@jsii',
+    written: /^@jsii\s+struct\b[ \t]*/,
+    title: 'Remove "@jsii struct"',
+  },
+  { message: '"@struct" hint', tag: '@struct', written: /^@struct(?![\w-])[ \t]*/, title: 'Remove @struct' },
+];
+
+/**
+ * JSII7001 on `@jsii struct` or `@struct` where it cannot make a struct: remove what the message names, with its
+ * line when nothing else is on it.
+ */
+function removeStructMarker({ diagnostic, node, text }: FixContext): FixData[] {
+  const marker = STRUCT_MARKERS.find((m) => diagnostic.messageText.includes(m.message));
+  const tag = marker != null ? text.lastIndexOf(marker.tag, startOf(node)) : -1;
+  const written = tag >= 0 ? marker!.written.exec(text.slice(tag))?.[0] : undefined;
+  if (written == null) {
     return [];
   }
   const lineStart = text.lastIndexOf('\n', tag - 1) + 1;
   const newline = text.indexOf('\n', tag);
   const lineEnd = newline < 0 ? text.length : newline + 1;
-  const line = text.slice(lineStart, lineEnd);
-  const directive = /^@jsii\s+struct\b[ \t]*/.exec(text.slice(tag))?.[0];
-  if (directive == null) {
-    return [];
-  }
-  const alone = /^\s*(\/\*\*|\*)?\s*@jsii\s+struct\s*(\*\/)?\s*$/.test(line);
-  const [start, end] = alone ? [lineStart, lineEnd] : [tag, tag + directive.length];
+  const rest = text.slice(lineStart, tag) + text.slice(tag + written.length, lineEnd);
+  const alone = /^\s*(\/\*\*|\*)?\s*(\*\/)?\s*$/.test(rest);
+  const [start, end] = alone ? [lineStart, lineEnd] : [tag, tag + written.length];
   return [
-    {
-      title: 'Remove "@jsii struct"',
-      isPreferred: true,
-      edits: [{ range: rangeOfOffsets(text, start, end), newText: '' }],
-    },
+    { title: marker!.title, isPreferred: true, edits: [{ range: rangeOfOffsets(text, start, end), newText: '' }] },
   ];
 }
 

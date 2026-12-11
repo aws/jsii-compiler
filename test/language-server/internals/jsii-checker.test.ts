@@ -784,8 +784,14 @@ describe('the quick fixes of errors', () => {
 
   test.each([
     ['JSII1000', 'export const enum Color {\n  RED = 0,\n}\n', 'Remove "const"'],
-    ['JSII2100', '/**\n * @jsii struct\n */\nexport class Foo {}\n', 'Remove "@jsii struct"'],
-    ['JSII2100', '/** @jsii struct */\nexport class Foo {}\n', 'Remove "@jsii struct"'],
+    ['JSII7001', '/**\n * @jsii struct\n */\nexport class Foo {}\n', 'Remove "@jsii struct"'],
+    ['JSII7001', '/** @jsii struct */\nexport class Foo {}\n', 'Remove "@jsii struct"'],
+    ['JSII7001', '/**\n * Docs.\n * @struct\n */\nexport class Foo {}\n', 'Remove @struct'],
+    [
+      'JSII7001',
+      '/**\n * Greets.\n * @struct\n */\nexport interface IGreeter {\n  greet(): void;\n}\n',
+      'Remove @struct',
+    ],
     [
       'JSII3001',
       'interface Hidden {\n  readonly a: string;\n}\nexport class Foo {\n  public bar(h: Hidden): string {\n    return h.a;\n  }\n}\n',
