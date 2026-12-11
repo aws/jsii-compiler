@@ -422,6 +422,10 @@ export class JsiiDiagnostic implements Diagnostic {
     name: 'jsii-directive/missing-argument',
   });
 
+  /**
+   * @deprecated No longer reported. "@jsii struct" on a non-interface is reported as JSII7001, like the "@struct" hint.
+   * The code stays registered, so settings that name it (`jsii.diagnostics`, `--silence-warnings`) keep working.
+   */
   public static readonly JSII_2100_STRUCT_ON_NON_INTERFACE = Code.warning({
     code: 2100,
     formatter: () => 'The "@jsii struct" directive is only applicable to interface declarations.',
@@ -753,8 +757,11 @@ export class JsiiDiagnostic implements Diagnostic {
 
   public static readonly JSII_7001_ILLEGAL_HINT = Code.error({
     code: 7001,
-    formatter: (hint: string, ...valid: readonly string[]) =>
-      `Illegal use of "@${hint}" hint. It is only valid on ${valid.join(', ')}.`,
+    // `hint` is what was written: "struct" for the @struct hint, "jsii struct" for the "@jsii struct" directive
+    formatter: (hint: string, ...valid: readonly string[]) => {
+      const kind = hint.startsWith('jsii ') ? 'directive' : 'hint';
+      return `Illegal use of "@${hint}" ${kind}. It is only valid on ${valid.join(', ')}.`;
+    },
     name: 'documentation/illegal-hint',
   });
 

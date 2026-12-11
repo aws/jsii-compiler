@@ -505,6 +505,17 @@ function declarationsOf(sym: any, primary: any, project: any): any[] {
   return decls.length > 0 ? decls : [primary];
 }
 
+/** The first non-nullish result of `fn` over `items`, or `undefined` when there is none. */
+function firstDefined<T, R>(items: readonly T[], fn: (item: T) => R | null | undefined): R | undefined {
+  for (const item of items) {
+    const result = fn(item);
+    if (result != null) {
+      return result;
+    }
+  }
+  return undefined;
+}
+
 /** The jsii primitive of a type, from its flags. `undefined` when the type is not one of these primitives. */
 function primitiveOfFlags(flags: number, TypeFlags: any): spec.PrimitiveType | undefined {
   if (flags & TypeFlags.NonPrimitive) {
@@ -3436,10 +3447,14 @@ export class Assembler {
       }
     } else if (hintsStruct) {
       // The hint cannot make an interface with methods a struct (JSII7001).
+      // Reported at the `@struct` hint if there is one, else at the `@jsii struct` directive, on any merged declaration.
+      const declarations = declarationsOf(sym, decl, this.project);
+      const hintNode = firstDefined(declarations, (d) => this._jsDocTagNode(d, 'struct'));
+      const directiveNode = hintNode ? undefined : firstDefined(declarations, (d) => this._structDirectiveNode(d));
       let diag = this._report(
         JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
-        this._jsDocTagNode(decl, 'struct') ?? this._structDirectiveNode(decl),
-        'struct',
+        hintNode ?? directiveNode,
+        directiveNode ? 'jsii struct' : 'struct',
         'interfaces with only readonly properties',
       ).addRelatedInformationIf(
         this._diagnosticLocation(this._nameOrDeclaration(decl)),
@@ -6175,7 +6190,7 @@ export class Assembler {
   }
 
   /**
-   * JSII2100 when the `@jsii struct` directive is on a declaration that is not an interface, at the directive of each
+   * JSII7001 when the `@jsii struct` directive is on a declaration that is not an interface, at the directive of each
    * overload or merged declaration that has one. On an interface, the directive works like the `@struct` hint (see
    * `_visitInterface`). Reading the directives of every declaration also reports their unknown directives (JSII2999).
    */
@@ -6190,7 +6205,12 @@ export class Assembler {
     for (const d of declarationsOf(sym, decl, this.project)) {
       const directive = this._structDirectiveNode(d);
       if (directive != null && decl.kind !== this.ts.SyntaxKind.InterfaceDeclaration) {
-        this._report(JsiiDiagnostic.JSII_2100_STRUCT_ON_NON_INTERFACE, directive).addRelatedInformationIf(
+        this._report(
+          JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
+          directive,
+          'jsii struct',
+          'interfaces with only readonly properties',
+        ).addRelatedInformationIf(
           this._diagnosticLocation(this._nameOrDeclaration(d)),
           'The annotated declaration is here',
         );
