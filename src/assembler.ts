@@ -32,7 +32,7 @@ import { findDependencyDirectory } from './common/find-utils';
 import { SymbolIdChecker, symbolIdentifier } from './common/symbol-id';
 import { TypeScriptApi, TypeScriptProject } from './compiler-host';
 import { DiagnosticCategory } from './diagnostic';
-import { Directives } from './directives';
+import { Directives, SuppressionDirective } from './directives';
 import { normalizeConfigPath } from './helpers';
 import {
   Code,
@@ -925,7 +925,19 @@ export class Assembler {
    * diagnostics can come out in another order when deferred checks depend on
    * types that are visited later. Upgrade if the order of diagnostics matters.
    */
-  private readonly deferred = new Array<() => void>();
+  private readonly deferred = new Array<{ readonly owner?: string; readonly check: () => void }>();
+  /** The fqn of the type being visited, which owns the diagnostics and deferred checks made meanwhile. */
+  private visitingFqn?: string;
+  /** The fqn of the type whose visit, or a check it deferred, reported each diagnostic. */
+  private readonly ownerOfDiagnostic = new WeakMap<JsiiDiagnostic, string>();
+  /** The diagnostics of `_validateAssembly`. */
+  private readonly validationDiagnostics = new WeakSet<JsiiDiagnostic>();
+  /** The `@jsii suppress` directive that suppressed each diagnostic. */
+  private readonly suppressionOfDiagnostic = new WeakMap<JsiiDiagnostic, SuppressionDirective>();
+  /** The node each diagnostic points at, for the quick fixes of the language server. */
+  private readonly nodeOfDiagnostic = new WeakMap<JsiiDiagnostic, any>();
+  /** The `@jsii suppress` directives of the declarations this run read. */
+  private readonly readSuppressions = new Set<SuppressionDirective>();
   /** The JSII5018 diagnostics already reported, by `file:start:name`. */
   private readonly reservedWordReports = new Set<string>();
 
@@ -970,8 +982,8 @@ export class Assembler {
     this._registerEntryModuleExports();
     this._visitRegisteredTypes();
     this._propagateDatatype();
-    for (const check of this.deferred) {
-      check();
+    for (const { owner, check } of this.deferred) {
+      this._owning(owner, check);
     }
     this._resolveInheritedInitializers();
     this._validateTypesAgainstPositions();
@@ -989,7 +1001,11 @@ export class Assembler {
     if (this.typeModelFailed) {
       LOG.debug('Skipping emit due to errors.');
     } else {
+      const before = this._diagnostics.length;
       this._validateAssembly(assembly);
+      for (const diagnostic of this._diagnostics.slice(before)) {
+        this.validationDiagnostics.add(diagnostic);
+      }
     }
     return assembly;
   }
@@ -1027,9 +1043,59 @@ export class Assembler {
     };
     for (const entry of this.exported) {
       logWalkUpTo(this.exportedSeq.get(entry) ?? 0);
-      this._visitNode(entry.name, entry.sym, entry.decl, entry.fqn);
+      this._owning(entry.fqn, () => this._visitNode(entry.name, entry.sym, entry.decl, entry.fqn));
     }
     logWalkUpTo(Infinity);
+  }
+
+  /** Run `work` with `owner` as the type that owns the diagnostics and deferred checks it makes. */
+  private _owning(owner: string | undefined, work: () => void): void {
+    const before = this._diagnostics.length;
+    const outer = this.visitingFqn;
+    this.visitingFqn = owner;
+    try {
+      work();
+    } finally {
+      this.visitingFqn = outer;
+      if (owner != null) {
+        for (const diagnostic of this._diagnostics.slice(before)) {
+          this.ownerOfDiagnostic.set(diagnostic, owner);
+        }
+      }
+    }
+  }
+
+  /** Run `check` once all types are visited, as a check of the type being visited now. */
+  private _defer(check: () => void): void {
+    this.deferred.push({ owner: this.visitingFqn, check });
+  }
+
+  /** The fqn of the type whose visit, or a check it deferred, reported `diagnostic`. */
+  public ownerOf(diagnostic: JsiiDiagnostic): string | undefined {
+    return this.ownerOfDiagnostic.get(diagnostic);
+  }
+
+  /** The `@jsii suppress` directive that suppressed `diagnostic`, if any. */
+  public suppressionOf(diagnostic: JsiiDiagnostic): SuppressionDirective | undefined {
+    return this.suppressionOfDiagnostic.get(diagnostic);
+  }
+
+  /**
+   * The node `diagnostic` points at, if it has one. A warning with a node is one that `@jsii suppress` reads, on that
+   * node or on a declaration around it.
+   */
+  public nodeOf(diagnostic: JsiiDiagnostic): any {
+    return this.nodeOfDiagnostic.get(diagnostic);
+  }
+
+  /** The `@jsii suppress` directives of the declarations this run read. */
+  public suppressionDirectives(): readonly SuppressionDirective[] {
+    return [...this.readSuppressions];
+  }
+
+  /** Whether the checks of the finished assembly, which run only without errors in the type model, reported it. */
+  public isFromValidation(diagnostic: JsiiDiagnostic): boolean {
+    return this.validationDiagnostics.has(diagnostic);
   }
 
   /**
@@ -1294,26 +1360,30 @@ export class Assembler {
   }
 
   private _directivesOf(node: any): Directives {
-    return Directives.of(node, (diag) => this._diagnostics.push(diag));
+    const directives = Directives.of(node, (diag) => this._diagnostics.push(diag));
+    for (const suppression of directives.suppressionDirectives) {
+      this.readSuppressions.add(suppression);
+    }
+    return directives;
   }
 
   /**
-   * Whether a `@jsii suppress` directive on the node, or on one of its
-   * ancestors, suppresses the warning with this code.
+   * The `@jsii suppress` directive on the node, or on one of its
+   * ancestors, that suppresses the warning with this code, if any.
    */
-  private _isSuppressed(node: any, jsiiCode: number): boolean {
+  private _suppressionOf(node: any, jsiiCode: number): SuppressionDirective | undefined {
     for (let current = node; current != null; current = current.parent) {
-      for (const code of this._directivesOf(current).suppressions) {
+      for (const suppression of this._directivesOf(current).suppressionDirectives) {
         try {
-          if (parseWarningCodes(code).includes(jsiiCode)) {
-            return true;
+          if (parseWarningCodes(suppression.code).includes(jsiiCode)) {
+            return suppression;
           }
         } catch {
           // Unknown code: ignore
         }
       }
     }
-    return false;
+    return undefined;
   }
 
   /** The stability the tags of a symbol give it, with the precedence of `_visitDocumentation`. */
@@ -3185,7 +3255,7 @@ export class Assembler {
     if ((jsiiType.interfaces ?? []).length === 0) {
       validateName();
     } else {
-      this.deferred.push(validateName);
+      this._defer(validateName);
     }
     this._verifyRedeclaredInterfaceMembers(decl, jsiiType);
   }
@@ -3199,7 +3269,7 @@ export class Assembler {
     if ((jsiiType.interfaces ?? []).length === 0) {
       return;
     }
-    this.deferred.push(() => {
+    this._defer(() => {
       const members = typeMembers(jsiiType);
       const check = (baseFqns: readonly string[]) => {
         for (const base of baseFqns.map((fqn) => this._dereferenceType(fqn))) {
@@ -3474,7 +3544,7 @@ export class Assembler {
    */
   private _verifySupertypes(jsiiType: spec.ClassType | spec.InterfaceType): void {
     const declOf = (t: spec.Type) => this.relatedNodes.get(this.types[t.fqn]);
-    this.deferred.push(() => {
+    this._defer(() => {
       this._checkSupertypePeerDependencies(jsiiType);
       if (spec.isClassType(jsiiType) && jsiiType.base != null) {
         const base = this._dereferenceType(jsiiType.base);
@@ -3999,7 +4069,7 @@ export class Assembler {
     if (klass.base == null) {
       return;
     }
-    this.deferred.push(() => {
+    this._defer(() => {
       const classMembers = typeMembers(klass);
       for (let base = this._dereferenceType(klass.base!); base != null && spec.isClassType(base); ) {
         for (const [name, baseMember] of Object.entries(typeMembers(base))) {
@@ -4704,7 +4774,7 @@ export class Assembler {
     if (lastParamType == null || !spec.isNamedTypeReference(lastParamType)) {
       return;
     }
-    this.deferred.push(() => {
+    this._defer(() => {
       this._checkPeerDependency(lastParamType.fqn, () => this.relatedNodes.get(parameters[parameters.length - 1]));
       const struct = this._dereferenceType(lastParamType.fqn);
       if (struct == null) {
@@ -5577,7 +5647,7 @@ export class Assembler {
    * interfaces (JSII1008), and members they share must be declared the same way (JSII1011).
    */
   private _validateIntersectionType(ref: spec.IntersectionTypeReference, declaration: any): void {
-    this.deferred.push(() => {
+    this._defer(() => {
       const elementTypes = ref.intersection.types
         .filter(spec.isNamedTypeReference)
         .map((t) => this._dereferenceType(t.fqn))
@@ -5990,8 +6060,14 @@ export class Assembler {
     ...args: Parameters<T>
   ): JsiiDiagnostic {
     const diagnostic = code.create(this._diagnosticLocation(node), ...args);
-    if (diagnostic.category === DiagnosticCategory.Warning && this._isSuppressed(node, diagnostic.jsiiCode)) {
+    const suppression =
+      diagnostic.category === DiagnosticCategory.Warning ? this._suppressionOf(node, diagnostic.jsiiCode) : undefined;
+    if (suppression != null) {
       suppressInline(diagnostic);
+      this.suppressionOfDiagnostic.set(diagnostic, suppression);
+    }
+    if (node != null) {
+      this.nodeOfDiagnostic.set(diagnostic, node);
     }
     return diagnostic;
   }
