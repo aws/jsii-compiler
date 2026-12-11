@@ -1,6 +1,6 @@
 import * as ts from 'typescript';
 
-import { Directives } from '../../../src/directives';
+import { Directives, JSII_DIRECTIVES } from '../../../src/directives';
 
 describe('@jsii with inline {@link} tags in the comment', () => {
   function directivesOf(source: string) {
@@ -37,6 +37,25 @@ describe('@jsii with inline {@link} tags in the comment', () => {
     const { directives } = directivesOf(`/** @jsii suppress JSII1234 {@link Foo} */ export class Klass {}`);
 
     expect(directives.suppressions).toEqual(['JSII1234']);
+  });
+
+  test('a suppress directive keeps its reason and where it is written', () => {
+    const source = `/** @jsii suppress JSII5018 the name is intentional\n * @jsii suppress reserved-word */ export class Klass {}`;
+    const { directives } = directivesOf(source);
+
+    expect(directives.suppressionDirectives.map(({ code, reason }) => ({ code, reason }))).toEqual([
+      { code: 'JSII5018', reason: 'the name is intentional' },
+      { code: 'reserved-word', reason: undefined },
+    ]);
+    const { start, file } = directives.suppressionDirectives[0].location;
+    expect(file.text.slice(start, start + '@jsii suppress JSII5018'.length)).toBe('@jsii suppress JSII5018');
+  });
+
+  test('every directive in the list is read, and no other', () => {
+    for (const directive of Object.keys(JSII_DIRECTIVES)) {
+      expect(directivesOf(`/** @jsii ${directive} JSII5018 */ export class Klass {}`).messages).toEqual([]);
+    }
+    expect(directivesOf(`/** @jsii other */ export class Klass {}`).messages).toHaveLength(1);
   });
 
   test('an empty link and blank text are ignored', () => {
