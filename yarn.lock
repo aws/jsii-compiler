@@ -6083,7 +6083,7 @@ __metadata:
     npm: "npm:^12"
     npm-check-updates: "npm:^20"
     prettier: "npm:^2.8.8"
-    projen: "npm:^0.105.26"
+    projen: "npm:^0.105.27"
     semver: "npm:^7.8.6"
     semver-intersect: "npm:^1.5.0"
     spdx-license-list: "npm:^6.12.0"
@@ -7437,9 +7437,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"projen@npm:^0.105.26":
-  version: 0.105.26
-  resolution: "projen@npm:0.105.26"
+"projen@npm:^0.105.27":
+  version: 0.105.27
+  resolution: "projen@npm:0.105.27"
   dependencies:
     "@iarna/toml": "npm:^2.2.5"
     case: "npm:^1.6.3"
@@ -7461,7 +7461,7 @@ __metadata:
     constructs: ^10.5.0
   bin:
     projen: bin/projen
-  checksum: 10c0/af952811ad4ab9fe26ac451910d2c9fde1267fafee2b98fe54564a0cc8018f536601fd8cc11025618d45d024ef6078a9af97bf7586c77097fcc60fea3d2ec2eb
+  checksum: 10c0/32e7a71b6b9dd4ae393784f196bc56235ff71929a02153553a8bc7d0871f223d873b640224677db8a0696a0f4ed81c38aa6250281e751390048c4cbd5674d378
   languageName: node
   linkType: hard
 
