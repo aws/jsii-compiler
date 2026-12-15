@@ -71,16 +71,14 @@ export class DeprecationWarningsInjector {
       ),
     );
 
+    // The transformer factory is called once for every source file: build the index only once.
+    let typeIndex: Map<string, spec.Type> | undefined;
+
     this.transformers = {
       before: [
         (context) => {
-          const transformer = new Transformer(
-            this.typeChecker,
-            context,
-            projectRoot,
-            this.buildTypeIndex(assembly),
-            assembly,
-          );
+          typeIndex ??= this.buildTypeIndex(assembly);
+          const transformer = new Transformer(this.typeChecker, context, projectRoot, typeIndex, assembly);
           return transformer.transform.bind(transformer);
         },
       ],
