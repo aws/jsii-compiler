@@ -265,6 +265,7 @@ project.npmignore?.addPatterns(
 project.addDeps(
   '@jsii/check-node',
   '@jsii/spec',
+  '@microsoft/tsdoc',
   'case',
   'chalk@^4',
   'fast-deep-equal',

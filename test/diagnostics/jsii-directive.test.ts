@@ -142,25 +142,25 @@ describe('@jsii with inline {@link} tags in the comment', () => {
     // The class is ignored, the link itself is not a valid directive
     const result = compileJsiiForTest('/** @jsii ignore {@link Foo} */ export class Klass {}');
     expect(result.assembly.types ?? {}).toEqual({});
-    expect(compileWithDirective('/** @jsii ignore {@link Foo} */')).toEqual([
-      expect.stringContaining('Unknown @jsii directive: "Foo:"'),
-    ]);
+    expect(compileWithDirective('/** @jsii ignore {@link Foo} */')).toEqual([]);
   });
 
   test('a link with a name is reported as an unknown directive, including the link text', () => {
     expect(compileWithDirective('/** @jsii {@link Foo some text} */')).toEqual([
-      expect.stringContaining('Unknown @jsii directive: "Foo: some text"'),
+      expect.stringContaining('Unknown @jsii directive: "{@link Foo some text}"'),
     ]);
   });
 
   test.each(['{@linkcode Foo some text}', '{@linkplain Foo some text}'])('%s is handled like {@link}', (link) => {
     expect(compileWithDirective(`/** @jsii ${link} */`)).toEqual([
-      expect.stringContaining('Unknown @jsii directive: "Foo: some text"'),
+      expect.stringContaining(`Unknown @jsii directive: "${link}"`),
     ]);
   });
 
-  test('an empty link and blank text are ignored', () => {
-    expect(compileWithDirective('/** @jsii {@link } ignore */')).toEqual([]);
+  test('an empty link is part of the text of the directive', () => {
+    expect(compileWithDirective('/** @jsii {@link } ignore */')).toEqual([
+      expect.stringContaining('Unknown @jsii directive: "{@link } ignore"'),
+    ]);
   });
 });
 

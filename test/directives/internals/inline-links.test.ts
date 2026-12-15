@@ -12,25 +12,24 @@ describe('@jsii with inline {@link} tags in the comment', () => {
     return { directives, messages };
   }
 
-  test('the text parts are still interpreted as directives', () => {
+  test('the directive is read from the text before a link', () => {
     const { directives, messages } = directivesOf(`/** @jsii ignore {@link Foo} */ export class Klass {}`);
 
     expect(directives.ignore).toBeTruthy();
-    // The link itself is not a valid directive
-    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "Foo:"')]);
+    expect(messages).toEqual([]);
   });
 
   test('a link with a name is reported as an unknown directive, including the link text', () => {
     const { directives, messages } = directivesOf(`/** @jsii {@link Foo some text} */ export class Klass {}`);
 
     expect(directives.ignore).toBeFalsy();
-    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "Foo: some text"')]);
+    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "{@link Foo some text}"')]);
   });
 
   test.each(['{@linkcode Foo some text}', '{@linkplain Foo some text}'])('%s is handled like {@link}', (link) => {
     const { messages } = directivesOf(`/** @jsii ${link} */ export class Klass {}`);
 
-    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "Foo: some text"')]);
+    expect(messages).toEqual([expect.stringContaining(`Unknown @jsii directive: "${link}"`)]);
   });
 
   test('suppress directives are still recognized next to a link', () => {
@@ -58,10 +57,10 @@ describe('@jsii with inline {@link} tags in the comment', () => {
     expect(directivesOf(`/** @jsii other */ export class Klass {}`).messages).toHaveLength(1);
   });
 
-  test('an empty link and blank text are ignored', () => {
+  test('an empty link is part of the text of the directive', () => {
     const { directives, messages } = directivesOf(`/** @jsii {@link } ignore */ export class Klass {}`);
 
-    expect(directives.ignore).toBeTruthy();
-    expect(messages).toEqual([]);
+    expect(directives.ignore).toBeFalsy();
+    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "{@link } ignore"')]);
   });
 });

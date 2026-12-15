@@ -1141,9 +1141,6 @@ class ProjectBuild {
       );
       result = { jsiiFailed: true };
     }
-    if (process.env.JSII_TS7_TIMING) {
-      LOG.info(`ts doc-cache hits (RPCs avoided): ${assembler.docCacheHits}`);
-    }
     return result;
   }
 
