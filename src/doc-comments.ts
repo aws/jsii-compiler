@@ -96,7 +96,9 @@ export function parseDocComment(source: string, pos: number, end: number): DocCo
       const text = [previous.text, rawTextOf(block).trim()].filter((part) => part !== '').join('\n');
       tags[tags.length - 1] = { ...previous, text, end: endOf(block) };
     } else {
-      const text = rawTextOf(block, name !== 'example').slice(tagName.length).trim();
+      const text = rawTextOf(block, name !== 'example')
+        .slice(tagName.length)
+        .trim();
       tags.push({ name, text, pos: tagPos, end: endOf(block) });
     }
   }
