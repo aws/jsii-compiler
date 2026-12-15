@@ -4467,10 +4467,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"fast-json-patch@npm:^3.1.2":
-  version: 3.1.2
-  resolution: "fast-json-patch@npm:3.1.2"
-  checksum: 10c0/502afeb726d7e5993b725641691a1929acac4177cfcba32571801d8ac7f6a8062564e6a7153f8726261a3b4c7bc3ef951652a7ec54d6299224c65e661e100b77
+"fast-json-patch@npm:^3.1.3":
+  version: 3.1.3
+  resolution: "fast-json-patch@npm:3.1.3"
+  checksum: 10c0/a9f339593c1e2e2adb85d822b50aa021a25482addf945ade488ce1e3807f39470b1ef322226870d3973be1e2f5b1aee68d15b37218404eb89ac76e2c5c10be2f
   languageName: node
   linkType: hard
 
@@ -6083,7 +6083,7 @@ __metadata:
     npm: "npm:^12"
     npm-check-updates: "npm:^20"
     prettier: "npm:^2.8.8"
-    projen: "npm:^0.105.31"
+    projen: "npm:^0.105.33"
     semver: "npm:^7.8.6"
     semver-intersect: "npm:^1.5.0"
     spdx-license-list: "npm:^6.12.0"
@@ -7437,9 +7437,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"projen@npm:^0.105.31":
-  version: 0.105.31
-  resolution: "projen@npm:0.105.31"
+"projen@npm:^0.105.33":
+  version: 0.105.33
+  resolution: "projen@npm:0.105.33"
   dependencies:
     "@iarna/toml": "npm:^2.2.5"
     case: "npm:^1.6.3"
@@ -7449,7 +7449,7 @@ __metadata:
     conventional-changelog-config-spec: "npm:^2.1.0"
     dax: "npm:^0.50.2"
     fast-glob: "npm:^3.3.3"
-    fast-json-patch: "npm:^3.1.2"
+    fast-json-patch: "npm:^3.1.3"
     ini: "npm:^2.0.0"
     parse-conflict-json: "npm:^4.0.0"
     properties-file: "npm:^5.0.7"
@@ -7461,7 +7461,7 @@ __metadata:
     constructs: ^10.5.0
   bin:
     projen: bin/projen
-  checksum: 10c0/eea1849b4b51ff2628dda34ea0f20ae8ef94c1c149a83cfe30d91a6031d38b22a862bf535fa235ef23e8e1250ef57a2a563d630d9d3b33cf1b643155f310f20d
+  checksum: 10c0/fc12452a9f9cada2bba97707a000f158a2a91830177958a243ed9cc79317055bbb1bc8e6720cc49266cc3c7b5ea8752c88d2ae1ed3c2d08157b7e4d85a02deee
   languageName: node
   linkType: hard
 
