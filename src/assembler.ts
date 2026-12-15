@@ -3681,6 +3681,11 @@ function isSingleValuedEnum(type: ts.Type, typeChecker: ts.TypeChecker): type is
  * @returns `true` iif the type is `this`
  */
 function _isThisType(type: ts.Type, typeChecker: ts.TypeChecker, enclosingDeclaration: ts.Node | undefined): boolean {
+  // `this` is a type parameter. Building a type node is expensive, so don't do it for types that can't be `this`.
+  if ((type.flags & ts.TypeFlags.TypeParameter) === 0) {
+    return false;
+  }
+
   return (
     typeChecker.typeToTypeNode(type, enclosingDeclaration, ts.NodeBuilderFlags.None)?.kind === ts.SyntaxKind.ThisKeyword
   );
