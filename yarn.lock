@@ -5879,7 +5879,7 @@ __metadata:
     npm: "npm:^12"
     npm-check-updates: "npm:^20"
     prettier: "npm:^2.8.8"
-    projen: "npm:^0.105.33"
+    projen: "npm:^0.105.34"
     semver: "npm:^7.8.6"
     semver-intersect: "npm:^1.5.0"
     sort-json: "npm:^2.0.1"
@@ -5887,7 +5887,7 @@ __metadata:
     tar: "npm:^7.5.24"
     ts-jest: "npm:^29.4.15"
     ts-node: "npm:^10.9.2"
-    tsx: "npm:^4.23.15"
+    tsx: "npm:^4.23.16"
     typescript: "npm:~5.9"
     yargs: "npm:^17.7.3"
   bin:
@@ -7242,9 +7242,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"projen@npm:^0.105.33":
-  version: 0.105.33
-  resolution: "projen@npm:0.105.33"
+"projen@npm:^0.105.34":
+  version: 0.105.34
+  resolution: "projen@npm:0.105.34"
   dependencies:
     "@iarna/toml": "npm:^2.2.5"
     case: "npm:^1.6.3"
@@ -7257,7 +7257,7 @@ __metadata:
     fast-json-patch: "npm:^3.1.3"
     ini: "npm:^2.0.0"
     parse-conflict-json: "npm:^4.0.0"
-    properties-file: "npm:^5.0.7"
+    properties-file: "npm:^5.0.8"
     semver: "npm:^7.8.6"
     xmlbuilder2: "npm:^4.1.0"
     yaml: "npm:^2.2.2"
@@ -7266,7 +7266,7 @@ __metadata:
     constructs: ^10.5.0
   bin:
     projen: bin/projen
-  checksum: 10c0/fc12452a9f9cada2bba97707a000f158a2a91830177958a243ed9cc79317055bbb1bc8e6720cc49266cc3c7b5ea8752c88d2ae1ed3c2d08157b7e4d85a02deee
+  checksum: 10c0/660748e9a133cdd9d68f17f83936433be3d1c84894b4737a5af375b04465a43701745a355d8241eb5de77d4d9abbda47f2f488cf7495f6f347d7ab488536d9cd
   languageName: node
   linkType: hard
 
@@ -7293,10 +7293,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"properties-file@npm:^5.0.7":
-  version: 5.0.7
-  resolution: "properties-file@npm:5.0.7"
-  checksum: 10c0/79bc27f2ece5331755a3d18172864354817e65f35ae1a913563573f88a0ca2f99231fc147f19a258377d18ae7f84b817f5991639ed6bdf57df0fd56649f2bd88
+"properties-file@npm:^5.0.8":
+  version: 5.0.8
+  resolution: "properties-file@npm:5.0.8"
+  checksum: 10c0/21ba26b48820244ef168bf1f2553cc385d2cd029d2a01b1225849c78ce2d0f47411798e5bf7f3e7c9ed6fae7e2ed093f2fa1df37bbd0ed2e908cf7de129fad33
   languageName: node
   linkType: hard
 
@@ -8359,9 +8359,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tsx@npm:^4.23.15":
-  version: 4.23.15
-  resolution: "tsx@npm:4.23.15"
+"tsx@npm:^4.23.16":
+  version: 4.23.16
+  resolution: "tsx@npm:4.23.16"
   dependencies:
     esbuild: "npm:~0.28.0"
     fsevents: "npm:~2.3.3"
@@ -8370,7 +8370,7 @@ __metadata:
       optional: true
   bin:
     tsx: dist/cli.mjs
-  checksum: 10c0/3c5fc53e578da87d3a63565286b1ecbb0e01b9bb646daec1957294ef890d14f22cc67bb4b09b5daffab0e7ce0217b1e7645393feb0f524b1ddf26ae9595d7e75
+  checksum: 10c0/6ed1322e3ddcf7bbed66c8a70ae80fb7408a70611ac2b92211b6de0e23fc1c4baed1c82af5aac8b88541faa0a4961bd51c6b57582d6dac65e9c40cfe5a8fdfad
   languageName: node
   linkType: hard
 
