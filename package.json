@@ -62,9 +62,9 @@
     "npm": "^12",
     "npm-check-updates": "^20",
     "prettier": "^2.8.8",
-    "projen": "^0.105.33",
+    "projen": "^0.105.34",
     "tar": "^7.5.24",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   },
   "dependencies": {
     "@jsii/check-node": "1.143.0",
