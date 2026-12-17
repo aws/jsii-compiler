@@ -129,3 +129,32 @@ test.each([
 test('a plain @example is unchanged', () => {
   expect(compileExample('new Foo();')).toEqual({ example: 'new Foo();', errors: [] });
 });
+
+describe('the inline {@inheritDoc} tag', () => {
+  test('names the declaration it inherits from, and is not part of the text', () => {
+    const block = '/**\n * Own.\n * {@inheritDoc Base.foo}\n * @default 1\n */';
+    const doc = parse(block);
+
+    expect(doc.text).toBe('Own.');
+    expect(doc.inheritDoc).toMatchObject({ path: ['Base', 'foo'], reference: 'Base.foo' });
+    expect(block.slice(doc.inheritDoc!.pos, doc.inheritDoc!.end)).toBe('{@inheritDoc Base.foo}');
+  });
+
+  test('names no declaration without a reference', () => {
+    expect(parse('/** {@inheritDoc} */').inheritDoc).toMatchObject({ path: [], reference: '' });
+  });
+
+  test('names the package of a reference with one', () => {
+    expect(parse('/** {@inheritDoc pkg#Base.foo} */').inheritDoc).toMatchObject({
+      packageName: 'pkg',
+      path: ['Base', 'foo'],
+    });
+  });
+
+  test('is not there for the block tag', () => {
+    const doc = parse('/** @inheritDoc */');
+
+    expect(doc.inheritDoc).toBeUndefined();
+    expect(doc.tags.map((t) => t.name)).toEqual(['inheritDoc']);
+  });
+});

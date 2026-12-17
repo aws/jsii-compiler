@@ -765,6 +765,13 @@ export class JsiiDiagnostic implements Diagnostic {
     name: 'documentation/illegal-hint',
   });
 
+  public static readonly JSII_7002_UNRESOLVED_INHERIT_DOC = Code.warning({
+    code: 7002,
+    formatter: (reference: string) =>
+      `Cannot find "${reference}", named by an {@inheritDoc} tag. The documentation is not inherited from it.`,
+    name: 'documentation/unresolved-inherit-doc',
+  });
+
   public static readonly JSII_7999_DOCUMENTATION_ERROR = Code.error({
     code: 7999,
     formatter: (messageText) => messageText,
