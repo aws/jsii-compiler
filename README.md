@@ -46,7 +46,7 @@ TypeScript 7 no longer accepts the options that TypeScript 6.0 deprecates, and n
 We maintain `jsii` 6.0 until 2027-12-31. Stay on it if something in your build is not ready for TypeScript 7 yet.
 
 [ts-7.0-announcement]: https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/
-[ts-7.1-announcement]: https://devblogs.microsoft.com/typescript/announcing-typescript-7-1-rc/
+[ts-7.1-announcement]: https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/
 
 ## :question: Documentation
 
