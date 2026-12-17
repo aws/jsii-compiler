@@ -84,7 +84,7 @@ describe('@jsii', () => {
         "test.ts:1:5 - warning JSII2000: Missing argument to @jsii directive. Refer to the jsii compiler documentation for more information. [jsii-directive/missing-argument]
 
         1 /** @jsii */ export class Internal { public constructor() {} }
-              ~~~~~~
+              ~~~~~
 
         "
       `);
@@ -118,7 +118,7 @@ describe('@jsii', () => {
         "test.ts:1:5 - warning JSII2999: Unknown @jsii directive: "absolutely-not-a-directive". Refer to the jsii compiler documentation for more information. [jsii-directive/unknown]
 
         1 /** @jsii absolutely-not-a-directive */ export class Internal { public constructor() {} }
-              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
         "
       `);
@@ -157,8 +157,6 @@ describe('@jsii', () => {
 
         2        * @jsii absolutely-not-a-directive
                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-        3        * @jsii ignore
-          ~~~~~~~~~
 
         "
       `);
@@ -199,8 +197,6 @@ describe('@jsii', () => {
                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
         3        *       ignore
           ~~~~~~~~~~~~~~~~~~~~~
-        4        */
-          ~~~~~~~
 
         "
       `);

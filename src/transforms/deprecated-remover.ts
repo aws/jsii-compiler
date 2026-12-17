@@ -17,6 +17,7 @@ import * as path from 'node:path';
 
 import { Insertion, insertIntoEmittedJs } from './source-map';
 import { TypeScriptApi, TypeScriptProject } from '../compiler-host';
+import { leadingDocComment } from '../doc-comments';
 
 /** A type a heritage clause refers to: one of this assembly (its declaration), or one of another assembly. */
 export type HeritageReference = { readonly declaration: any } | { readonly fqn: string };
@@ -572,16 +573,7 @@ function sameDeclaration(emitted: any, source: any, k: any): boolean {
 
 /** Whether a declaration has a JSDoc block of its own with an `@deprecated` tag, as `ts.getJSDocTags` finds it. */
 function hasDeprecatedTag(node: any): boolean {
-  const sf = node.getSourceFile();
-  const text: string = typeof sf.text === 'string' ? sf.text : fs.readFileSync(sf.fileName, 'utf8');
-  const leading = text.slice(node.pos, node.getStart(sf));
-  return (leading.match(/\/\*\*[\s\S]*?\*\//g) ?? []).some((block) =>
-    block
-      .replace(/^\/\*\*/, '')
-      .replace(/\*\/$/, '')
-      .split('\n')
-      .some((line) => /^\s*\*?\s*@deprecated\b/.test(line)),
-  );
+  return leadingDocComment(node)?.tags.some((tag) => tag.name === 'deprecated') ?? false;
 }
 
 function* ancestors(node: any): Generator<any> {

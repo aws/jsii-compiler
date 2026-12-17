@@ -1133,8 +1133,6 @@ neg.struct-hint-on-class.ts:4:4 - error JSII7001: Illegal use of "@struct" hint.
 
 4  * @struct
      ~~~~~~~
-5  */
-  ~
 
   neg.struct-hint-on-class.ts:6:14
     6 export class ClassName { }
@@ -1148,8 +1146,6 @@ neg.struct-hint-on-enum.ts:4:4 - error JSII7001: Illegal use of "@struct" hint. 
 
 4  * @struct
      ~~~~~~~
-5  */
-  ~
 
   neg.struct-hint-on-enum.ts:6:13
     6 export enum EnumName { A, B }
@@ -1163,8 +1159,6 @@ neg.struct-hint-with-methods.ts:4:4 - error JSII7001: Illegal use of "@struct" h
 
 4  * @struct
      ~~~~~~~
-5  */
-  ~
 
   neg.struct-hint-with-methods.ts:6:18
     6 export interface INotAStruct {

@@ -1269,6 +1269,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@microsoft/tsdoc@npm:^0.17.1":
+  version: 0.17.1
+  resolution: "@microsoft/tsdoc@npm:0.17.1"
+  checksum: 10c0/a8d5dd60edc60a8f4de7b1b260cd0633205457a630316b75fd2afe0a633d3acd3389b4e483c047d681981da89cd6448e8f6e0387dc32533ecd63fbce3a580a92
+  languageName: node
+  linkType: hard
+
 "@napi-rs/wasm-runtime@npm:^1.1.4":
   version: 1.2.4
   resolution: "@napi-rs/wasm-runtime@npm:1.2.4"
@@ -6050,6 +6057,7 @@ __metadata:
     "@actions/github": "npm:^9"
     "@jsii/check-node": "npm:1.143.0"
     "@jsii/spec": "npm:1.143.0"
+    "@microsoft/tsdoc": "npm:^0.17.1"
     "@swc/core": "npm:^1.16.30"
     "@swc/jest": "npm:^0.2.39"
     "@types/clone": "npm:^2.1.4"

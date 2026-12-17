@@ -33,6 +33,7 @@ import { SymbolIdChecker, symbolIdentifier } from './common/symbol-id';
 import { TypeScriptApi, TypeScriptProject } from './compiler-host';
 import { DiagnosticCategory } from './diagnostic';
 import { Directives, SuppressionDirective } from './directives';
+import { DocComment, DocTag, leadingDocComment, parseParamTag, sourceTextOf } from './doc-comments';
 import { normalizeConfigPath } from './helpers';
 import {
   Code,
@@ -250,212 +251,6 @@ function loadSubmoduleReadMe(submoduleMain: string, projectRoot: string): spec.R
 }
 
 /**
- * Splits the inside of a `{@link ...}` tag into its target and label. The label
- * follows a `|`, or the first whitespace when there is no `|`.
- */
-function splitLinkTarget(body: string): { target: string; label: string } {
-  const trimmed = body.trim();
-  const pipe = trimmed.indexOf('|');
-  if (pipe >= 0) {
-    return { target: trimmed.slice(0, pipe).trim(), label: trimmed.slice(pipe + 1).trim() };
-  }
-  const space = trimmed.search(/\s/);
-  return space < 0
-    ? { target: trimmed, label: '' }
-    : { target: trimmed.slice(0, space), label: trimmed.slice(space).trim() };
-}
-
-/** A `{@link}` tag in a raw doc comment. A link that is never closed ends at the line break. */
-const DOC_LINK = /\{@(linkcode|linkplain|link)\b([^}\n]*)(\}|$)/gm;
-
-/** A `{@link}` tag found by `DOC_LINK` in a raw doc comment. */
-interface DocLink {
-  /** The text of the tag in the comment. */
-  readonly text: string;
-  /** `link`, `linkcode` or `linkplain`. */
-  readonly kind: string;
-  /** The text after the kind, without its leading spaces. */
-  readonly after: string;
-  /** The name the link starts with (`A.b`, `A#b`), if any. */
-  readonly name?: string;
-  readonly target: string;
-  readonly label: string;
-  /** Whether the tag ends with `}`. */
-  readonly closed: boolean;
-  /** Where the tag ends in the comment. */
-  readonly end: number;
-  /** Whether the tag ends at the end of the comment. */
-  readonly atCommentEnd: boolean;
-}
-
-function parseDocLink(m: RegExpMatchArray, rawComment: string): DocLink {
-  const after = m[2].replace(/^\s+/, '');
-  const end = (m.index ?? 0) + m[0].length;
-  return {
-    text: m[0],
-    kind: m[1],
-    after,
-    name: /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:#[A-Za-z_$][\w$]*)*/.exec(after)?.[0],
-    ...splitLinkTarget(after),
-    closed: m[3] === '}',
-    end,
-    atCommentEnd: end === rawComment.length,
-  };
-}
-
-/** The text of a link in TypeScript 7's rendering of the comment. A link that is never closed is its label alone. */
-function ts7LinkText(link: DocLink): string {
-  if (!link.name) {
-    return link.after;
-  }
-  if (!link.closed && link.label) {
-    return link.label;
-  }
-  return `${link.name.replace(/#/g, '.')}${link.after.slice(link.name.length)}`;
-}
-
-/**
- * Close a link that ends at a line break. Without a label, TypeScript reads the next line as the label, so that line
- * follows the link as text, with its links left as written, and the text after it joins with a space. With a label, or
- * before an empty line, the link is closed and followed by a space.
- */
-function closeAtLineBreak(
-  link: DocLink,
-  rawComment: string,
-): { replaced: string; replacement: string; carriedUntil?: number } {
-  const { kind, target, label } = link;
-  const closed = label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target}}`;
-  const lineEnd = rawComment.indexOf('\n', link.end + 1);
-  const nextLine = rawComment.slice(link.end + 1, lineEnd < 0 ? undefined : lineEnd);
-  if (!label && nextLine.trim() !== '') {
-    // As on main, the line after the carried line joins it with a space.
-    const joinsNext = lineEnd >= 0;
-    return {
-      replaced: `${link.text}\n${nextLine}${joinsNext ? '\n' : ''}`,
-      // The next line can itself hold a `{@link}` that TypeScript read as this link's label (#3282). It is closed on
-      // its own line, or it stays open and swallows the text that follows it.
-      // Main joins the carried text with single spaces, so a tab in it becomes a space.
-      replacement: `${closed} ${closeUnterminatedLinkOnLine(nextLine).replace(/\s+/g, ' ').trim()}${
-        joinsNext ? ' ' : ''
-      }`,
-      carriedUntil: lineEnd < 0 ? rawComment.length : lineEnd,
-    };
-  }
-  return { replaced: `${link.text}${/^\s*/.exec(rawComment.slice(link.end))![0]}`, replacement: `${closed} ` };
-}
-
-/**
- * Close a `{@link ...}` opener that is never closed on its own line.
- *
- * The carried text of an unterminated link can itself hold such a link
- * (https://github.com/aws/jsii-compiler/issues/3282): TypeScript reads the
- * next line as the first link's label, so the second link is only visible
- * inside the carried text. A `}` only closes the link when no other inline
- * tag opens before it. The line has no JSDoc margin (`*`) any more.
- */
-function closeUnterminatedLinkOnLine(line: string): string {
-  const text = line.trimStart();
-  const open = lastLinkOpener(text);
-  if (open < 0) {
-    return text;
-  }
-  const close = text.indexOf('}', open);
-  const nextOpen = text.indexOf('{', open + 1);
-  if (close >= 0 && (nextOpen < 0 || nextOpen > close)) {
-    return text;
-  }
-  return text.trimEnd() + '}';
-}
-
-function lastLinkOpener(text: string): number {
-  // '{@link', '{@linkcode' and '{@linkplain', each followed by a word boundary.
-  const forms = ['{@linkcode', '{@linkplain', '{@link'];
-  let last = -1;
-  for (const form of forms) {
-    let at = text.indexOf(form);
-    while (at >= 0) {
-      const after = text[at + form.length];
-      if (after === undefined || after === ' ' || after === '\t') {
-        last = Math.max(last, at);
-      }
-      at = text.indexOf(form, at + form.length);
-    }
-  }
-  return last;
-}
-
-/**
- * The comment part of a JSDoc block, the lines before its first tag. TypeScript ends a `{@link}` at a line break and
- * leaks the rest of its label as text. So a label that goes on to the next line is put back on one line, and
- * `rejoined` says so: TypeScript 7 renders such a link wrongly, and the raw comment is used instead.
- */
-function rawDocComment(lines: readonly string[]): { text: string; rejoined: boolean; asWritten: Set<string> } {
-  const commentLines: string[] = [];
-  for (const line of lines) {
-    if (/^@/.test(line)) {
-      break;
-    }
-    commentLines.push(line);
-  }
-  let rejoined = false;
-  const asWritten = new Set<string>();
-  const text = commentLines.join('\n').replace(/\{@(?:link|linkcode|linkplain)\b[^{}]*\n[^{}]*\}/g, (link) => {
-    rejoined = true;
-    // As on main, the label of the joined link follows a `|`, as if the link was written on one line.
-    const joined = link
-      .replace(/\s*\n\s*/g, ' ')
-      .replace(/\s+\}$/, '}')
-      .replace(/^(\{@\w+\s+[^\s|}]+)\s+([^\s|}][^}]*)\}$/, '$1 | $2}');
-    const [, ...rest] = link.split('\n');
-    if (rest.some((line) => line.trim() === '') || rest.join('').trim() === '}') {
-      // Main writes a link with an empty line, or a `}` alone on its last line, as it reads it: it has no link target
-      // lookup, unlike the other links.
-      asWritten.add(joined);
-    }
-    return joined;
-  });
-  return { text, rejoined, asWritten };
-}
-
-/**
- * Renders the `{@link}` tags in a JSDoc tag's text. Labeled links become
- * `{@link target | label}`; unlabeled links get a space before the closing `}`.
- */
-function renderTagLinks(text: string): string {
-  const renderClosed = (part: string) =>
-    part.replace(/\{@(link|linkcode|linkplain)\s+([^}]*?)\s*\}/g, (_, kind: string, body: string) => {
-      const { target, label } = splitLinkTarget(body);
-      return label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target} }`;
-    });
-  // A link with no `}` before the end of its line ends there, as TypeScript 6 read it. With a label or a URL, the
-  // newline goes and the next line follows as written. Without one, the next line, its `*` included, is the label,
-  // and the newline after it goes; links in that label line stay as written.
-  const unclosed = /\{@(link|linkcode|linkplain)\s+([^}\n]*)(?=\n|$)/g;
-  let result = '';
-  let cursor = 0;
-  for (let m = unclosed.exec(text); m != null; m = unclosed.exec(text)) {
-    const [whole, kind, body] = m;
-    const { target, label } = splitLinkTarget(body);
-    const end = m.index + whole.length;
-    let closed: string;
-    let rest = end + 1;
-    if (end >= text.length) {
-      closed = label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target} }`;
-    } else if (label || target.includes('://')) {
-      closed = label ? `{@${kind} ${target} | ${label}}` : `{@${kind} ${target}}`;
-    } else {
-      const lineEnd = text.indexOf('\n', end + 1);
-      closed = `{@${kind} ${target} | ${text.slice(end + 1, lineEnd < 0 ? undefined : lineEnd).trimStart()}}`;
-      rest = lineEnd < 0 ? text.length : lineEnd + 1;
-    }
-    result += renderClosed(text.slice(cursor, m.index)) + closed;
-    cursor = Math.min(rest, text.length);
-    unclosed.lastIndex = cursor;
-  }
-  return result + renderClosed(text.slice(cursor));
-}
-
-/**
  * The order of the members of a type in the assembly: static members first,
  * then immutable, then required, then lexicographical by name.
  */
@@ -613,27 +408,15 @@ function addHeritageInterface(walk: HeritageWalk, raw: UnstrippedHeritage | unde
 }
 
 /**
- * The text of each JSDoc tag of a symbol, by tag name, as main's `parseDocParts` (src/docs.ts) collects them. A tag
- * that comes twice keeps its last text. `@param` is read with the parameter itself, and `@jsii` is internal, so
- * neither is listed.
+ * The text of each tag of a doc comment, by tag name. A tag that comes twice keeps its last text. `@param` is read with
+ * the parameter itself, and `@jsii` is internal, so neither is listed.
  */
-function docTagValues(tags: readonly any[]): Map<string, string> {
+function docTagValues(tags: readonly DocTag[]): Map<string, string> {
   const tagValues = new Map<string, string>();
   for (const tag of tags) {
-    if (tag.name === 'param' || tag.name === 'jsii') {
-      continue;
+    if (tag.name !== 'param' && tag.name !== 'jsii') {
+      tagValues.set(tag.name, tag.text);
     }
-    let tagText =
-      tag.renderedText ??
-      renderTagLinks(typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((p: any) => p.text).join(''));
-    if (tag.name === 'see' && /^[^\s$A-Za-z_{]/.test(tagText)) {
-      // Main's parser reads a name first when `@see` starts with an identifier. Other texts get a leading space.
-      tagText = ` ${tagText}`;
-    } else if (tag.name === 'enum') {
-      // Main's parser takes the type expression of `@enum {T}` out of the text.
-      tagText = tagText.replace(/^\{[^}]*\}\s*/, '');
-    }
-    tagValues.set(tag.name, tagText);
   }
   return tagValues;
 }
@@ -889,22 +672,13 @@ export class Assembler {
   private memberTraceOrder = 0;
   private registeringSeq = 0;
 
-  // Perf caches: memoize per-symbol doc reads (each is an RPC), keyed by
-  // the symbol's declaration coordinate (path:index), which is stable.
-  private readonly _jsDocTagsCache = new DeclarationMap<any[]>();
-  private readonly _docCommentCache = new DeclarationMap<any>();
   /** The name of each source file relative to the project root, as `locationInModule` gives it. */
   private readonly _relativeFileNames = new WeakMap<object, string>();
-  private readonly _sourceTextCache = new Map<string, string>();
+  /** The doc comment of each declaration, by the path of its file and then its index in the file. */
+  private readonly _docCommentCache = new Map<string, Map<number, DocComment | undefined>>();
   private readonly _typeOfSymbolAtCache = new Map<string, any>();
   private readonly _signatureCache = new Map<string, any>();
   private readonly _returnTypeCache = new Map<unknown, any>();
-  private _docCacheHits = 0;
-
-  /** Number of doc-read cache hits (RPCs avoided). Exposed for perf reporting. */
-  public get docCacheHits(): number {
-    return this._docCacheHits;
-  }
 
   /** The jsii diagnostics (warnings and errors) collected while assembling. */
   public get diagnostics(): readonly JsiiDiagnostic[] {
@@ -1543,9 +1317,8 @@ export class Assembler {
    * reading directives can report JSII2000 and JSII2999.
    */
   private _isInternal(sym: any): boolean {
-    const ignored =
-      this._jsDocTags(sym).some((t: any) => t.name === 'jsii') && !this._isPrivate(sym) && this._isIgnored(sym);
-    return ignored || this._jsDocTags(sym).some((t: any) => t.name === 'internal') || sym.name.startsWith('_');
+    const ignored = this._hasDocTag(sym, 'jsii') && !this._isPrivate(sym) && this._isIgnored(sym);
+    return ignored || this._hasDocTag(sym, 'internal') || sym.name.startsWith('_');
   }
 
   /** Whether a member symbol is `private`, or is named with `#`. */
@@ -1565,12 +1338,11 @@ export class Assembler {
    * Whether every declaration of the symbol carries the `@jsii ignore` directive.
    * All declarations must be ignored so that a partially-ignored merged
    * declaration stays a visible part of the public API. Parsing the directives of a declaration reports JSII2000 and
-   * JSII2999. The tags of a symbol are aggregated over its declarations, so
-   * declarations are only resolved when the symbol has a `@jsii` tag at all.
+   * JSII2999.
    */
   private _isIgnored(sym: any): boolean {
     const decls: any[] = sym.declarations ?? [];
-    if (decls.length === 0 || !this._jsDocTags(sym).some((t: any) => t.name === 'jsii')) {
+    if (decls.length === 0 || !this._hasDocTag(sym, 'jsii')) {
       return false;
     }
     return decls.every((handle) => this._directivesOf(handle.resolve(this.project)).ignore != null);
@@ -1605,256 +1377,82 @@ export class Assembler {
 
   /** The stability the tags of a symbol give it, with the precedence of `_visitDocumentation`. */
   private _tagStability(sym: any): string | undefined {
-    const tags = this._jsDocTags(sym);
-    const has = (name: string) => tags.some((t: any) => t.name === name);
-    if (has('deprecated')) {
-      return 'deprecated';
+    for (const name of ['deprecated', 'stable', 'experimental']) {
+      if (this._hasDocTag(sym, name)) {
+        return name;
+      }
     }
-    if (has('stable')) {
-      return 'stable';
-    }
-    if (has('experimental')) {
-      return 'experimental';
-    }
-    const stability = tags.filter((t: any) => t.name === 'stability').pop()?.text;
-    if (stability == null) {
-      return undefined;
-    }
-    return (typeof stability === 'string' ? stability : stability.map((p: any) => p.text).join('')).trim();
+    return this._docTags(sym)
+      .filter((t) => t.name === 'stability')
+      .pop()?.text;
+  }
+
+  /** The doc comments written before the declarations of a symbol. */
+  private _docComments(sym: any): DocComment[] {
+    return (sym.declarations ?? []).flatMap((handle: any) => this._docCommentOf(handle) ?? []);
   }
 
   /**
-   * Memoized `symbol.getJsDocTags(checker)`. The same symbol's tags are consulted
-   * multiple times per member (isInternal + isDeprecated + _visitDocumentation),
-   * and each call is an out-of-process round-trip. Keyed by the symbol's first
-   * declaration coordinate `path:index` (a NodeHandle field readable WITHOUT a
-   * resolve() RPC and stable across re-materialization — unlike `symbol.id`,
-   * which is undefined/unstable here and made the previous cache inert). Results
-   * are value-identical to the uncached call (pure read), so parity is unaffected.
+   * The doc comment before a declaration, if it has one. A symbol is asked for its docs several times, so the comment
+   * is kept by the file and the index of the declaration, which are known without resolving it.
    */
-  private _jsDocTags(sym: any): any[] {
-    const key = this._symbolDocKey(sym);
-    if (key == null) {
-      return sym.getJsDocTags(this.checker) ?? [];
+  private _docCommentOf(handle: any): DocComment | undefined {
+    let inFile = this._docCommentCache.get(handle.path);
+    if (inFile === undefined) {
+      inFile = new Map();
+      this._docCommentCache.set(handle.path, inFile);
     }
-    let tags: any = this._jsDocTagsCache.get(key);
-    if (tags === undefined) {
-      tags = sym.getJsDocTags(this.checker) ?? [];
-      this._jsDocTagsCache.set(key, tags);
-    } else {
-      this._docCacheHits++;
+    let comment = inFile.get(handle.index);
+    if (comment === undefined && !inFile.has(handle.index)) {
+      comment = this._leadingDoc(handle.resolve(this.project));
+      inFile.set(handle.index, comment);
     }
-    return tags;
+    return comment;
+  }
+
+  /** The doc comment before a declaration, if it has one. */
+  private _leadingDoc(decl: any): DocComment | undefined {
+    return decl == null ? undefined : leadingDocComment(decl, decl.kind === this.ts.SyntaxKind.Parameter);
+  }
+
+  /** The tags of the doc comments of a symbol, comment after comment. */
+  private _docTags(sym: any): DocTag[] {
+    return this._docComments(sym).flatMap((comment) => [...comment.tags]);
+  }
+
+  private _hasDocTag(sym: any, name: string): boolean {
+    for (const handle of sym.declarations ?? []) {
+      if (this._docCommentOf(handle)?.tags.some((t) => t.name === name)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
-   * The documentation comment of a symbol, with its `{@link ...}` tags rendered as TypeScript 6's language service did
-   * (`buildLinkParts`). A link whose name resolves keeps its text, `{@link Name text}`. A link that does not resolve, or
-   * that uses a `#member` name, which TypeScript 6 never resolves, is rendered with a space before its `}`, as in
-   * `{@link Foo }`. The TypeScript 7 checker renders links as plain text, so the raw JSDoc block is read for links.
+   * The text of the doc comments of a symbol, before their first tag. The comment of a parameter ends with the text of
+   * its `@param` tag. A getter and its setter, or overloads, with the same text give it once.
    */
-  // @TODO(NEXT): this re-renders `{@link}` like TS6's language service, trailing space in `{@link Foo }` included;
-  // TS7 renders links as plain text. After 7.1's first release: use TS7's rendering and drop the raw-JSDoc pass.
-  private _docCommentWithLinks(sym: any): any {
-    const comment = this._docComment(sym);
-    if (typeof comment !== 'string' || comment === '') {
-      return comment;
-    }
-    const decl = sym.declarations?.[0]?.resolve(this.project);
-    // The comment holds the doc of each declaration in turn (a getter, then its setter), one per line.
-    const decls = (sym.declarations?.length ?? 0) > 1 ? declarationsOf(sym, decl, this.project) : [decl];
-    const allRaws = decls.flatMap((d) => {
-      const block = d ? this._leadingJsDocBlock(d) : undefined;
-      return block ? [rawDocComment(this._jsDocLines(block))] : [];
-    });
-    // As TypeScript 6 did, a doc that a getter and its setter share is given once.
-    const raws = allRaws.filter((raw, i) => allRaws.findIndex((other) => other.text.trim() === raw.text.trim()) === i);
-    if (raws.length === 0) {
-      return comment;
-    }
-    const rawComment = raws.length === 1 ? raws[0].text : raws.map((r) => r.text.trim()).join('\n');
-    const rejoined = raws.some((r) => r.rejoined);
-    if (!/\{@link(code|plain)?\b/.test(rawComment)) {
-      return comment;
-    }
-    let result = comment;
-    let cursor = 0;
-    let rawRendered = rawComment;
-    let allFound = !rejoined;
-    let rawCursor = 0;
-    // The end of a line that follows a link without a label as its text. The links in that line stay as written.
-    let carriedUntil = -1;
-    for (const m of rawComment.matchAll(DOC_LINK)) {
-      if ((m.index ?? 0) < carriedUntil) {
-        continue;
-      }
-      // Anchor the search on the end of the raw text before this link, so that a link text that also occurs earlier
-      // in the comment is not found there.
-      const preceding = rawComment.slice(rawCursor, m.index).trimEnd().slice(-24).trimStart();
-      rawCursor = (m.index ?? 0) + m[0].length;
-      if (preceding) {
-        const anchor = result.indexOf(preceding, cursor);
-        if (anchor >= 0) {
-          cursor = anchor + preceding.length;
-        }
-      }
-      const link = parseDocLink(m, rawComment);
-      if (!link.closed && !link.atCommentEnd) {
-        const closing = closeAtLineBreak(link, rawComment);
-        rawRendered = rawRendered.replace(closing.replaced, closing.replacement);
-        carriedUntil = closing.carriedUntil ?? carriedUntil;
-        allFound = false;
-        continue;
-      }
-      if (raws.some((r) => r.asWritten.has(link.text))) {
-        continue;
-      }
-      const ts6Text = this._ts6LinkText(link, decl);
-      rawRendered = rawRendered.replace(link.text, ts6Text);
-      // Put the braces back where the TypeScript 7 rendering of this link is.
-      const ts7Text = ts7LinkText(link);
-      const at = result.indexOf(ts7Text, cursor);
-      if (at < 0) {
-        allFound = false;
-        continue;
-      }
-      result = result.slice(0, at) + ts6Text + result.slice(at + ts7Text.length);
-      cursor = at + ts6Text.length;
-    }
-    // When the TypeScript 7 rendering of a link is not found, such as "text (url)" for `{@link url | text}`, the raw
-    // comment is used, with its links rendered.
-    return allFound ? result : rawRendered.trim();
+  private _docText(sym: any): string {
+    const texts = (sym.declarations ?? []).map((handle: any) => this._declarationDocText(handle));
+    return [...new Set<string>(texts.filter((text: string) => text !== ''))].join('\n');
   }
 
-  /** The text TypeScript 6 gives a link. A link that is never closed ends at the end of the comment here. */
-  private _ts6LinkText(link: DocLink, decl: any): string {
-    const { kind, target, label, name } = link;
-    if (label) {
-      return `{@${kind} ${target} | ${label}${link.closed ? '' : ' '}}`;
-    }
-    if (!name || target.includes('://')) {
-      return `{@${kind} ${target}}`;
-    }
-    const resolved = !name.includes('#') && this._resolvesLinkName(name, decl);
-    return resolved ? `{@${kind} ${target}}` : `{@${kind} ${target} }`;
+  private _declarationDocText(handle: any): string {
+    const own = this._docCommentOf(handle)?.text;
+    const param =
+      handle.kind === this.ts.SyntaxKind.Parameter ? this._paramTagText(handle.resolve(this.project)) : undefined;
+    return [own, param].filter((text) => text).join('\n');
   }
 
-  /** Whether a `{@link A.b.c}` name resolves at `location`, as TypeScript 6's `getSymbolAtLocation` on the name. */
-  private _resolvesLinkName(name: string, location: any): boolean {
-    const { SymbolFlags, SyntaxKind } = this.ts;
-    const parts = name.split('.');
-    try {
-      let sym: any = this.checker.resolveName(
-        parts[0],
-        SymbolFlags.Type | SymbolFlags.Namespace | SymbolFlags.Value,
-        location,
-      );
-      if (!sym) {
-        // As in TypeScript 6, a bare name can also be a member of the enclosing class or interface.
-        let container = location;
-        while (
-          container &&
-          container.kind !== SyntaxKind.ClassDeclaration &&
-          container.kind !== SyntaxKind.InterfaceDeclaration
-        ) {
-          container = container.parent;
-        }
-        if (container) {
-          const containerType = this.checker.getTypeAtLocation(container);
-          const containerSym = containerType?.getSymbol?.();
-          sym =
-            (containerType && this.checker.getPropertyOfType(containerType, parts[0])) ??
-            (containerSym && this.checker.getPropertyOfType(this.checker.getTypeOfSymbol(containerSym), parts[0]));
-        }
-      }
-      for (const part of parts.slice(1)) {
-        if (!sym) {
-          return false;
-        }
-        if ((sym.flags & SymbolFlags.Alias) !== 0) {
-          sym = this.checker.getAliasedSymbol(sym);
-        }
-        const exported = sym.getExports?.()?.get?.(part);
-        if (exported) {
-          sym = exported;
-          continue;
-        }
-        const staticType = this.checker.getTypeOfSymbol(sym);
-        const declaredType = this.checker.getDeclaredTypeOfSymbol(sym);
-        sym =
-          (staticType && this.checker.getPropertyOfType(staticType, part)) ??
-          (declaredType && this.checker.getPropertyOfType(declaredType, part));
-      }
-      return sym != null && (sym.declarations?.length ?? 0) > 0;
-    } catch {
-      return false;
-    }
-  }
-
-  /** Memoized `symbol.getDocumentationComment(checker)` (keyed by declaration coordinate). */
-  private _docComment(sym: any): any {
-    const key = this._symbolDocKey(sym);
-    if (key == null) {
-      return sym.getDocumentationComment(this.checker);
-    }
-    let doc = this._docCommentCache.get(key);
-    if (doc === undefined) {
-      doc = sym.getDocumentationComment(this.checker) ?? null;
-      this._docCommentCache.set(key, doc);
-    } else {
-      this._docCacheHits++;
-    }
-    return doc;
-  }
-
-  /** The first declaration of a symbol, which keys its docs in the caches; undefined if it has none. */
-  private _symbolDocKey(sym: any): DeclarationHandle | undefined {
-    const d0 = sym?.declarations?.[0];
-    return d0 != null && d0.path != null && d0.index != null ? d0 : undefined;
-  }
-
-  /**
-   * Read the JSDoc tags and documentation comment of the symbols that are not
-   * cached yet in one batch, instead of two round trips per symbol. The values
-   * are the ones `_jsDocTags` and `_docComment` would read.
-   */
-  private _prefetchDocs(syms: any[]): void {
-    const todo: Array<{ tags: boolean; sym: any; key: DeclarationHandle }> = [];
-    const seen = new DeclarationMap<true>();
-    for (const sym of syms) {
-      const key = this._symbolDocKey(sym);
-      if (key == null || seen.has(key)) {
-        continue;
-      }
-      seen.set(key, true);
-      if (!this._jsDocTagsCache.has(key)) {
-        todo.push({ tags: true, sym, key });
-      }
-      if (!this._docCommentCache.has(key)) {
-        todo.push({ tags: false, sym, key });
-      }
-    }
-    if (todo.length < 2) {
-      return;
-    }
-    let results: any[];
-    try {
-      results = this.project.api.batch(
-        ...todo.map((t) =>
-          t.tags ? t.sym.getJsDocTags.gen(this.checker) : t.sym.getDocumentationComment.gen(this.checker),
-        ),
-      );
-    } catch {
-      // shortcut: a failed batch reads nothing ahead; each symbol is then read on its own, as before.
-      return;
-    }
-    for (const [i, t] of todo.entries()) {
-      if (t.tags) {
-        this._jsDocTagsCache.set(t.key, results[i] ?? []);
-      } else {
-        this._docCommentCache.set(t.key, results[i] ?? null);
-      }
-    }
+  /** The text of the `@param` tag for a parameter, in the doc comment of the function that declares it. */
+  private _paramTagText(paramDecl: any): string | undefined {
+    const name = paramDecl.name?.text;
+    const tags = paramDecl.parent == null ? [] : leadingDocComment(paramDecl.parent)?.tags ?? [];
+    return tags
+      .filter((tag) => tag.name === 'param')
+      .map(parseParamTag)
+      .find((param) => param.name === name)?.text;
   }
 
   /** `checker.getSignatureFromDeclaration`, from the values `_prefetchSignatures` read ahead when there is one. */
@@ -1971,9 +1569,9 @@ export class Assembler {
   }
 
   /**
-   * Read the type, the members and the member docs (own and inherited) of all exported classes and interfaces in a few
-   * large requests before they are visited, instead of a few requests per type. `_visitMembers` then finds them in the caches it
-   * reads anyway (the checker's type cache, the members cached on each type, `_jsDocTags` and `_docComment`).
+   * Read the type and the members of all exported classes and interfaces in a few large requests before they are
+   * visited, instead of a few requests per type. `_visitMembers` then finds them in the caches it reads anyway (the
+   * checker's type cache and the members cached on each type).
    */
   private _prefetchMembersOfTypes(entries: readonly RegisteredType[]): void {
     const { SyntaxKind } = this.ts;
@@ -1981,7 +1579,6 @@ export class Assembler {
       .map((e) => e.decl)
       .filter((d) => d?.kind === SyntaxKind.ClassDeclaration || d?.kind === SyntaxKind.InterfaceDeclaration);
     const members = new Set<any>();
-    const constructors: any[] = [];
     try {
       for (let i = 0; i < decls.length; i += PREFETCH_CHUNK) {
         const types: any[] = this.checker.getTypeAtLocation(decls.slice(i, i + PREFETCH_CHUNK));
@@ -1992,19 +1589,14 @@ export class Assembler {
       const classSyms = entries.filter((e) => e.decl?.kind === SyntaxKind.ClassDeclaration).map((e) => e.sym);
       this.checker.getTypeOfSymbol.readAhead(classSyms.map((s) => [s]));
       const staticProps = this._readPropertiesOfTypes(classSyms.map((s) => this.checker.getTypeOfSymbol(s)));
-      // `prototype` has no declaration, so it has no docs to read.
-      for (const m of staticProps.filter((p) => this._symbolDocKey(p) != null)) members.add(m);
+      // `prototype` has no declaration, so it is not a member to read ahead.
+      for (const m of staticProps.filter((p) => p.declarations?.length > 0)) members.add(m);
       this.project.api.batch(...classSyms.map((s) => s.getMembers.gen()));
-      for (const s of classSyms) constructors.push(s.getMembers().get('__constructor'));
     } catch {
       // shortcut: a failed request reads nothing more ahead; each type is then read when it is visited, as before.
       return;
     }
     const all = [...members];
-    const withDocs = [...all, ...constructors.filter((c) => c != null)];
-    for (let i = 0; i < withDocs.length; i += PREFETCH_CHUNK) {
-      this._prefetchDocs(withDocs.slice(i, i + PREFETCH_CHUNK));
-    }
     const propertyNodes = this._prefetchPropertyTypes(all, new Set(decls));
     const propertyTypes = propertyNodes.map(([p, node]) => this._typeOfSymbolAt(p, node));
     this._prefetchHeritageSymbols(decls);
@@ -2573,8 +2165,7 @@ export class Assembler {
    * right after their parent.
    */
   private _registerTypes(registrations: readonly TypeRegistration[]): void {
-    // Read the docs and the nested types of all the types in a few requests. `_registerType` needs them.
-    this._prefetchDocs(registrations.map((r) => r.sym));
+    // Read the nested types of all the types in a few requests. `_registerType` needs them.
     this._prefetchNestedTypes(registrations.map((r) => r.sym));
     for (const r of registrations) {
       const start = this.exported.length;
@@ -2739,9 +2330,6 @@ export class Assembler {
             }
           }
         }
-        for (let i = 0; i < next.length; i += PREFETCH_CHUNK) {
-          this._prefetchDocs(next.slice(i, i + PREFETCH_CHUNK));
-        }
         level = next.filter((t) => this._hasNamespace(t));
       }
     } catch {
@@ -2792,7 +2380,7 @@ export class Assembler {
    */
   private _skipsInternalType(sym: any, fqn: string): boolean {
     const { SyntaxKind } = this.ts;
-    const internal = this._jsDocTags(sym).some((t: any) => t.name === 'internal');
+    const internal = this._hasDocTag(sym, 'internal');
     if (!internal && !this._isIgnored(sym)) {
       return false;
     }
@@ -3198,7 +2786,7 @@ export class Assembler {
         } else if (
           typeKinds.includes(kind) &&
           namespace !== typeNamespace &&
-          !this._jsDocTags(member).some((t: any) => t.name === 'internal') &&
+          !this._hasDocTag(member, 'internal') &&
           !this._isIgnored(member) &&
           !reported.has(namespace)
         ) {
@@ -3220,7 +2808,6 @@ export class Assembler {
 
     this._validateEnumDeclaration(decl);
     const enumMembers = this._enumMemberSymbols(sym, decl);
-    this._prefetchDocs(enumMembers);
     jsiiType.members = this._visitEnumMembers(enumMembers, fqn, jsiiType);
 
     if (Case.pascal(sym.name) !== sym.name) {
@@ -3274,8 +2861,8 @@ export class Assembler {
   }
 
   /**
-   * Read ahead the type of each exported enum, the types of its union members, their symbols and the docs of those,
-   * in a few requests instead of several per enum. `_enumMemberSymbols` and `_prefetchDocs` then find them cached.
+   * Read ahead the type of each exported enum, the types of its union members and their symbols, in a few requests
+   * instead of several per enum. `_enumMemberSymbols` then finds them cached.
    */
   private _prefetchEnumMembers(entries: readonly RegisteredType[]): void {
     const { SyntaxKind } = this.ts;
@@ -3286,11 +2873,7 @@ export class Assembler {
       const unions: any[] = types.filter(isUnion);
       const unionMembers: any[][] = this.project.api.batch(...unions.map((t) => t.getTypes.gen()));
       const constituents = [...types.filter((t) => !isUnion(t)), ...unionMembers.flat()].filter((c) => c != null);
-      const symbols: any[] = this.project.api.batch(...constituents.map((c) => c.getSymbol.gen()));
-      const members = symbols.filter((s) => s?.declarations?.[0]?.kind === SyntaxKind.EnumMember);
-      for (let i = 0; i < members.length; i += PREFETCH_CHUNK) {
-        this._prefetchDocs(members.slice(i, i + PREFETCH_CHUNK));
-      }
+      this.project.api.batch(...constituents.map((c) => c.getSymbol.gen()));
     } catch {
       // shortcut: a failed request reads nothing more ahead; each enum is then read when it is visited, as before.
     }
@@ -3344,7 +2927,7 @@ export class Assembler {
    */
   private _assertNoDuplicateEnumValues(decl: any, values: ReadonlyArray<string | number | undefined>): void {
     const sf = decl.getSourceFile();
-    const text = this._sourceTextOf(sf);
+    const text = sourceTextOf(sf);
     const textOf = (node: any) => text.slice(node.getStart(sf), node.end);
     const membersByValue = new Map<string | number, any[]>();
     for (const [i, member] of (decl.members ?? []).entries()) {
@@ -3386,10 +2969,7 @@ export class Assembler {
    */
   private _isHiddenIndexSignature(typeSym: any): boolean {
     const indexSym = typeSym.getMembers?.()?.get('__index') ?? typeSym.getExports?.()?.get('__index');
-    return (
-      indexSym != null &&
-      (this._jsDocTags(indexSym).some((t: any) => t.name === 'internal') || this._isIgnored(indexSym))
-    );
+    return indexSym != null && (this._hasDocTag(indexSym, 'internal') || this._isIgnored(indexSym));
   }
 
   private _visitInterface(sym: any, decl: any, name: string, jsiiType: any): void {
@@ -3438,8 +3018,8 @@ export class Assembler {
     // hint or the `@jsii struct` directive makes it a struct anyway. `_propagateDatatype` later drops it again when
     // a base is not a struct, and `_validateInterfaceName` checks the struct rules.
     const hintsStruct =
-      this._jsDocTags(sym).some((t: any) => t.name === 'struct') ||
-      (this._hasJsiiTag(sym) &&
+      this._hasDocTag(sym, 'struct') ||
+      (this._hasDocTag(sym, 'jsii') &&
         declarationsOf(sym, decl, this.project).some((d) => this._directivesOf(d).struct != null));
     if ((jsiiType.methods ?? []).length === 0) {
       if (!isInterfaceName(name) || hintsStruct) {
@@ -3449,7 +3029,7 @@ export class Assembler {
       // The hint cannot make an interface with methods a struct (JSII7001).
       // Reported at the `@struct` hint if there is one, else at the `@jsii struct` directive, on any merged declaration.
       const declarations = declarationsOf(sym, decl, this.project);
-      const hintNode = firstDefined(declarations, (d) => this._jsDocTagNode(d, 'struct'));
+      const hintNode = firstDefined(declarations, (d) => this._docTagNode(d, 'struct'));
       const directiveNode = hintNode ? undefined : firstDefined(declarations, (d) => this._structDirectiveNode(d));
       let diag = this._report(
         JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
@@ -4065,7 +3645,7 @@ export class Assembler {
       return;
     }
     if (!this.options.hasTypeScriptErrors()) {
-      const typeText = this._sourceTextOf(node.getSourceFile()).slice(node.getStart(), node.end);
+      const typeText = sourceTextOf(node.getSourceFile()).slice(node.getStart(), node.end);
       this._report(
         JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR,
         node,
@@ -4322,7 +3902,6 @@ export class Assembler {
     // Read the docs and types of all members in a few requests, before they are visited one by one. The signatures of
     // the methods were read ahead for all types at once (`_prefetchMembersOfTypes`).
     const allProps = [...instanceProps, ...staticProps];
-    this._prefetchDocs(allProps);
     this._prefetchPropertyTypes(allProps, new Set([decl]));
     this._validateInternalMembers(sym, decl, erasedBases, isInterface, instanceProps, staticProps);
 
@@ -4770,7 +4349,7 @@ export class Assembler {
     if (!name.startsWith('_')) {
       this._report(JsiiDiagnostic.JSII_8005_INTERNAL_UNDERSCORE, this._nameOrDeclaration(memberDecl), name);
     }
-    if (!this._jsDocTags(msym).some((t: any) => t.name === 'internal')) {
+    if (!this._hasDocTag(msym, 'internal')) {
       this._report(JsiiDiagnostic.JSII_8006_UNDERSCORE_INTERNAL, this._nameOrDeclaration(memberDecl), name);
     }
   }
@@ -4779,9 +4358,8 @@ export class Assembler {
    * Documentation of a class/interface member, inherited as TypeScript 6
    * services did it (`findBaseOfDeclaration`): a member without JSDoc of its own
    * takes the documentation of the same-named member of the first super type
-   * (`extends` then `implements`, recursively) that documents it. The TypeScript 7
-   * checker already follows base classes, but not implemented interfaces, so the
-   * walk is done here when the checker returns nothing. A member with an `@inheritDoc` tag takes it before its own.
+   * (`extends` then `implements`, recursively) that documents it. A member with an
+   * `@inheritDoc` tag takes it before its own.
    */
   private _visitMemberDocumentation(msym: any, decl: any): any | undefined {
     const own = this._visitDocumentation(msym) ?? {};
@@ -4830,7 +4408,7 @@ export class Assembler {
 
   /** Whether a symbol has an `@inheritDoc` tag, which TypeScript 6 also accepts as `@inheritdoc`. */
   private _hasInheritDocTag(sym: any): boolean {
-    return this._jsDocTags(sym).some((t: any) => t.name === 'inheritDoc' || t.name === 'inheritdoc');
+    return this._hasDocTag(sym, 'inheritDoc') || this._hasDocTag(sym, 'inheritdoc');
   }
 
   /**
@@ -4838,8 +4416,8 @@ export class Assembler {
    * doc comment of the base member, then a line break, then its own.
    */
   private _withInheritedDocText(own: any, baseSym: any, sym: any): any {
-    const baseText = String(this._docCommentWithLinks(baseSym) ?? '').trim();
-    const ownText = String(this._docCommentWithLinks(sym) ?? '').trim();
+    const baseText = this._docText(baseSym);
+    const ownText = this._docText(sym);
     const { summary, remarks } = this._splitSummary(`${baseText}\n${ownText}`);
     const { summary: _summary, remarks: _remarks, ...tags } = own;
     return { ...(remarks ? { remarks } : {}), summary, ...tags };
@@ -4870,8 +4448,7 @@ export class Assembler {
     while (todo.length > 0) {
       const lookups: Array<{ node: any; name: string }> = [];
       for (const { sym, typeDecl } of todo) {
-        const doc = this._docComment(sym);
-        if (typeof doc === 'string' && doc.trim() !== '' && !this._hasInheritDocTag(sym)) {
+        if (this._docText(sym) !== '' && !this._hasInheritDocTag(sym)) {
           continue;
         }
         for (const node of this._superTypeNodes(typeDecl)) {
@@ -4889,9 +4466,6 @@ export class Assembler {
       const argLists = lookups.flatMap((l, i) => (types[i] != null ? [[types[i], l.name]] : []));
       this.checker.getPropertyOfType.readAhead(argLists);
       const props = argLists.map(([type, name]) => this.checker.getPropertyOfType(type, name)).filter((p) => p != null);
-      for (let i = 0; i < props.length; i += PREFETCH_CHUNK) {
-        this._prefetchDocs(props.slice(i, i + PREFETCH_CHUNK));
-      }
       todo = props.map((sym) => ({ sym, typeDecl: sym.declarations?.[0]?.resolve(this.project)?.parent }));
     }
   }
@@ -5110,26 +4684,6 @@ export class Assembler {
       p.optional = true;
     }
     const d = this._visitMemberDocumentation(psym, decl) ?? {};
-    if (decl.kind === SyntaxKind.Parameter) {
-      // The documentation comment of a parameter property is its own JSDoc,
-      // followed by the constructor's `@param <name>` text when there is one.
-      const paramText = this._paramDocComment(psym, decl);
-      const own = this._docCommentWithLinks(psym);
-      const ownText = typeof own === 'string' ? own.trim() : '';
-      // TypeScript 7 gives the `@param` text only when the parameter has no JSDoc of its own, with `{@link}` as plain
-      // text. So the `@param` text is added here: after an own comment, after a block of only tags, or on its own
-      // when it has a `{@link}`.
-      const paramOnly = paramText != null && /\{@link/.test(paramText) && this._leadingJsDocBlock(decl) == null;
-      if (paramText && (paramOnly || !ownText.includes(paramText.trim()))) {
-        const combined = [paramOnly ? '' : ownText, paramText.trim()].filter(Boolean).join('\n');
-        const { summary, remarks } = this._splitSummary(combined);
-        delete d.remarks;
-        if (remarks) {
-          d.remarks = remarks;
-        }
-        d.summary = summary;
-      }
-    }
     if (Object.keys(d).length) {
       p.docs = d;
     }
@@ -5184,17 +4738,14 @@ export class Assembler {
     } else if (decl?.questionToken != null || decl?.initializer != null || opt.optional) {
       p.optional = true;
     }
-    // A parameter's docs are its own JSDoc, then the `@param` text of the function that declares it. A constructor
-    // parameter with neither takes the docs of a same-named property of a super type. TypeScript 7's doc APIs
-    // inherit docs another way, so the JSDoc source text is read directly.
-    if (decl != null && this._leadingJsDocBlock(decl)?.includes('@')) {
-      // A parameter's own doc tags are checked too (JSII7999, JSII7001); only read when it has a tag.
+    // A parameter's docs are its own doc comment, then the `@param` text of the function that declares it. A
+    // constructor parameter with neither takes the docs of a same-named property of a super type.
+    if ((this._leadingDoc(decl)?.tags.length ?? 0) > 0) {
+      // A parameter's own doc tags are checked too (JSII7999, JSII7001).
       this._visitDocumentation(prm);
     }
-    const inline = this._inlineJsDocText(decl);
-    const tagText = this._paramDocComment(prm, decl);
-    let comments = inline != null && tagText != null ? `${inline}\n${tagText}` : inline ?? tagText;
-    if (comments === undefined && decl?.parent?.kind === this.ts.SyntaxKind.Constructor) {
+    let comments: string | undefined = this._docText(prm);
+    if (comments === '' && decl?.parent?.kind === this.ts.SyntaxKind.Constructor) {
       comments = this._inheritedCtorParamDoc(prm, decl);
     }
     if (comments) {
@@ -5211,119 +4762,6 @@ export class Assembler {
       }
     }
     return p;
-  }
-
-  /**
-   * Extract the `@param <name>` description for a parameter from the JSDoc
-   * block that immediately precedes its owning function declaration. Returns
-   * undefined when the declaration has no JSDoc or no matching @param tag.
-   */
-  private _paramDocComment(prm: any, paramDecl: any): string | undefined {
-    const funcDecl = paramDecl?.parent;
-    const block = funcDecl ? this._leadingJsDocBlock(funcDecl) : undefined;
-    if (!block) {
-      return undefined;
-    }
-    const out: string[] = [];
-    let capturing = false;
-    let done = false;
-    // A new `@tag` starts even MID-LINE in the TS JSDoc parser (e.g.
-    // "...Lambda function. @see Permission for details." ends the @param text
-    // before "@see"), except inside an inline `{@link ...}`.
-    const cutInlineTag = (s: string): { text: string; cut: boolean } => {
-      const m = /(?:^|[^{\S])@[A-Za-z]/.exec(s);
-      if (!m) {
-        return { text: s, cut: false };
-      }
-      const at = s.indexOf('@', m.index);
-      return { text: s.slice(0, at).replace(/\s+$/, ''), cut: true };
-    };
-    for (const line of this._jsDocLines(block)) {
-      if (done) {
-        break;
-      }
-      if (capturing) {
-        if (/^@/.test(line)) {
-          break;
-        }
-        const { text, cut } = cutInlineTag(line);
-        out.push(text);
-        done = cut;
-        continue;
-      }
-      // Accepts `@param name`, `@param [name]` and `@param [name=default]`, with an optional `{type}` prefix. The text
-      // after the name is kept as written, a leading `- ` included, since main keeps it in the summary.
-      const m = /^@param\s+(?:\{[^}]*\}\s+)?(?:\[([\w$]+)(?:=[^\]]*)?\]|([\w$]+))\s*(.*)$/.exec(line);
-      if (m && (m[1] ?? m[2]) === prm.name) {
-        capturing = true;
-        const { text, cut } = cutInlineTag(m[3]);
-        out.push(text);
-        done = cut;
-      }
-    }
-    if (!capturing) {
-      return undefined;
-    }
-    const result = out.join('\n').trim();
-    return result === '' ? undefined : result;
-  }
-
-  /** Source text of a declaration's file (client-side cache; no RPC). */
-  private _sourceTextOf(sf: any): string {
-    if (typeof sf?.text === 'string') {
-      return sf.text;
-    }
-    let text = this._sourceTextCache.get(sf?.fileName);
-    if (text === undefined) {
-      try {
-        text = fs.readFileSync(sf.fileName, 'utf8');
-      } catch {
-        text = '';
-      }
-      this._sourceTextCache.set(sf.fileName, text);
-    }
-    return text;
-  }
-
-  /** The last JSDoc block in a node's leading trivia, or undefined. */
-  private _leadingJsDocBlock(node: any): string | undefined {
-    const sf = node?.getSourceFile?.();
-    if (!sf) {
-      return undefined;
-    }
-    const text = this._sourceTextOf(sf);
-    if (!text) {
-      return undefined;
-    }
-    const leading = text.slice(node.pos, node.getStart(sf));
-    const blocks = leading.match(/\/\*\*[\s\S]*?\*\//g);
-    return blocks && blocks.length ? blocks[blocks.length - 1] : undefined;
-  }
-
-  /** Margin-stripped lines of a JSDoc block. */
-  private _jsDocLines(block: string): string[] {
-    return block
-      .replace(/^\/\*\*/, '')
-      .replace(/\*\/$/, '')
-      .split('\n')
-      .map((l) => l.replace(/^\s*\*?\s*/, '').replace(/\s+$/, ''));
-  }
-
-  /** Full text of an inline JSDoc block attached to a declaration, or undefined. */
-  private _inlineJsDocText(decl: any): string | undefined {
-    const block = decl ? this._leadingJsDocBlock(decl) : undefined;
-    if (!block) {
-      return undefined;
-    }
-    const textLines: string[] = [];
-    for (const line of this._jsDocLines(block)) {
-      if (/^@/.test(line)) {
-        break;
-      }
-      textLines.push(line);
-    }
-    const result = textLines.join('\n').trim();
-    return result === '' ? undefined : result;
   }
 
   /**
@@ -5361,12 +4799,8 @@ export class Assembler {
   }
 
   /**
-   * Documentation text of a member symbol, read from source (the tsgo doc APIs
-   * return an empty comment for several of these members — one of the JSDoc
-   * behaviour gaps this backend works around). A constructor parameter
-   * property's docs come from an inline JSDoc on the parameter or the
-   * constructor's `@param` tag; other members use their leading JSDoc. Empty
-   * own docs recurse into the owner's super types.
+   * Documentation text of a member symbol: its own doc comment, or else the docs
+   * of the same-named member of the owner's super types.
    */
   private _symbolDocTextFromSource(psym: any, seen: Set<string>): string | undefined {
     const { SyntaxKind } = this.ts;
@@ -5380,11 +4814,8 @@ export class Assembler {
     if (!pd) {
       return undefined;
     }
-    const own =
-      pd.kind === SyntaxKind.Parameter
-        ? this._inlineJsDocText(pd) ?? this._paramDocComment(psym, pd)
-        : this._inlineJsDocText(pd);
-    if (own !== undefined) {
+    const own = this._declarationDocText(d0);
+    if (own !== '') {
       return own;
     }
     const owner = pd.parent?.kind === SyntaxKind.Constructor ? pd.parent.parent : pd.parent;
@@ -6027,12 +5458,11 @@ export class Assembler {
    */
   private _validateReferencedDocParams(msym: any, decl: any, method: spec.Method): void {
     const actualNames = new Set((method.parameters ?? []).map((p) => p.name));
-    for (const tag of this._jsDocTags(msym)) {
+    for (const tag of this._docTags(msym)) {
       if (tag.name !== 'param') {
         continue;
       }
-      const text: string = typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((p: any) => p.text).join('');
-      const param = text.split(' ')[0];
+      const param = parseParamTag(tag).name ?? tag.text.split(' ')[0];
       if (!actualNames.has(param)) {
         this._report(JsiiDiagnostic.JSII_7000_NON_EXISTENT_PARAMETER, decl, method, param);
       }
@@ -6040,90 +5470,17 @@ export class Assembler {
   }
 
   /**
-   * The JSDoc tag `@<name>` of a declaration, as a node for a diagnostic: from its `@` to the next tag or the end of
-   * the comment, like TypeScript's tag nodes. Read from the source text; no request.
+   * The doc tag `@<name>` of a declaration, as a node for a diagnostic: from its `@` to the end of its text. Read from
+   * the source text; no request.
    */
-  private _jsDocTagNode(decl: any, name: string): any {
-    const sf = decl?.getSourceFile?.();
-    if (sf == null) {
-      return undefined;
-    }
-    const text = this._sourceTextOf(sf);
-    const leading = text.slice(decl.pos, decl.getStart(sf));
-    const blockStart = leading.lastIndexOf('/**');
-    const blockEnd = blockStart < 0 ? -1 : leading.indexOf('*/', blockStart);
-    if (blockStart < 0 || blockEnd < 0) {
-      return undefined;
-    }
-    const block = leading.slice(blockStart, blockEnd);
-    const m = new RegExp(`(^/\\*\\*|\\n)[\\s*]*(@${name})(?![\\w-])`).exec(block);
-    if (m == null) {
-      return undefined;
-    }
-    const start = m.index + m[0].length - m[2].length;
-    const next = /\n[\s*]*@/.exec(block.slice(start));
-    const end = next != null ? start + next.index + next[0].length - 1 : block.length;
-    const offset = decl.pos + blockStart;
-    return { getSourceFile: () => sf, getStart: () => offset + start, end: offset + end };
+  private _docTagNode(decl: any, name: string): any {
+    const tag = this._leadingDoc(decl)?.tags.find((t) => t.name === name);
+    return tag && this._sourceRangeNode(decl.getSourceFile(), tag);
   }
 
-  /**
-   * The tags after an `@example` that jsii does not know (a decorator in the example
-   * code, such as `@decorator`) are put back in the example, on a line of their own, as written in the source.
-   */
-  private _reabsorbExampleTags(tags: any[], sym: any): any[] {
-    const recognized = new Set([
-      'param',
-      'default',
-      'defaultValue',
-      'deprecated',
-      'returns',
-      'return',
-      'stable',
-      'experimental',
-      'see',
-      'subclassable',
-      'example',
-      'stability',
-      'struct',
-      'jsii',
-    ]);
-    const result: any[] = [];
-    let sourceTags: string[] | undefined;
-    for (const [index, tag] of tags.entries()) {
-      const previous = result[result.length - 1];
-      if (previous?.name !== 'example' || recognized.has(tag.name)) {
-        result.push(tag);
-        continue;
-      }
-      // The tag's text has lost the whitespace between the tag name and its body: take it from the source.
-      sourceTags ??= this._jsDocTagSources(sym);
-      const source = sourceTags.length === tags.length ? sourceTags[index] : undefined;
-      // The source text keeps its `{@link}` tags as written; the tag texts get them rendered (see `renderTagLinks`).
-      const body = renderTagLinks(typeof tag.text === 'string' ? tag.text : '');
-      const text =
-        source != null && new RegExp(`^@${tag.name}(?![\\w-])`).test(source)
-          ? source.replace(/\r?\n[ \t]*\* ?/g, '\n').trimEnd()
-          : `@${tag.name}${body && !body.startsWith('(') ? '\n' : ''}${body}`;
-      const example = previous.renderedText ?? renderTagLinks(typeof previous.text === 'string' ? previous.text : '');
-      result[result.length - 1] = { ...previous, renderedText: `${example}${example ? '\n' : ''}${text}` };
-    }
-    return result;
-  }
-
-  /**
-   * The source text of each tag of the JSDoc block of `sym`'s first declaration, from its `@` to the next tag. Like
-   * TypeScript, a tag starts at an `@` at the start of a line or after whitespace.
-   */
-  private _jsDocTagSources(sym: any): string[] {
-    const decl = sym.declarations?.[0]?.resolve(this.project);
-    const block = decl ? this._leadingJsDocBlock(decl) : undefined;
-    if (block == null) {
-      return [];
-    }
-    const inner = block.slice(3, -2);
-    const starts = [...inner.matchAll(/(?:^[ \t]*|\n[ \t]*(?:\*[ \t]*)?|[ \t]+)(?=@)/g)];
-    return starts.map((m, i) => inner.slice(m.index + m[0].length, starts[i + 1]?.index ?? inner.length));
+  /** A node that stands for a range of a source file, for a diagnostic. */
+  private _sourceRangeNode(sf: any, range: { pos: number; end: number }): any {
+    return { getSourceFile: () => sf, getStart: () => range.pos, end: range.end };
   }
 
   /**
@@ -6131,17 +5488,16 @@ export class Assembler {
    * but not when its docs are only read for documentation inheritance.
    */
   private _visitDocumentation(sym: any, diagnose = true): any | undefined {
-    const summaryRaw = this._docCommentWithLinks(sym);
+    const text = this._docText(sym);
     const docs: any = {};
-    if (summaryRaw) {
-      const text = typeof summaryRaw === 'string' ? summaryRaw.trim() : String(summaryRaw).trim();
+    if (text) {
       const { summary, remarks } = this._splitSummary(text);
       if (remarks) {
         docs.remarks = remarks;
       }
       docs.summary = summary;
     }
-    const tagValues = docTagValues(this._reabsorbExampleTags(this._jsDocTags(sym), sym));
+    const tagValues = docTagValues(this._docTags(sym));
     // `@struct` is a hint for the datatype detection, not documentation.
     if (takeTag(tagValues, 'struct') !== undefined && diagnose) {
       this._checkStructHint(sym);
@@ -6175,11 +5531,11 @@ export class Assembler {
     if (decl == null || decl.kind === this.ts.SyntaxKind.InterfaceDeclaration) {
       return;
     }
-    const annotated = declarationsOf(sym, decl, this.project).filter((d) => this._jsDocTagNode(d, 'struct') != null);
+    const annotated = declarationsOf(sym, decl, this.project).filter((d) => this._docTagNode(d, 'struct') != null);
     for (const d of annotated.length > 0 ? annotated : [decl]) {
       this._report(
         JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
-        this._jsDocTagNode(d, 'struct'),
+        this._docTagNode(d, 'struct'),
         'struct',
         'interfaces with only readonly properties',
       ).addRelatedInformationIf(
@@ -6195,7 +5551,7 @@ export class Assembler {
    * `_visitInterface`). Reading the directives of every declaration also reports their unknown directives (JSII2999).
    */
   private _checkStructDirective(sym: any): void {
-    if (!this._hasJsiiTag(sym)) {
+    if (!this._hasDocTag(sym, 'jsii')) {
       return;
     }
     const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
@@ -6218,19 +5574,10 @@ export class Assembler {
     }
   }
 
-  /** Whether a symbol has a `@jsii` tag. The cached tags say so without reading the declaration's directives. */
-  private _hasJsiiTag(sym: any): boolean {
-    return this._jsDocTags(sym).some((t: any) => t.name === 'jsii');
-  }
-
   /** The `@jsii struct` directive on a declaration, as a node to report at, or `undefined` when it has none. */
   private _structDirectiveNode(decl: any): any {
     const directive = this._directivesOf(decl).struct;
-    if (directive == null) {
-      return undefined;
-    }
-    const sf = decl.getSourceFile();
-    return { getSourceFile: () => sf, getStart: () => directive.pos, end: directive.end };
+    return directive && this._sourceRangeNode(decl.getSourceFile(), directive);
   }
 
   // Exact port of jsii's summary/remarks split (src/docs.ts splitSummary /
@@ -6307,7 +5654,7 @@ export class Assembler {
     const start: number = node.getStart(sf);
     const program = this.program;
     return {
-      file: new DiagnosticLocationFile(sf.fileName, this._sourceTextOf(sf)),
+      file: new DiagnosticLocationFile(sf.fileName, sourceTextOf(sf)),
       start,
       length: node.end - start,
       // Asked only for related information, so a diagnostic without any makes no request.
@@ -6589,37 +5936,6 @@ export function isInterfaceName(name: string): boolean {
 }
 
 /** Whether a declaration path points into a TypeScript standard-library `lib.*.d.ts`. */
-/** Where a declaration is: its file and its index in that file, as the TypeScript 7 API gives them. */
-interface DeclarationHandle {
-  readonly path: string;
-  readonly index: number;
-}
-
-/**
- * A map keyed by a declaration: its file, then its index in the file. It finds a declaration without building a string
- * key from its long file path each time, which the doc caches would do for every member of every type.
- */
-class DeclarationMap<T> {
-  private readonly byFile = new Map<string, Map<number, T>>();
-
-  public get(decl: DeclarationHandle): T | undefined {
-    return this.byFile.get(decl.path)?.get(decl.index);
-  }
-
-  public has(decl: DeclarationHandle): boolean {
-    return this.byFile.get(decl.path)?.has(decl.index) ?? false;
-  }
-
-  public set(decl: DeclarationHandle, value: T): void {
-    let inFile = this.byFile.get(decl.path);
-    if (inFile == null) {
-      inFile = new Map();
-      this.byFile.set(decl.path, inFile);
-    }
-    inFile.set(decl.index, value);
-  }
-}
-
 export function isStdlibDeclPath(declPath: string): boolean {
   return /(^|\/)lib\.[^/]+\.d\.ts$/.test(declPath);
 }
@@ -6638,7 +5954,7 @@ export function splitSummary(docBlock: string): { summary?: string; remarks?: st
   }
   const summary = summaryLine(docBlock);
   const rest = docBlock.slice(summary.length).trim();
-  const s = summary.trim().replace(/\r?\n/g, ' ');
+  const s = summary.trim().replace(/\s*\r?\n\s*/g, ' ');
   return {
     summary: ENDS_WITH_PUNCTUATION_REGEX.test(s) ? s : `${s}.`,
     remarks: rest === '' ? undefined : rest,
