@@ -28,10 +28,24 @@ export interface DocTag {
   readonly end: number;
 }
 
+/** An inline `{@inheritDoc}` tag. `path` is the declaration it names, like `['Base', 'foo']`, empty when it names none. */
+export interface InheritDocTag {
+  readonly path: readonly string[];
+  /** The package the reference starts with, as in `{@inheritDoc package#Base.foo}`. */
+  readonly packageName?: string;
+  /** What was written between the braces, for messages. */
+  readonly reference: string;
+  /** Where the tag starts (at its `{`) and ends in the source file. */
+  readonly pos: number;
+  readonly end: number;
+}
+
 /** A doc comment: the text before its first tag, and its tags in the order they are written. */
 export interface DocComment {
   readonly text: string;
   readonly tags: readonly DocTag[];
+  /** The first inline `{@inheritDoc}` tag in the text of the comment. The block tag `@inheritDoc` is one of `tags`. */
+  readonly inheritDoc?: InheritDocTag;
 }
 
 /** The tags jsii gives a meaning to. A tag after an `@example` that is not one of these is part of the example. */
@@ -61,6 +75,16 @@ for (const name of KNOWN_TAGS) {
   defineTag(name);
 }
 const PARSER = new TSDocParser(CONFIGURATION);
+
+// The main parser reads `@inheritDoc` as a block tag and drops the inline form, so comments with the inline form are
+// read once more by a parser that knows `{@inheritDoc}`.
+const INHERIT_DOC_CONFIGURATION = new TSDocConfiguration();
+INHERIT_DOC_CONFIGURATION.clear(true);
+INHERIT_DOC_CONFIGURATION.addTagDefinition(
+  new TSDocTagDefinition({ tagName: '@inheritDoc', syntaxKind: TSDocTagSyntaxKind.InlineTag }),
+);
+const INHERIT_DOC_PARSER = new TSDocParser(INHERIT_DOC_CONFIGURATION);
+const INHERIT_DOC_PATTERN = /\{@inheritdoc/i;
 
 /** Every tag is a block tag: jsii reads the text after any tag, and tags of any name can come twice. */
 function defineTag(name: string): void {
@@ -102,7 +126,26 @@ export function parseDocComment(source: string, pos: number, end: number): DocCo
       tags.push({ name, text, pos: tagPos, end: endOf(block) });
     }
   }
-  return { text: rawTextOf(context.docComment.summarySection).trim(), tags };
+  const text = rawTextOf(context.docComment.summarySection).trim();
+  const inheritDoc = INHERIT_DOC_PATTERN.test(source.slice(pos, end)) ? readInheritDocTag(range) : undefined;
+  return inheritDoc == null ? { text, tags } : { text, tags, inheritDoc };
+}
+
+function readInheritDocTag(range: TextRange): InheritDocTag | undefined {
+  const tag = INHERIT_DOC_PARSER.parseRange(range).docComment.inheritDocTag;
+  if (tag == null) {
+    return undefined;
+  }
+  const reference = tag.declarationReference;
+  const path = (reference?.memberReferences ?? []).flatMap((m) => m.memberIdentifier?.identifier ?? []);
+  const packageName = reference?.packageName ?? reference?.importPath;
+  return {
+    path,
+    ...(packageName == null ? {} : { packageName }),
+    reference: reference == null ? '' : rawTextOf(reference).trim(),
+    pos: startOf(tag),
+    end: endOf(tag),
+  };
 }
 
 /**

@@ -33,7 +33,15 @@ import { SymbolIdChecker, symbolIdentifier } from './common/symbol-id';
 import { TypeScriptApi, TypeScriptProject } from './compiler-host';
 import { DiagnosticCategory } from './diagnostic';
 import { Directives, SuppressionDirective } from './directives';
-import { DocComment, DocTag, leadingDocComment, parseParamTag, sourceTextOf, withoutWholeFence } from './doc-comments';
+import {
+  DocComment,
+  DocTag,
+  InheritDocTag,
+  leadingDocComment,
+  parseParamTag,
+  sourceTextOf,
+  withoutWholeFence,
+} from './doc-comments';
 import { normalizeConfigPath } from './helpers';
 import {
   Code,
@@ -1454,6 +1462,105 @@ export class Assembler {
       .filter((tag) => tag.name === 'param')
       .map(parseParamTag)
       .find((param) => param.name === name)?.text;
+  }
+
+  /** The first inline `{@inheritDoc}` tag in the doc comments of a symbol, and the declaration it is written on. */
+  private _inheritDocTagOf(sym: any): { tag: InheritDocTag; decl: any } | undefined {
+    for (const handle of sym.declarations ?? []) {
+      const tag = this._docCommentOf(handle)?.inheritDoc;
+      if (tag != null) {
+        return { tag, decl: handle.resolve(this.project) };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The symbols a symbol takes its docs from with `{@inheritDoc X}`: X, then what the docs of X name, and so on. The
+   * chain ends at a reference that does not resolve (JSII7002, when `diagnose`) and before it comes back to a symbol.
+   */
+  private _inheritDocChain(sym: any, diagnose: boolean): any[] {
+    const chain: any[] = [];
+    const seen = new Set<number>([sym.id]);
+    for (let current = sym; ; ) {
+      const found = this._inheritDocTagOf(current);
+      if (found == null || found.tag.reference === '') {
+        return chain;
+      }
+      const target = this._resolveDocReference(found.tag, found.decl);
+      if (target == null) {
+        if (diagnose && current === sym) {
+          const node = this._sourceRangeNode(found.decl.getSourceFile(), found.tag);
+          this._report(JsiiDiagnostic.JSII_7002_UNRESOLVED_INHERIT_DOC, node, found.tag.reference);
+        }
+        return chain;
+      }
+      if (seen.has(target.id)) {
+        return chain;
+      }
+      seen.add(target.id);
+      chain.push(target);
+      current = target;
+    }
+  }
+
+  /**
+   * The symbol a `{@inheritDoc}` reference names, looked up from the scope of the declaration that has the tag: a name
+   * in scope, then its exports or members, like `Base.foo`.
+   * shortcut: a reference with a package (`package#Base.foo`) is not resolved, nothing else in jsii resolves those yet.
+   */
+  private _resolveDocReference(tag: InheritDocTag, decl: any): any | undefined {
+    const { SymbolFlags } = this.ts;
+    const [head, ...members] = tag.path;
+    if (head == null || tag.packageName != null || decl == null) {
+      return undefined;
+    }
+    let found = this.checker.resolveName(
+      head,
+      SymbolFlags.Type | SymbolFlags.Value | SymbolFlags.Namespace,
+      decl,
+      false,
+    );
+    for (const name of members) {
+      found = found == null ? undefined : this._memberNamed(found, name);
+    }
+    return found;
+  }
+
+  /** The export of a module or namespace, or the instance or static member of a class, interface or enum. */
+  private _memberNamed(sym: any, name: string): any | undefined {
+    const { SymbolFlags } = this.ts;
+    const target = (sym.flags & SymbolFlags.Alias) !== 0 ? this.checker.getAliasedSymbol(sym) : sym;
+    if ((target.flags & SymbolFlags.Module) !== 0) {
+      return this.checker.getExportsOfModule(target).find((s: any) => s.name === name);
+    }
+    if ((target.flags & (SymbolFlags.Class | SymbolFlags.Interface | SymbolFlags.Enum)) === 0) {
+      return undefined;
+    }
+    const types = [this.checker.getDeclaredTypeOfSymbol(target), this.checker.getTypeOfSymbol(target)];
+    return types.map((type) => this.checker.getPropertyOfType(type, name)).find((member) => member != null);
+  }
+
+  /** The text of the `@returns` tag of a symbol. */
+  private _returnsTag(sym: any): string | undefined {
+    const tagValues = docTagValues(this._docTags(sym));
+    return tagValues.get('returns') ?? tagValues.get('return');
+  }
+
+  /** The `@param` text of a parameter in the docs its function takes with `{@inheritDoc X}`. */
+  private _inheritedParamTagText(paramDecl: any): string | undefined {
+    const fn = paramDecl.parent;
+    const fnSym =
+      fn?.name != null && this._leadingDoc(fn)?.inheritDoc != null ? this._symbolAtNodeSafe(fn.name) : undefined;
+    for (const target of fnSym == null ? [] : this._inheritDocChain(fnSym, false)) {
+      const targetFn = target.declarations?.[0]?.resolve(this.project);
+      const targetParam = targetFn?.parameters?.find((p: any) => p.name?.text === paramDecl.name?.text);
+      const text = targetParam && this._paramTagText(targetParam);
+      if (text) {
+        return text;
+      }
+    }
+    return undefined;
   }
 
   /** `checker.getSignatureFromDeclaration`, from the values `_prefetchSignatures` read ahead when there is one. */
@@ -4409,7 +4516,11 @@ export class Assembler {
 
   /** Whether a symbol has an `@inheritDoc` tag, which TypeScript 6 also accepts as `@inheritdoc`. */
   private _hasInheritDocTag(sym: any): boolean {
-    return this._hasDocTag(sym, 'inheritDoc') || this._hasDocTag(sym, 'inheritdoc');
+    return (
+      this._hasDocTag(sym, 'inheritDoc') ||
+      this._hasDocTag(sym, 'inheritdoc') ||
+      this._inheritDocTagOf(sym)?.tag.reference === ''
+    );
   }
 
   /**
@@ -4746,6 +4857,9 @@ export class Assembler {
       this._visitDocumentation(prm);
     }
     let comments: string | undefined = this._docText(prm);
+    if (comments === '' && decl != null) {
+      comments = this._inheritedParamTagText(decl) ?? '';
+    }
     if (comments === '' && decl?.parent?.kind === this.ts.SyntaxKind.Constructor) {
       comments = this._inheritedCtorParamDoc(prm, decl);
     }
@@ -5489,7 +5603,11 @@ export class Assembler {
    * but not when its docs are only read for documentation inheritance.
    */
   private _visitDocumentation(sym: any, diagnose = true): any | undefined {
-    const text = this._docText(sym);
+    // With `{@inheritDoc X}`, the text of X comes first, as with the `@inheritDoc` tag.
+    const inheritedFrom = this._inheritDocChain(sym, diagnose);
+    const text = [...inheritedFrom.map((from) => this._docText(from)).reverse(), this._docText(sym)]
+      .filter((part) => part !== '')
+      .join('\n');
     const docs: any = {};
     if (text) {
       const { summary, remarks } = this._splitSummary(text);
@@ -5507,6 +5625,11 @@ export class Assembler {
       this._checkStructDirective(sym);
     }
     const docDiagnostics = readDocTags(docs, tagValues);
+    const inheritedReturns =
+      docs.returns == null ? inheritedFrom.map((from) => this._returnsTag(from)).find(Boolean) : undefined;
+    if (inheritedReturns != null) {
+      docs.returns = inheritedReturns;
+    }
     if (diagnose && docDiagnostics.length > 0) {
       const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
       for (const message of docDiagnostics) {
