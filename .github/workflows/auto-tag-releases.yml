@@ -70,4 +70,4 @@ jobs:
           git config user.email "github-actions@github.com"
       - name: Tag Release
         id: tag_release
-        run: yarn tag-release --idempotent --no-sign --push --release-line=6.0
+        run: yarn tag-release --idempotent --no-sign --push --release-line=7.1

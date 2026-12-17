@@ -2,7 +2,7 @@ import { JsonFile, Project } from 'projen';
 import type { ReleasesDocument } from '../src/support-types';
 
 export const SUPPORT_POLICY: ReleasesDocument = {
-  current: '6.0',
+  current: '7.1',
   maintenance: {
     // version: End-of-support date
     '5.0': new Date('2024-01-31'),
@@ -15,6 +15,7 @@ export const SUPPORT_POLICY: ReleasesDocument = {
     '5.7': new Date('2025-09-15'),
     '5.8': new Date('2026-02-15'),
     '5.9': new Date('2027-01-01'),
+    '6.0': new Date('2027-12-31'),
   },
 };
 
@@ -22,7 +23,7 @@ export const SUPPORT_POLICY: ReleasesDocument = {
  * Release lines integrated on a `preview/vX.Y` branch ahead of becoming
  * current. They only get `dev` pre-releases, never full releases.
  */
-export const PREVIEW_RELEASES: readonly string[] = ['7.1'];
+export const PREVIEW_RELEASES: readonly string[] = [];
 
 export class SupportPolicy {
   /**

@@ -24,64 +24,29 @@ The current status of `jsii` compiler releases is:
 
 | Release | Status      | EOS        | Comment                                                                                 |
 | ------- | ----------- | ---------- | --------------------------------------------------------------------------------------- |
-| `6.0.x` | Current     | TBD        | ![npm](https://img.shields.io/npm/v/jsii/v6.0-latest?label=jsii%40v6.0-latest&logo=npm) |
+| `7.1.x` | Current     | TBD        | ![npm](https://img.shields.io/npm/v/jsii/v7.1-latest?label=jsii%40v7.1-latest&logo=npm) |
+| `6.0.x` | Maintenance | 2027-12-31 | ![npm](https://img.shields.io/npm/v/jsii/v6.0-latest?label=jsii%40v6.0-latest&logo=npm) |
 | `5.9.x` | Maintenance | 2027-01-01 | ![npm](https://img.shields.io/npm/v/jsii/v5.9-latest?label=jsii%40v5.9-latest&logo=npm) |
 
-### :arrow_up: Upgrading to jsii 6.0
+### :arrow_up: Upgrading to jsii 7.1
 
-`jsii` 6.0 adopts [TypeScript 6.0][ts-6.0-announcement]. The actions below are driven by TypeScript 6.0's new defaults
-and deprecations; see the [TypeScript 6.0 announcement][ts-6.0-announcement] and the
-[Node Target Mapping][ts-node-target-mapping] notes for the upstream details.
+`jsii` 7.1 compiles your library with [TypeScript 7.1][ts-7.1-announcement], the native port of the TypeScript
+compiler. For a library that builds cleanly with `jsii` 6.0, you will get the same `.jsii` assembly and JavaScript
+output, only faster.
 
-[ts-6.0-announcement]: https://devblogs.microsoft.com/typescript/announcing-typescript-6-0/
-[ts-node-target-mapping]: https://github.com/microsoft/TypeScript/wiki/Node-Target-Mapping
+`jsii` 7.1 needs Node.js 22.13.0 or later.
 
-#### If jsii generates your `tsconfig.json`
+`jsii` brings its own TypeScript 7 compiler and does not use the `typescript` package of your project. You can keep
+TypeScript 6 there for tools that need it, such as `typescript-eslint`.
 
-This is the default. After upgrading, work through the following:
+TypeScript 7 no longer accepts the options that TypeScript 6.0 deprecates, and no longer infers `rootDir`. The
+`tsconfig.json` that `jsii` generates already handles both. If you provide your own, see the
+[TypeScript 7.0 announcement][ts-7.0-announcement] for what to change.
 
-- **Check your `package.json` `"type"` field.** `module` is now `node20`, so TypeScript decides whether each file is
-  CommonJS or ESM from `"type"`. Leave it unset (or `"commonjs"`) to keep CommonJS output; only set `"type": "module"`
-  if you intend to ship ESM. Then fix any new per-file module errors this surfaces — this is the most impactful change.
-- **Adjust your imports.** `esModuleInterop` is always enabled now, so update namespace imports that were used as a
-  default — e.g. change `import * as express from "express"` to `import express from "express"`.
-- **Fix unresolved side-effect imports.** `noUncheckedSideEffectImports` is enabled, so a side-effect-only import — one
-  with no bindings, e.g. `import "./register-handlers"` — now errors if its path does not resolve. Correct the path or
-  remove the import (previously a misspelled path was accepted silently).
-- **Add `declare` to redeclared properties.** With the `ES2023` `target`/`lib`, class fields use define semantics; if a
-  subclass restates a property from its base, mark it `declare` (or give it an initializer).
-- **Optionally pin your types.** `types` defaults to `["*"]`, so ambient globals such as `process` keep working with no
-  action. For faster, more predictable builds, set an explicit list via `jsii.tsc.types` in `package.json` (e.g.
-  `["node"]`).
+We maintain `jsii` 6.0 until 2027-12-31. Stay on it if something in your build is not ready for TypeScript 7 yet.
 
-#### If you provide your own `tsconfig.json`
-
-When you provide your own `tsconfig.json`, jsii uses it verbatim and does not merge in the compiler options it would
-otherwise generate for you, so TypeScript 6.0's new defaults apply directly. jsii also validates your config against the
-rule set selected by `--validate-tsconfig` (`strict` by default), which now rejects the options TypeScript 6.0
-deprecates. Make these changes both to satisfy TypeScript 6.0 and to pass validation:
-
-- **Set `esModuleInterop: true`** (or remove the `false`) — TypeScript 6.0 errors on the deprecated value.
-- **Set an explicit `types` array** (e.g. `["node", "jest"]`) — TypeScript 6.0 defaults `types` to `[]`, which
-  otherwise drops ambient globals like `process` and test framework declarations.
-- **Migrate deprecated options** — replace `baseUrl` with relative `paths` entries, and change `moduleResolution: node`
-  (a.k.a. `node10`) to `node16`, `nodenext`, or `bundler`.
-- **Remove any other deprecated options.** The `strict` and `generated` rule sets now reject everything TypeScript 6.0
-  deprecates: `esModuleInterop: false`, `allowSyntheticDefaultImports: false`, `alwaysStrict: false`, `target: es5`,
-  `module` values `amd`/`umd`/`systemjs`/`none`, `moduleResolution` values `node`/`node10`/`classic`,
-  `downlevelIteration`, `outFile`, and `baseUrl`.
-
-#### `jsii.tsc.baseUrl`
-
-If you set `jsii.tsc.baseUrl` in `package.json`, move the prefix into your `jsii.tsc.paths` entries — it is no longer
-read (`baseUrl` is deprecated in TypeScript 6.0).
-
-### TypeScript 7
-
-TypeScript 7 (the native port) is not yet supported in a GA release. TypeScript 7.1 adds a new compiler API, and we
-are integrating it on the [`preview/v7.1`](https://github.com/aws/jsii-compiler/tree/preview/v7.1) branch. Builds from
-that branch are published as dev pre-releases under the `v7.1-next` dist-tag (`npm install jsii@v7.1-next`). They are
-for testing only and can break at any time. Until TypeScript 7 support is released, `jsii` remains on TypeScript 6.0.
+[ts-7.0-announcement]: https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/
+[ts-7.1-announcement]: https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/
 
 ## :question: Documentation
 
@@ -116,7 +81,7 @@ Here's a collection of blog posts (in chronological order) related to `jsii`:
 ## :triangular_ruler: Inspecting & Validating tsconfig
 
 When you provide your own `tsconfig.json` (via `--tsconfig`), `jsii` validates its `compilerOptions` against a
-[rule set](#arrow_up-upgrading-to-jsii-60) (`strict` by default). Two commands let you inspect those rule sets and
+rule set (`strict` by default). Two commands let you inspect those rule sets and
 validate a configuration file directly, without running a full compilation.
 
 ### `jsii rules`
@@ -152,8 +117,7 @@ jsii validate-tsconfig tsconfig.json -R minimal
 ```
 
 The available rule sets are `strict`, `generated`, `minimal`, and `off`. They behave exactly as the `--validate-tsconfig`
-option does during compilation; see [Upgrading to jsii 6.0](#arrow_up-upgrading-to-jsii-60) for guidance on the rules
-each set enforces.
+option does during compilation. Use `jsii rules` to see what each set enforces.
 
 ### Base configurations
 
