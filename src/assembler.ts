@@ -33,7 +33,7 @@ import { SymbolIdChecker, symbolIdentifier } from './common/symbol-id';
 import { TypeScriptApi, TypeScriptProject } from './compiler-host';
 import { DiagnosticCategory } from './diagnostic';
 import { Directives, SuppressionDirective } from './directives';
-import { DocComment, DocTag, leadingDocComment, parseParamTag, sourceTextOf } from './doc-comments';
+import { DocComment, DocTag, leadingDocComment, parseParamTag, sourceTextOf, withoutWholeFence } from './doc-comments';
 import { normalizeConfigPath } from './helpers';
 import {
   Code,
@@ -447,7 +447,8 @@ function readDocTags(docs: any, tagValues: Map<string, string>): string[] {
   setIfDefined('default', takeTag(tagValues, 'default', 'defaultValue'));
   const deprecated = takeTag(tagValues, 'deprecated');
   setIfDefined('deprecated', deprecated);
-  setIfDefined('example', takeTag(tagValues, 'example'));
+  const example = takeTag(tagValues, 'example');
+  setIfDefined('example', example === undefined ? undefined : withoutWholeFence(example));
   setIfDefined('returns', takeTag(tagValues, 'returns', 'return'));
   setIfDefined('see', takeTag(tagValues, 'see'));
   if (takeTag(tagValues, 'subclassable') !== undefined) {

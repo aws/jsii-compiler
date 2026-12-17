@@ -162,6 +162,18 @@ export function parseParamTag(tag: DocTag): { name?: string; text: string } {
   return m ? { name: m[1] ?? m[2], text: m[3] } : { text: tag.text };
 }
 
+/** A text that is one ``` fence, with an optional language tag, and nothing else. */
+const WHOLE_FENCE = /^```[^\s`]*[ \t]*\n(?:((?:(?!```)[\s\S])*)\n)?```$/;
+
+/**
+ * The code inside `text` when `text` is one fenced code block, as TSDoc asks for in an `@example`. Any other text
+ * is returned as written, including a title before the fence.
+ */
+export function withoutWholeFence(text: string): string {
+  const match = WHOLE_FENCE.exec(text.trim());
+  return match == null ? text : match[1] ?? '';
+}
+
 /** The blocks of a comment. TSDoc keeps some of them apart (`@param`, `@see`, `@deprecated`), so they are collected. */
 function blocksOf(comment: TSDocComment): DocBlock[] {
   const blocks: DocBlock[] = [];

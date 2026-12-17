@@ -1196,6 +1196,7 @@ describe('documentation errors (JSII7999)', () => {
   });
 
   test('@example with code block fences', () => {
+    // 7.1 reads an example that is one fenced block as its code, so this is no error (agreed exception).
     expect(
       documentationErrors(`
         /**
@@ -1206,7 +1207,7 @@ describe('documentation errors (JSII7999)', () => {
          */
         export class Foo {}
       `),
-    ).toEqual(['@example must be code only, no code block fences allowed.']);
+    ).toEqual([]);
   });
 
   test('valid documentation does not produce errors', () => {
