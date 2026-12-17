@@ -65,6 +65,9 @@ describe('{@inheritDoc X}', () => {
     const warnings = result.diagnostics
       .filter((d) => (d as { jsiiCode?: number }).jsiiCode === 7002)
       .map((d) => `${d.messageText}`);
+    if (result.type !== 'success') {
+      throw new Error('The compilation failed');
+    }
     return { assembly: result.assembly, warnings };
   };
   const BASE = `
