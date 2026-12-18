@@ -60,14 +60,14 @@ describe('package.json validation', () => {
 
   test('accepts "author" and "repository" in their string forms', () => {
     const { assembly } = compileWith({
-      author: 'Jane Doe <jane@example.com> (https://example.com)',
+      author: 'Jane Doe <jane@amazon.com> (https://aws.amazon.com)',
       repository: 'aws/jsii-compiler',
     });
 
     expect(assembly.author).toEqual({
       name: 'Jane Doe',
-      email: 'jane@example.com',
-      url: 'https://example.com',
+      email: 'jane@amazon.com',
+      url: 'https://aws.amazon.com',
       roles: ['author'],
     });
     expect(assembly.repository).toEqual({ type: 'git', url: 'https://github.com/aws/jsii-compiler.git' });
@@ -85,24 +85,24 @@ describe('package.json validation', () => {
 
   describe('repository type', () => {
     test('is guessed from the URL scheme when absent', () => {
-      expect(compileWith({ repository: { url: 'svn://example.com/repo' } }).assembly.repository?.type).toBe('svn');
+      expect(compileWith({ repository: { url: 'svn://aws.amazon.com/repo' } }).assembly.repository?.type).toBe('svn');
     });
 
     test('is "git" when the URL ends in ".git"', () => {
-      expect(compileWith({ repository: { url: 'https://example.com/repo.git' } }).assembly.repository?.type).toBe(
-        'git',
-      );
+      expect(
+        compileWith({ repository: { url: 'https://github.com/aws/jsii-compiler.git' } }).assembly.repository?.type,
+      ).toBe('git');
     });
 
     test.each(['http', 'https'])('cannot be guessed from a plain %s URL', (scheme) => {
-      expect(() => compileWith({ repository: { url: `${scheme}://example.com/repo` } })).toThrow(
+      expect(() => compileWith({ repository: { url: `${scheme}://github.com/aws/jsii-compiler` } })).toThrow(
         /must specify the "repository.type" attribute/,
       );
     });
 
     test('cannot be guessed from a URL without a scheme', () => {
-      expect(() => compileWith({ repository: { url: 'github.com/example/repo' } })).toThrow(
-        /must specify the "repository.type" attribute \(could not guess from github\.com\/example\/repo\)/,
+      expect(() => compileWith({ repository: { url: 'github.com/aws/jsii-compiler' } })).toThrow(
+        /must specify the "repository.type" attribute \(could not guess from github\.com\/aws\/jsii-compiler\)/,
       );
     });
   });
@@ -256,7 +256,7 @@ describe('jsii.targets', () => {
     expect(() => compileWith({ jsii: { targets } })).toThrow(/contains non-identifier characters/);
   });
 
-  test.each(['com.example.class', 'com.example.1abc'])(
+  test.each(['com.amazonaws.class', 'com.amazonaws.1abc'])(
     'rejects a Java package with a component that is not a Java identifier (%s)',
     (pkg) => {
       expect(() =>
