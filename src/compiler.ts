@@ -1,7 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as spec from '@jsii/spec';
-import { writeAssembly } from '@jsii/spec';
 import chalk from 'chalk';
 import * as log4js from 'log4js';
 
@@ -11,7 +10,7 @@ import { findDependencyDirectory } from './common/find-utils';
 import { CompilerHost, TypeScriptProject } from './compiler-host';
 import { Diagnostic, DiagnosticCategory, flattenDiagnosticMessageText } from './diagnostic';
 import { emitProject, EmitProjectResult } from './emitter';
-import { fingerprint } from './fingerprint';
+import { fingerprintedFiles } from './fingerprint';
 import { JsiiDiagnostic } from './jsii-diagnostic';
 import * as literate from './literate';
 import { ProjectInfo } from './project-info';
@@ -1223,7 +1222,7 @@ class ProjectBuild {
   }
 
   /**
-   * Write the `.jsii` file with @jsii/spec's writer, so that it is the same as jsii on TypeScript 6 writes, compressed
+   * Write the `.jsii` file as @jsii/spec's writer does, so that it is the same as jsii on TypeScript 6 writes, compressed
    * or not. It is written after the emit, so a tool that waits for `.jsii`, such as the `--watch` test, also sees the
    * emitted `.js` and `.d.ts` files. The file comes from the worker when it made it, else from this thread.
    */
@@ -1232,11 +1231,9 @@ class ProjectBuild {
       return;
     }
     const projectRoot = this.options.projectRoot;
-    const files = fromWorker ? this.check?.assemblyFiles() : undefined;
-    if (files == null) {
-      writeAssembly(projectRoot, fingerprint(assembly), { compress: this.options.compressAssembly ?? false });
-      return;
-    }
+    const files =
+      (fromWorker ? this.check?.assemblyFiles() : undefined) ??
+      fingerprintedFiles(assembly, this.options.compressAssembly ?? false);
     // The same files, in the same order, as `writeAssembly` writes them.
     for (const file of files) {
       fs.writeFileSync(path.join(projectRoot, file.name), file.data);
