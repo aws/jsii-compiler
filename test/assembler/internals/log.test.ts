@@ -167,7 +167,7 @@ test('says that the emit is skipped when the assembler reports an error', () => 
 
 test('logs a type exported twice under one name once', () => {
   const lines = record('info', {
-    'index.ts': 'export { A as B } from "./a";\nexport * from "./a";',
+    'index.ts': 'export { A } from "./a";\nexport * from "./a";',
     'a.ts': 'export class A { public readonly x = 1; }',
   });
   expect(lines).toEqual(['[INFO] jsii/assembler - Registering JSII class: testpkg.A']);
