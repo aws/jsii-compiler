@@ -39,13 +39,20 @@ afterEach(() => {
 
 /** Run the worker's code, and return what it posted (the result first, then the parsed `.js` files). */
 function runWorker(
-  options: { noEmitOnError?: boolean; packageDir?: string; stopParsing?: boolean; keepPort?: boolean } = {},
+  options: {
+    noEmitOnError?: boolean;
+    packageDir?: string;
+    stopParsing?: boolean;
+    keepPort?: boolean;
+    sourceFiles?: string[];
+  } = {},
 ) {
   const done = new Int32Array(new SharedArrayBuffer(16));
   if (options.stopParsing) {
     Atomics.store(done, 2, 1);
   }
   const { port1, port2 } = new MessageChannel();
+  const { port1: docs1, port2: docs2 } = new MessageChannel();
   const workerData = {
     kind: 'jsii-background-check',
     packageDir: options.packageDir ?? resolveTypeScript7PackageDir(),
@@ -59,8 +66,10 @@ function runWorker(
       DiagnosticCategory.Message,
     ],
     noEmitOnError: options.noEmitOnError ?? true,
+    sourceFiles: options.sourceFiles ?? [],
     done,
     port: port2,
+    docs: docs2,
   };
   jest.isolateModules(() => {
     jest.doMock('node:worker_threads', () => ({
@@ -80,10 +89,15 @@ function runWorker(
   for (let next = receiveMessageOnPort(port1); next != null; next = receiveMessageOnPort(port1)) {
     messages.push(next.message);
   }
+  const docs: any[] = [];
+  for (let next = receiveMessageOnPort(docs1); next != null; next = receiveMessageOnPort(docs1)) {
+    docs.push(next.message);
+  }
+  docs1.close();
   if (!options.keepPort) {
     port1.close();
   }
-  return { messages, done, port: port1 };
+  return { messages, docs, done, port: port1 };
 }
 
 // Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
@@ -108,6 +122,22 @@ test('checks and emits the project, then parses the emitted files that hold clas
   ]);
   expect(Atomics.load(done, 0)).toBe(1);
   expect(Atomics.load(done, 1)).toBe(1);
+});
+
+// Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
+test('sends the doc comments of the source files, and skips a file it cannot read', () => {
+  const file = path.join(projectRoot, 'a.ts');
+  fs.writeFileSync(file, '/** Hello */\nexport class A {}\n');
+
+  const { docs } = runWorker({ sourceFiles: [path.join(projectRoot, 'missing.ts'), file] });
+
+  expect(docs).toEqual([
+    {
+      fileName: file,
+      textLength: fs.readFileSync(file, 'utf8').length,
+      comments: new Map([[0, { end: 12, comment: { text: 'Hello', tags: [] } }]]),
+    },
+  ]);
 });
 
 // Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
