@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as log4js from 'log4js';
 import * as ts from 'typescript';
@@ -36,6 +36,33 @@ describe('Compiler configuration', () => {
         typeScriptConfig: 'tsconfig.dev.json',
       }),
     ).toThrow(/Failed to load tsconfig at .*tsconfig\.dev\.json/);
+  });
+
+  test('logs why the user-provided tsconfig cannot be read, as an error', () => {
+    const recording = log4js.recording();
+    log4js.configure({
+      appenders: { recording: { type: 'recording' } },
+      categories: { default: { appenders: ['recording'], level: 'trace' } },
+    });
+    try {
+      expect(() =>
+        compileJsiiForTest({ 'index.ts': SOURCE, 'tsconfig.dev.json': '{ this is not json' }, undefined, {
+          typeScriptConfig: 'tsconfig.dev.json',
+        }),
+      ).toThrow(/Failed to load tsconfig/);
+      expect(
+        recording
+          .replay()
+          .filter((event) => event.categoryName === 'diagnostics')
+          .map((event) => event.level.levelStr),
+      ).toEqual(['ERROR']);
+    } finally {
+      recording.erase();
+      log4js.configure({
+        appenders: { console: { type: 'console' } },
+        categories: { default: { appenders: ['console'], level: 'off' } },
+      });
+    }
   });
 
   test('fails when the user-provided tsconfig does not pass the validation', () => {
@@ -104,6 +131,36 @@ describe('Compiler configuration', () => {
     expect(result.diagnostics).toContainEqual(
       expect.objectContaining({ code: 2318, messageText: "Cannot find global type 'Array'." }),
     );
+  });
+
+  test('logs the location of an invalid option in the user-provided tsconfig', () => {
+    const recording = log4js.recording();
+    log4js.configure({
+      appenders: { recording: { type: 'recording' } },
+      categories: { default: { appenders: ['recording'], level: 'trace' } },
+    });
+    try {
+      expect(() =>
+        compileJsiiForTest(
+          { 'index.ts': SOURCE, 'tsconfig.dev.json': '{\n  "compilerOptions": { "notAnOption": true }\n}' },
+          undefined,
+          { typeScriptConfig: 'tsconfig.dev.json' },
+        ),
+      ).toThrow('Invalid compiler options');
+      expect(
+        recording
+          .replay()
+          .filter((event) => event.categoryName === 'diagnostics')
+          // eslint-disable-next-line no-control-regex
+          .map((event) => String(event.data[0]).replace(/\u001b\[[0-9;]*m/g, '')),
+      ).toEqual([expect.stringContaining('tsconfig.dev.json:2:')]);
+    } finally {
+      recording.erase();
+      log4js.configure({
+        appenders: { console: { type: 'console' } },
+        categories: { default: { appenders: ['console'], level: 'off' } },
+      });
+    }
   });
 
   test('reports an error when the TypeScript output cannot be written', () => {
@@ -178,6 +235,29 @@ describe('Compiler project references', () => {
       installPeer(ws, 'peer', { compilerOptions: { composite: true } }, 'packages/peer');
 
       expect(compileWithDependencies(ws, { peer: '*' }).references).toEqual([{ path: join('packages', 'peer') }]);
+    }));
+
+  test('adds the same reference when the project is reached through a symlink', () =>
+    TestWorkspace.withWorkspace((ws) => {
+      // On macOS the temp directory is below the /var -> /private/var symlink.
+      installPeer(ws, 'peer', { compilerOptions: { composite: true } }, 'packages/peer');
+      const linkedRoot = `${ws.rootDirectory}-link`;
+      symlinkSync(ws.rootDirectory, linkedRoot, 'dir');
+      try {
+        compileJsiiForTest(
+          SOURCE,
+          {
+            compilationDirectory: linkedRoot,
+            packageJson: { dependencies: { peer: '*' }, peerDependencies: { peer: '*' } },
+          },
+          { projectReferences: true },
+        );
+        expect(JSON.parse(readFileSync(join(linkedRoot, 'tsconfig.json'), 'utf-8')).references).toEqual([
+          { path: join('packages', 'peer') },
+        ]);
+      } finally {
+        rmSync(linkedRoot);
+      }
     }));
 
   test('does not reference a monorepo peer that is not composite', () =>
@@ -270,4 +350,28 @@ describe('Compiler project references', () => {
 
       expect(() => compileWithDependencies(ws, { renamed: '*' })).toThrow(/Could not find dependency 'renamed' from/);
     }));
+});
+
+// Removing deprecated APIs is turned on by the --strip-deprecated option of the CLI, or else by
+// "cdk-build.stripDeprecated" in package.json.
+describe('stripping deprecated APIs', () => {
+  const DEPRECATED = 'export class Kept {}\n/** @deprecated use Kept */\nexport class Old {}';
+  const types = (options: { stripDeprecated?: boolean }, cdkBuild?: boolean) =>
+    Object.keys(
+      compileJsiiForTest(
+        DEPRECATED,
+        { packageJson: (cdkBuild == null ? {} : { 'cdk-build': { stripDeprecated: cdkBuild } }) as any },
+        options,
+      ).assembly.types ?? {},
+    ).sort();
+
+  test('takes the setting of the options, as the CLI always gives one', () => {
+    expect(types({ stripDeprecated: false }, true)).toEqual(['testpkg.Kept', 'testpkg.Old']);
+    expect(types({ stripDeprecated: true }, false)).toEqual(['testpkg.Kept']);
+  });
+
+  test('else takes cdk-build.stripDeprecated of package.json, and is off without it', () => {
+    expect(types({}, true)).toEqual(['testpkg.Kept']);
+    expect(types({})).toEqual(['testpkg.Kept', 'testpkg.Old']);
+  });
 });
