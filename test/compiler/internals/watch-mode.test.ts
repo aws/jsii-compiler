@@ -151,7 +151,7 @@ describe('a generated tsconfig', () => {
           expect(outputs(sourceDir)).toEqual(outputs(fresh));
           expect(places(rebuilt)).toEqual(places(build));
           expect(
-            places(build).some(([name, , , text]) => name === 'c.ts' && String(text).includes('Unsupported')),
+            places(build).some(([name, , , message]) => name === 'c.ts' && String(message).includes('Unsupported')),
           ).toBe(true);
         } finally {
           rmSync(fresh, { force: true, recursive: true });
