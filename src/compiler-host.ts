@@ -227,6 +227,20 @@ export class CompilerHost {
   }
 
   /**
+   * Re-read the `changed` files from disk. The project as it was before stays readable until `release` is called, so
+   * that a build in watch mode can compare what TypeScript emits for a file before and after.
+   *
+   * @internal for watch mode, which reads no overlay.
+   */
+  public updateFromDisk(changed: readonly string[]): { readonly before: TypeScriptProject; release(): void } {
+    const previous = this.snapshot;
+    const before = this.getProject();
+    this.diskSnapshot = previous.update({ fileNotifications: { changed }, ensurePrograms: true });
+    this.snapshot = this.diskSnapshot;
+    return { before, release: () => (previous !== this.snapshot ? previous.dispose() : undefined) };
+  }
+
+  /**
    * The files that refer to the symbol a name node declares, as TypeScript finds the references.
    *
    * @internal for the jsii language server.

@@ -1,10 +1,12 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { loadAssemblyFromPath } from '@jsii/spec';
+import { basename, join } from 'node:path';
+import { loadAssemblyFromPath, writeAssembly } from '@jsii/spec';
 
 import { makeProjectInfo } from './make-project-info';
 import { Compiler } from '../../../src/compiler';
+import { Diagnostic } from '../../../src/diagnostic';
+import { AssemblyFiles, fingerprint } from '../../../src/fingerprint';
 import { TypeScriptConfigValidationRuleSet } from '../../../src/tsconfig';
 import { assemblyHasType, watchCompiler, WatchedCompiler } from '../../watch-helpers';
 
@@ -46,7 +48,7 @@ describe('a generated tsconfig', () => {
 
   describe('an incremental rebuild', () => {
     const files = {
-      'index.ts': "export * from './a';\nexport * from './b';\n",
+      'index.ts': "export * from './a';\nexport * from './b';\nexport * from './c';\n",
       // The assembly records the line of the namespace, which is a submodule.
       'a.ts':
         'export class MarkerA {\n  public readonly name = "a";\n}\nexport namespace sub {\n  export class Inner {}\n}\n',
@@ -64,6 +66,8 @@ describe('a generated tsconfig', () => {
         '}',
         '',
       ].join('\n'),
+      // The walk over the exports warns about the function (JSII9998). A comment before the import moves the warning.
+      'c.ts': "import { MarkerB } from './b';\nexport function helper(): MarkerB {\n  return new MarkerB();\n}\n",
       'readme.md': '# Test Package',
     };
     // Only `old` is stripped, so the deprecated enum member gets a deprecation warning.
@@ -71,11 +75,11 @@ describe('a generated tsconfig', () => {
       writeFileSync(join(dir, 'strip.txt'), 'jsii.MarkerB#old\n');
       return new Compiler({
         projectInfo: makeProjectInfo(dir, 'index.d.ts'),
-        failOnWarnings: true,
         projectReferences: false,
         stripDeprecated: true,
         stripDeprecatedAllowListFile: join(dir, 'strip.txt'),
         addDeprecationWarnings: true,
+        compressAssembly: true,
       });
     };
     let sourceDir: string;
@@ -92,38 +96,51 @@ describe('a generated tsconfig', () => {
     });
 
     const outputs = (dir: string) =>
-      ['a.js', 'a.d.ts', 'b.js', 'b.d.ts', 'index.js', '.jsii', '.warnings.jsii.js'].map((name) =>
-        readFileSync(join(dir, name), 'utf8'),
+      ['a.js', 'a.d.ts', 'b.js', 'b.d.ts', 'c.js', 'c.d.ts', 'index.js', '.jsii', '.jsii.gz', '.warnings.jsii.js'].map(
+        (name) => readFileSync(join(dir, name)).toString('base64'),
       );
+    // The diagnostics, with the file names of their files, and where in them they are.
+    const places = (build: { diagnostics: readonly Diagnostic[] }) =>
+      build.diagnostics.map((d) => [basename(d.file?.fileName ?? ''), d.start, d.code, d.messageText]);
 
     test.each([
-      { description: 'a comment', text: `// a comment\n${files['a.ts']}`, marker: 'a comment', rewritesOthers: false },
+      { description: 'a comment', file: 'a', text: `// a comment\n${files['a.ts']}`, rewritesImporter: false },
       {
         description: 'a new property',
+        file: 'a',
         text: files['a.ts'].replace('"a";\n', '"a";\n  public readonly other = 1;\n'),
-        marker: 'other',
-        rewritesOthers: true,
+        rewritesImporter: true,
+      },
+      {
+        description: 'a comment before an import',
+        file: 'c',
+        text: `// a comment\n${files['c.ts']}`,
+        rewritesImporter: false,
       },
     ])(
       'after $description writes the same files as a new build',
-      async ({ text, marker, rewritesOthers }) => {
+      async ({ file, text, rewritesImporter }) => {
         watch = await watchCompiler(compilerFor(sourceDir));
         await watch.nextBuild();
-        const untouched = statSync(join(sourceDir, 'b.js')).mtimeMs;
+        const written = () => ['b.js', 'index.js'].map((name) => statSync(join(sourceDir, name)).mtimeMs);
+        const [bBefore, indexBefore] = written();
 
         const rebuilt = await watch.nextBuild(
-          () => readFileSync(join(sourceDir, 'a.js'), 'utf8').includes(marker),
-          () => writeFileSync(join(sourceDir, 'a.ts'), text),
+          () =>
+            readFileSync(join(sourceDir, `${file}.js`), 'utf8').includes(text.includes('other') ? 'other' : 'comment'),
+          () => writeFileSync(join(sourceDir, `${file}.ts`), text),
         );
         watch.close();
         expect(rebuilt.emitSkipped).toBeFalsy();
 
-        // Only the changed file is written, unless its declarations changed.
-        expect(statSync(join(sourceDir, 'b.js')).mtimeMs !== untouched).toBe(rewritesOthers);
+        // Only the edited file is written, and the files that import it when its declarations changed.
+        const [bAfter, indexAfter] = written();
+        expect(bAfter).toBe(bBefore);
+        expect(indexAfter !== indexBefore).toBe(rewritesImporter);
 
         const fresh = mkdtempSync(join(tmpdir(), 'jsii-compiler-watch-incremental-fresh-'));
         try {
-          for (const [name, content] of Object.entries({ ...files, 'a.ts': text })) {
+          for (const [name, content] of Object.entries({ ...files, [`${file}.ts`]: text })) {
             writeFileSync(join(fresh, name), content);
           }
           const build = compilerFor(fresh).emit();
@@ -132,6 +149,10 @@ describe('a generated tsconfig', () => {
           expect(readFileSync(join(fresh, 'b.d.ts'), 'utf8')).not.toContain('old');
           expect(readFileSync(join(fresh, '.warnings.jsii.js'), 'utf8')).toContain('CRIMSON');
           expect(outputs(sourceDir)).toEqual(outputs(fresh));
+          expect(places(rebuilt)).toEqual(places(build));
+          expect(
+            places(build).some(([name, , , text]) => name === 'c.ts' && String(text).includes('Unsupported')),
+          ).toBe(true);
         } finally {
           rmSync(fresh, { force: true, recursive: true });
         }
@@ -265,3 +286,34 @@ function tsconfigForNode18Strict() {
     include: [join('**', '*.ts')],
   };
 }
+
+test('AssemblyFiles makes the files writeAssembly writes, and none again for the same assembly', () => {
+  const type = (name: string) => ({
+    kind: 'class',
+    fqn: `pkg.${name}`,
+    name,
+    assembly: 'pkg',
+    docs: { summary: name },
+  });
+  const assembly: any = { version: '1.0.0', name: 'pkg', readme: undefined, types: { 'pkg.B': type('B') } };
+  assembly.types['pkg.A'] = type('A');
+  const expected = (value: any) => {
+    const dir = mkdtempSync(join(tmpdir(), 'jsii-assembly-files-'));
+    try {
+      writeAssembly(dir, fingerprint(structuredClone(value)), { compress: true });
+      return ['.jsii', '.jsii.gz'].map((name) => readFileSync(join(dir, name)).toString('base64'));
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  };
+  const made = (files: ReturnType<AssemblyFiles['compressed']>) =>
+    files?.map((f) => Buffer.from(f.data).toString('base64'));
+
+  const files = new AssemblyFiles();
+  expect(made(files.compressed(assembly))).toEqual(expected(assembly));
+  expect(files.compressed({ ...assembly, types: { ...assembly.types } })).toBeUndefined();
+  const changed = { ...assembly, types: { ...assembly.types, 'pkg.A': type('C') } };
+  expect(made(files.compressed(changed))).toEqual(expected(changed));
+  // The kept types cannot change behind the back of their kept texts.
+  expect(() => (assembly.types['pkg.B'].docs.summary = 'other')).toThrow();
+});

@@ -32,9 +32,9 @@ export function assemblyFiles(assembly: spec.Assembly, compress: boolean): Assem
 /**
  * `JSON.stringify(assembly)`, in pieces that are compressed as separate gzip members: the keys before the types, the
  * types of each submodule, and the keys after the types. A gzip reader joins the members into one text. A build can
- * then compress again only the pieces that changed since the last build.
+ * then compress again only the pieces that changed since the last build. `typeText` gives the text of a type.
  */
-function textPieces(assembly: spec.Assembly): string[] {
+function textPieces(assembly: spec.Assembly, typeText: (type: spec.Type) => string = JSON.stringify): string[] {
   const before: string[] = [];
   const after: string[] = [];
   let types: string[] | undefined;
@@ -43,7 +43,7 @@ function textPieces(assembly: spec.Assembly): string[] {
       continue;
     }
     if (key === 'types') {
-      types = typePieces(assembly);
+      types = typePieces(assembly, typeText);
     } else {
       (types == null ? before : after).push(`${JSON.stringify(key)}:${JSON.stringify(value)}`);
     }
@@ -58,7 +58,7 @@ function textPieces(assembly: spec.Assembly): string[] {
  * The text of the types of an assembly, one piece for each run of types of the same submodule, with the comma between
  * two types at the start of the later piece. A type that is in no submodule belongs to the assembly itself.
  */
-function typePieces(assembly: spec.Assembly): string[] {
+function typePieces(assembly: spec.Assembly, typeText: (type: spec.Type) => string): string[] {
   const groupOf = (fqn: string) => {
     const topLevel = fqn.split('.').slice(0, 2).join('.');
     return assembly.submodules?.[topLevel] != null ? topLevel : assembly.name;
@@ -69,9 +69,81 @@ function typePieces(assembly: spec.Assembly): string[] {
     if (pieces.length === 0 || pieces[pieces.length - 1].group !== group) {
       pieces.push({ group, entries: [] });
     }
-    pieces[pieces.length - 1].entries.push(`${JSON.stringify(fqn)}:${JSON.stringify(type)}`);
+    pieces[pieces.length - 1].entries.push(`${JSON.stringify(fqn)}:${typeText(type)}`);
   }
   return pieces.map(({ entries }, i) => `${i > 0 ? ',' : ''}${entries.join(',')}`);
+}
+
+/**
+ * The compressed files of `fingerprint(assembly)` in watch mode, where each build changes only a few types. The text
+ * of each type is made once and kept, and the files are not made again for an assembly that did not change.
+ *
+ * @internal for watch mode.
+ */
+export class AssemblyFiles {
+  /** The text of each type as `fingerprint` sorts it. A type is frozen once its text is kept, so it cannot change. */
+  private readonly typeTexts = new WeakMap<spec.Type, string>();
+  private lastHash?: string;
+
+  /** The files, or `undefined` when they are the same as those of the last call. */
+  public compressed(assembly: spec.Assembly): AssemblyFile[] | undefined {
+    delete (assembly as any).fingerprint;
+    const pieces = textPieces(sortedOnTop(assembly), (type) => this.typeText(type));
+    const hash = crypto.createHash('sha256');
+    for (const piece of pieces) {
+      hash.update(piece);
+    }
+    const fingerprintText = hash.digest('base64');
+    if (fingerprintText === this.lastHash) {
+      return undefined;
+    }
+    this.lastHash = fingerprintText;
+    // The fingerprint is the last key of `fingerprint(assembly)`, so its text goes at the end of the last piece.
+    const last = pieces.length - 1;
+    pieces[last] = `${pieces[last].slice(0, -1)},"fingerprint":${JSON.stringify(fingerprintText)}}`;
+    return compressedFiles(Buffer.concat(pieces.map((piece) => zlib.gzipSync(piece))));
+  }
+
+  private typeText(type: spec.Type): string {
+    let text = this.typeTexts.get(type);
+    if (text == null) {
+      text = JSON.stringify(sortJson(type));
+      this.typeTexts.set(deepFreeze(type), text);
+    }
+    return text;
+  }
+}
+
+/**
+ * The assembly with its keys sorted, and the values of the keys sorted inside, like `sortJson`, except for the types:
+ * those are only put in the order of their fqns, since `AssemblyFiles` keeps the sorted text of each.
+ */
+function sortedOnTop(assembly: spec.Assembly): spec.Assembly {
+  const sorted: any = {};
+  for (const key of Object.keys(assembly).sort()) {
+    const value = (assembly as any)[key];
+    sorted[key] = key === 'types' ? sortKeys(value) : sortJson(value);
+  }
+  return sorted;
+}
+
+function sortKeys<T>(value: Readonly<Record<string, T>>): Record<string, T> {
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, value[key]]),
+  );
+}
+
+/** Freeze an object and everything in it. */
+function deepFreeze<T>(value: T): T {
+  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) {
+      deepFreeze(child);
+    }
+  }
+  return value;
 }
 
 /** The `.jsii` file that points to the compressed file, and the compressed file. */

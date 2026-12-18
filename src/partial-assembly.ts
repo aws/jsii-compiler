@@ -76,8 +76,7 @@ function outside(shape: FileShape, typeNames: ReadonlySet<string>): string[] {
 
 /**
  * Whether the walk over the exports of `last` is still right after the edit of `changed`. The walk reads only the
- * text around the members of the types, so it gives the same result when that text is the same. Its diagnostics in
- * the edited files can have moved, so it runs again then.
+ * text around the members of the types, so it gives the same result when that text is the same.
  */
 function keepsExportWalk(
   project: TypeScriptProject,
@@ -87,16 +86,16 @@ function keepsExportWalk(
   statementsAfter: ReadonlyArray<readonly Statement[]>,
 ): boolean {
   const { exportWalk } = last;
-  // The walk records where each submodule is declared, which can have moved in the edited files.
+  // The walk records where each submodule is declared, and the declarations of the stripped types. In the edited
+  // files, these can have moved. The assembler moves the diagnostics of the walk itself.
   const editedPaths = new Set(changed.map((file) => project.api.getCanonicalFileName(file)));
-  const declaresSubmodule = [...(exportWalk?.submoduleSymbols.values() ?? [])].some((sym) =>
-    (sym.declarations ?? []).some((d: any) => editedPaths.has(d.path)),
-  );
+  const inEditedFile = (declarations: readonly any[] | undefined) =>
+    (declarations ?? []).some((d) => d != null && editedPaths.has(d.path));
   return (
     exportWalk != null &&
-    !declaresSubmodule &&
-    changed.every((_, i) => shapesBefore[i].heads === headsHash(statementsAfter[i])) &&
-    !exportWalk.diagnostics.some((d) => d.file != null && changed.includes(d.file.fileName))
+    ![...exportWalk.submoduleSymbols.values()].some((sym) => inEditedFile(sym.declarations)) &&
+    !inEditedFile(exportWalk.strippedDeclarations) &&
+    changed.every((_, i) => shapesBefore[i].heads === headsHash(statementsAfter[i]))
   );
 }
 
