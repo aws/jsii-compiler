@@ -122,6 +122,25 @@ export interface ReusedTypes {
   readonly select: (declarations: ReadonlyMap<string, any>) => ReuseSelection | undefined;
   /** The walk over the exports of the earlier run, to take instead of walking them again, when the edit keeps it. */
   readonly exportWalk?: WalkedExports;
+  /** What the visit of each type of the earlier run added beside the type itself, for a build that writes output. */
+  readonly contributions?: ReadonlyMap<string, TypeContribution>;
+}
+
+/**
+ * What the visit of a type adds to the assembler beside the type itself, which a build needs for its output. A run
+ * that takes the type from an earlier one adds these instead of visiting it again.
+ *
+ * @internal for watch mode.
+ */
+export interface TypeContribution {
+  /** The declarations (handles) of its members that --strip-deprecated drops, in the order they were found. */
+  readonly strippedDeclarations: readonly any[];
+  /** The jsii features its visit used. */
+  readonly features: readonly spec.JsiiFeature[];
+  /** For an enum, the declarations (handles) of its members, by name. */
+  readonly enumMembers?: ReadonlyMap<string, any>;
+  /** With --strip-deprecated, its base class and interfaces before the stripped types are removed from them. */
+  readonly unstrippedHeritage?: { readonly base?: string; readonly interfaces: readonly string[] };
 }
 
 /**
@@ -700,6 +719,10 @@ export class Assembler {
 
   /** The jsii features the assembly makes use of. */
   private readonly usedFeatures = new Set<spec.JsiiFeature>();
+  /** Each use of a feature while the types are visited, in order, so that the uses of one visit can be told apart. */
+  private readonly featureUses: spec.JsiiFeature[] = [];
+  /** What the visit of each type added beside the type itself (see `TypeContribution`). */
+  private readonly contributions = new Map<string, TypeContribution>();
 
   /** FQNs of classes without their own constructor, whose initializer is the base type's. */
   private readonly inheritsInitializer = new Set<string>();
@@ -1034,11 +1057,56 @@ export class Assembler {
       if (reused != null) {
         this.types[entry.fqn] = reused;
         this.relatedNodes.set(reused, entry.decl);
+        this._takeContribution(entry.fqn, reuse?.contributions?.get(entry.fqn));
       } else {
+        const stripped = this.strippedDeclarations.length;
+        const features = this.featureUses.length;
         this._owning(entry.fqn, () => this._visitNode(entry.name, entry.sym, entry.decl, entry.fqn));
+        this.contributions.set(entry.fqn, {
+          strippedDeclarations: this.strippedDeclarations.slice(stripped),
+          features: this.featureUses.slice(features),
+        });
       }
     }
     logWalkUpTo(Infinity);
+  }
+
+  /** Add what the visit of a type in an earlier run added beside the type, as if it was visited again. */
+  private _takeContribution(fqn: string, contribution: TypeContribution | undefined): void {
+    if (contribution == null) {
+      return;
+    }
+    this.contributions.set(fqn, contribution);
+    this.strippedDeclarations.push(...contribution.strippedDeclarations);
+    for (const feature of contribution.features) {
+      this.usedFeatures.add(feature);
+      this.featureUses.push(feature);
+    }
+    if (contribution.enumMembers != null) {
+      this.enumMemberDeclarations.set(fqn, new Map(contribution.enumMembers));
+    }
+    if (contribution.unstrippedHeritage != null) {
+      const { base, interfaces } = contribution.unstrippedHeritage;
+      this.unstrippedHeritage.set(fqn, { base, interfaces: [...interfaces] });
+    }
+  }
+
+  /**
+   * What the visit of each type added beside the type itself, for a later run that takes the types (`reuse`).
+   *
+   * @internal for watch mode.
+   */
+  public typeContributions(): ReadonlyMap<string, TypeContribution> {
+    return new Map(
+      [...this.contributions].map(([fqn, contribution]) => [
+        fqn,
+        {
+          ...contribution,
+          enumMembers: this.enumMemberDeclarations.get(fqn),
+          unstrippedHeritage: this.unstrippedHeritage.get(fqn),
+        },
+      ]),
+    );
   }
 
   /** Run `work` with `owner` as the type that owns the diagnostics and deferred checks it makes. */
@@ -5385,6 +5453,7 @@ export class Assembler {
       return refs[0];
     }
     this.usedFeatures.add('intersection-types');
+    this.featureUses.push('intersection-types');
     const ref = { intersection: { types: refs } };
     this._validateIntersectionType(ref, declaration);
     return ref;

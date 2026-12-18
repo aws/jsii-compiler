@@ -47,9 +47,36 @@ describe('a generated tsconfig', () => {
   describe('an incremental rebuild', () => {
     const files = {
       'index.ts': "export * from './a';\nexport * from './b';\n",
-      'a.ts': 'export class MarkerA {\n  public readonly name = "a";\n}\n',
-      'b.ts': 'export class MarkerB {}\n',
+      // The assembly records the line of the namespace, which is a submodule.
+      'a.ts':
+        'export class MarkerA {\n  public readonly name = "a";\n}\nexport namespace sub {\n  export class Inner {}\n}\n',
+      // The build keeps what the visit of these types adds for the output: stripped members and enum members.
+      'b.ts': [
+        'export enum Color {',
+        '  RED = "red",',
+        '  /** @deprecated use RED */',
+        '  CRIMSON = "crimson",',
+        '}',
+        'export class MarkerB {',
+        '  public readonly color = Color.RED;',
+        '  /** @deprecated gone */',
+        '  public old(): void {}',
+        '}',
+        '',
+      ].join('\n'),
       'readme.md': '# Test Package',
+    };
+    // Only `old` is stripped, so the deprecated enum member gets a deprecation warning.
+    const compilerFor = (dir: string) => {
+      writeFileSync(join(dir, 'strip.txt'), 'jsii.MarkerB#old\n');
+      return new Compiler({
+        projectInfo: makeProjectInfo(dir, 'index.d.ts'),
+        failOnWarnings: true,
+        projectReferences: false,
+        stripDeprecated: true,
+        stripDeprecatedAllowListFile: join(dir, 'strip.txt'),
+        addDeprecationWarnings: true,
+      });
     };
     let sourceDir: string;
     let watch: WatchedCompiler | undefined;
@@ -65,33 +92,31 @@ describe('a generated tsconfig', () => {
     });
 
     const outputs = (dir: string) =>
-      ['a.js', 'a.d.ts', 'b.js', 'b.d.ts', 'index.js', '.jsii'].map((name) => readFileSync(join(dir, name), 'utf8'));
+      ['a.js', 'a.d.ts', 'b.js', 'b.d.ts', 'index.js', '.jsii', '.warnings.jsii.js'].map((name) =>
+        readFileSync(join(dir, name), 'utf8'),
+      );
 
     test.each([
-      { description: 'a comment', text: `${files['a.ts']}// a comment\n`, marker: 'a comment', rewritesOthers: false },
+      { description: 'a comment', text: `// a comment\n${files['a.ts']}`, marker: 'a comment', rewritesOthers: false },
       {
         description: 'a new property',
-        text: 'export class MarkerA {\n  public readonly name = "a";\n  public readonly other = 1;\n}\n',
+        text: files['a.ts'].replace('"a";\n', '"a";\n  public readonly other = 1;\n'),
         marker: 'other',
         rewritesOthers: true,
       },
     ])(
       'after $description writes the same files as a new build',
       async ({ text, marker, rewritesOthers }) => {
-        const compiler = new Compiler({
-          projectInfo: makeProjectInfo(sourceDir, 'index.d.ts'),
-          failOnWarnings: true,
-          projectReferences: false,
-        });
-        watch = await watchCompiler(compiler);
+        watch = await watchCompiler(compilerFor(sourceDir));
         await watch.nextBuild();
         const untouched = statSync(join(sourceDir, 'b.js')).mtimeMs;
 
-        await watch.nextBuild(
+        const rebuilt = await watch.nextBuild(
           () => readFileSync(join(sourceDir, 'a.js'), 'utf8').includes(marker),
           () => writeFileSync(join(sourceDir, 'a.ts'), text),
         );
         watch.close();
+        expect(rebuilt.emitSkipped).toBeFalsy();
 
         // Only the changed file is written, unless its declarations changed.
         expect(statSync(join(sourceDir, 'b.js')).mtimeMs !== untouched).toBe(rewritesOthers);
@@ -101,12 +126,11 @@ describe('a generated tsconfig', () => {
           for (const [name, content] of Object.entries({ ...files, 'a.ts': text })) {
             writeFileSync(join(fresh, name), content);
           }
-          const build = new Compiler({
-            projectInfo: makeProjectInfo(fresh, 'index.d.ts'),
-            failOnWarnings: true,
-            projectReferences: false,
-          }).emit();
+          const build = compilerFor(fresh).emit();
           expect(build.emitSkipped).toBeFalsy();
+          // What the types of b.ts add to the output is there.
+          expect(readFileSync(join(fresh, 'b.d.ts'), 'utf8')).not.toContain('old');
+          expect(readFileSync(join(fresh, '.warnings.jsii.js'), 'utf8')).toContain('CRIMSON');
           expect(outputs(sourceDir)).toEqual(outputs(fresh));
         } finally {
           rmSync(fresh, { force: true, recursive: true });
