@@ -10,7 +10,7 @@ import { version as tsVersion } from '#typescript/package.json';
 
 import { Compiler } from './compiler';
 import { configureCategories, JsiiDiagnostic } from './jsii-diagnostic';
-import { loadProjectInfo, validateTsconfigRuleSet } from './project-info';
+import { loadProjectInfo, peerDependencyDiagnostics, validateTsconfigRuleSet } from './project-info';
 import { emitSupportPolicyInformation } from './support';
 import { TypeScriptConfigValidationRuleSet } from './tsconfig';
 import { formatRuleSet, RULE_SET_DESCRIPTIONS } from './tsconfig/rule-set-format';
@@ -154,7 +154,7 @@ enum OPTION_GROUP {
 
           const projectRoot = path.normalize(path.resolve(process.cwd(), argv.PROJECT_ROOT));
 
-          const { projectInfo, diagnostics: projectInfoDiagnostics } = loadProjectInfo(projectRoot);
+          const projectInfo = loadProjectInfo(projectRoot);
 
           // disable all silenced warnings
           for (const key of argv['silence-warnings']) {
@@ -173,6 +173,7 @@ enum OPTION_GROUP {
 
           const compiler = new Compiler({
             projectInfo,
+            projectInfoDiagnostics: peerDependencyDiagnostics(projectInfo),
             projectReferences: argv['project-references'],
             failOnWarnings: argv['fail-on-warnings'],
             stripDeprecated: argv['strip-deprecated'] != null,
@@ -188,13 +189,13 @@ enum OPTION_GROUP {
           const startTime = Date.now();
           const emitResult = argv.watch ? await compiler.watch() : compiler.emit();
 
-          const allDiagnostics = [...projectInfoDiagnostics, ...emitResult.diagnostics];
-
-          for (const diagnostic of allDiagnostics) {
+          for (const diagnostic of emitResult.diagnostics) {
             utils.logDiagnostic(diagnostic, projectRoot);
           }
 
-          console.log(utils.formatCompilationSummary(allDiagnostics, emitResult.emitSkipped, Date.now() - startTime));
+          console.log(
+            utils.formatCompilationSummary(emitResult.diagnostics, emitResult.emitSkipped, Date.now() - startTime),
+          );
 
           if (emitResult.emitSkipped) {
             process.exitCode = 1;

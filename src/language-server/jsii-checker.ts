@@ -72,7 +72,7 @@ export function isJsiiProject(projectRoot: string): boolean {
 export class JsiiChecker {
   /** Open the project. The `tsconfig.json` is the one on disk: jsii writes it, and the editor needs it as well. */
   public static open(projectRoot: string): JsiiChecker {
-    const { projectInfo } = loadProjectInfo(projectRoot);
+    const projectInfo = loadProjectInfo(projectRoot);
     const categoriesBefore = configureCategories(projectInfo.diagnostics ?? {});
     const tsconfigFileName = 'tsconfig.json';
     const generatedTsconfig = fs
@@ -332,7 +332,7 @@ export class JsiiChecker {
     if (sameJson(before, JSON.parse(fs.readFileSync(path.join(this.projectRoot, 'package.json'), 'utf8')))) {
       return 'none';
     }
-    this.projectInfo = loadProjectInfo(this.projectRoot).projectInfo;
+    this.projectInfo = loadProjectInfo(this.projectRoot);
     configureCategories(this.categoriesBefore);
     this.categoriesBefore = configureCategories(this.projectInfo.diagnostics ?? {});
     return packageJsonChange(before, this.projectInfo.packageJson);

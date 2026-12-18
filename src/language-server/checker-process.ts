@@ -99,10 +99,7 @@ class CheckService {
    * TypeScript opens the project. Gives the files that changed since the cache was written.
    */
   private async start(id: number): Promise<string[]> {
-    const cache = readCache(
-      this.projectRoot,
-      settingsKey(this.projectRoot, loadProjectInfo(this.projectRoot).projectInfo),
-    );
+    const cache = readCache(this.projectRoot, settingsKey(this.projectRoot, loadProjectInfo(this.projectRoot)));
     if (cache != null) {
       await new Promise<void>((sent) =>
         this.channel.send({ type: 'cached', id, diagnostics: toWire(itemsOf(cache, this.projectRoot)) }, sent),
