@@ -24,7 +24,7 @@ import { Assembly } from '@jsii/spec';
 
 import { TypeScriptApi, TypeScriptProject } from '../compiler-host';
 import { ProjectInfo } from '../project-info';
-import { EmittedFile, normalizeRel, rewrittenBodyEdits, statementInsertion } from './emitted-js';
+import { EmittedFile, indentationAt, indentLines, normalizeRel, statementInsertion } from './emitted-js';
 import { hasConstructor } from './runtime-info';
 import { Insertion } from './source-map';
 
@@ -144,14 +144,12 @@ export class DeprecationWarningsInjector {
         ) {
           continue;
         }
-        if (member.kind === k.Constructor && !hasConstructor(tsClass, k)) {
-          // The emit made this constructor for field initializers, so it is not in the `.ts` file and gets no call.
-          // @TODO(NEXT): so `new` of a deprecated class without its own constructor never warns. After 7.1's first
-          // release, warn here too (and consider classes the emit gives no constructor at all).
-          continue;
-        }
         const name: string | undefined = member.name?.getText(jsSource);
-        const statements = this.statementsForMember(member.kind, name, classType, assembly);
+        // A constructor the emit made up has no parameters to validate; the base class validates its own.
+        const statements =
+          member.kind === k.Constructor && !hasConstructor(tsClass, k)
+            ? this.classWarning(classType)
+            : this.statementsForMember(member.kind, name, classType, assembly);
         if (statements.length === 0) {
           continue;
         }
@@ -171,10 +169,15 @@ export class DeprecationWarningsInjector {
           member.kind === k.Constructor ? member.body.statements.length - constructorBodyStatements(tsClass, k) : 0;
         pending.push({
           statement: this.wrapWithRethrow(statements, caller),
-          place: (printed) => [
-            ...statementInsertion(jsText, jsSource, member, index, printed),
-            ...rewrittenBodyEdits(jsText, jsSource, member),
-          ],
+          place: (printed) => [...statementInsertion(jsText, jsSource, member, index, printed)],
+        });
+      }
+      // The emit gave the class no constructor at all: add one that only warns.
+      const statements = jsClass.members.some((m: any) => m.kind === k.Constructor) ? [] : this.classWarning(classType);
+      if (statements.length > 0) {
+        pending.push({
+          statement: this.wrapWithRethrow(statements, this.id(tsClass.name.text)),
+          place: (printed) => [constructorInsertion(jsText, jsSource, jsClass, k, printed)],
         });
       }
     }
@@ -242,6 +245,13 @@ export class DeprecationWarningsInjector {
       return this.createWarningStatementForElement(property, classType);
     }
     return [];
+  }
+
+  /** The warning for creating an instance of a deprecated class. */
+  private classWarning(classType: spec.ClassType): any[] {
+    return spec.isDeprecated(classType)
+      ? [this.createWarningFunctionCall(classType.fqn, classType.docs?.deprecated, undefined, true)]
+      : [];
   }
 
   private getStatements(classType: spec.ClassType, method: spec.Method | spec.Initializer, assembly: Assembly) {
@@ -681,6 +691,26 @@ export class DeprecationWarningsInjector {
   private binary(left: any, operator: any, right: any): any {
     return this.f.createBinaryExpression(undefined, left, undefined, this.f.createToken(operator), right);
   }
+}
+
+/**
+ * The edit that adds a constructor with the printed statement as its body, after the last member of an emitted
+ * class. A class that extends another passes its arguments on to it first.
+ */
+function constructorInsertion(jsText: string, jsSource: any, jsClass: any, k: any, printed: string): Insertion {
+  const members: any = jsClass.members;
+  const indent = `${indentationAt(jsText, jsClass.getStart(jsSource))}    `;
+  const derived = (jsClass.heritageClauses ?? []).some((h: any) => h.token === k.ExtendsKeyword);
+  const lines = [...(derived ? ['super(...args);'] : []), printed];
+  const last = members[members.length - 1];
+  return {
+    offset: last != null ? last.end : members.pos,
+    text: [
+      `\n${indent}constructor(${derived ? '...args' : ''}) {`,
+      ...lines.map((line) => `${indent}    ${indentLines(line, `${indent}    `)}`),
+      `${indent}}`,
+    ].join('\n'),
+  };
 }
 
 /**

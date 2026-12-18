@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as spec from '@jsii/spec';
 
+import { compileJsiiForTest } from '../../../src';
 import { CompilerHost, loadTypeScriptApi } from '../../../src/compiler-host';
 import { ProjectInfo } from '../../../src/project-info';
 import { DeprecationWarningsInjector, WARNINGSCODE_FILE_NAME } from '../../../src/transforms/deprecation-warnings';
@@ -95,3 +96,59 @@ describe('enums', () => {
     expect(warnings).not.toContain('test.State#LEGACY_ON');
   });
 });
+
+describe('a deprecated class without a constructor of its own', () => {
+  const SOURCE = [
+    'export class Base { public constructor(public readonly name: string) {} }',
+    '/** @deprecated for testing */',
+    'export class Foo extends Base { public readonly label = "label"; }',
+    '/** @deprecated for testing */',
+    'export class Bar { }',
+  ].join('\n');
+
+  test.each([
+    ['one the emit made up', { target: 'es2020' }],
+    ['none in the emit', { target: 'es2022' }],
+  ])('warns when it is created, with %s', (_, compilerOptions) => {
+    const compilation = compileJsiiForTest(
+      {
+        'index.ts': SOURCE,
+        'tsconfig.json': JSON.stringify({
+          compilerOptions: tsconfigOptions(compilerOptions),
+          include: ['**/*.ts'],
+          exclude: ['node_modules'],
+        }),
+      },
+      undefined,
+      { addDeprecationWarnings: true, typeScriptConfig: 'tsconfig.json', validateTypeScriptConfig: 'off' as any },
+    );
+
+    const warned: string[] = [];
+    const exports: any = {};
+    const requireWarnings = () => ({ print: (fqn: string) => warned.push(fqn), getPropertyDescriptor: () => ({}) });
+    new Function('exports', 'require', 'module', 'process', compilation.files['index.js'])(
+      exports,
+      requireWarnings,
+      { exports },
+      { env: {} },
+    );
+    new exports.Foo('x');
+    new exports.Bar();
+
+    expect(warned).toEqual(['testpkg.Foo', 'testpkg.Bar']);
+  });
+});
+
+function tsconfigOptions(options: Record<string, unknown>) {
+  return {
+    alwaysStrict: true,
+    declaration: true,
+    lib: ['es2020'],
+    module: 'commonjs',
+    newLine: 'lf',
+    noEmitOnError: true,
+    strict: true,
+    outDir: '.',
+    ...options,
+  };
+}
