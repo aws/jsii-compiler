@@ -19,6 +19,7 @@ import { CompilerHost, TypeScriptApi, TypeScriptProject } from '../compiler-host
 import { DiagnosticCategory } from '../diagnostic';
 import { SuppressionDirective } from '../directives';
 import { configureCategories, JsiiDiagnostic } from '../jsii-diagnostic';
+import { partialRun, shapeOf, statementsOf, typeLocations } from '../partial-assembly';
 import { loadProjectInfo, ProjectInfo } from '../project-info';
 import { posixPath } from '../utils';
 import { VERSION } from '../version';
@@ -40,8 +41,6 @@ import { FixContext, quickFixData } from './quick-fix-data';
 import {
   CheckedDiagnostic,
   FileShape,
-  filesToRevisit,
-  hasErrorsOutside,
   mergeDiagnostics,
   mergeSuppressions,
   ReadSuppression,
@@ -51,7 +50,6 @@ import {
   sameJson,
   typeModelFields,
   typeNamesIn,
-  typesInFiles,
 } from './reuse';
 
 /**
@@ -298,7 +296,7 @@ export class JsiiChecker {
           compilerOptionsKey: this.compilerOptionsKey(),
           run,
           fileHashes: new Map(this.fileHashes),
-          shapeOf: (file) => shapeOf(this.isExternal(file) ? [] : this.statementsOf(file)),
+          shapeOf: (file) => shapeOf(this.isExternal(file) ? [] : statementsOf(this.host, file)),
         };
   }
 
@@ -318,7 +316,7 @@ export class JsiiChecker {
 
   /** The shape of a file before an edit: from the cache, or read from the program before it is updated. */
   private shapeBefore(last: Run, file: string): FileShape {
-    return last.shapes != null ? last.shapes.get(file) ?? shapeOf([]) : shapeOf(this.statementsOf(file));
+    return last.shapes != null ? last.shapes.get(file) ?? shapeOf([]) : shapeOf(statementsOf(this.host, file));
   }
 
   /** Remember the hashes of the texts of `changed` files that the check reads: the open text, or the file on disk. */
@@ -359,63 +357,18 @@ export class JsiiChecker {
     shapesBefore: readonly FileShape[],
     externalImpact: readonly string[],
   ): Run | undefined {
-    const statementsAfter = changed.map((file) => this.statementsOf(file));
-    // A change outside the project can change what the walk over the exports finds, such as re-exported types.
-    const keepWalk = externalImpact.length === 0 && keepsExportWalk(last, changed, shapesBefore, statementsAfter);
-    let revisitFiles: Set<string> | undefined;
-    const run = this.run(project, layout, {
-      types: last.types,
-      exportWalk: keepWalk ? last.exportWalk : undefined,
-      select: (declarations) => {
-        const { fileOfType } = typeLocations(declarations);
-        revisitFiles = filesToRevisit(last, [...changed, ...externalImpact], fileOfType, (fqns) =>
-          this.filesUsing(project, declarations, fqns),
-        );
-        return revisitFiles != null
-          ? {
-              revisit: new Set(typesInFiles(fileOfType, revisitFiles)),
-              errorsElsewhere: hasErrorsOutside(last, revisitFiles),
-            }
-          : undefined;
-      },
-    });
-    if (!run.assembled) {
-      // The run failed, maybe on a broken cache. A full pass gives the items.
-      return undefined;
+    const partial = partialRun(this.host, project, last, changed, shapesBefore, externalImpact, (reuse) =>
+      this.run(project, layout, reuse),
+    );
+    if (partial?.revisitFiles == null) {
+      return partial?.run;
     }
-    if (revisitFiles == null) {
-      return run;
-    }
-    // The statements before and after the edit leave out the types of both runs, so that a type the edit adds, or
-    // exports, is no change: the type itself is visited as a newly exported one.
-    const typeNames = (file: string) => new Set([...typeNamesIn(last, file), ...typeNamesIn(run, file)]);
-    const sameAsFullPass =
-      (last.validated || !run.validated) &&
-      sameJson(run.submodules, last.submodules) &&
-      changed.every((file, i) =>
-        sameJson(outside(shapesBefore[i], typeNames(file)), outside(shapeOf(statementsAfter[i]), typeNames(file))),
-      );
-    return sameAsFullPass
-      ? {
-          ...run,
-          diagnostics: mergeDiagnostics(last, run, revisitFiles),
-          suppressions: mergeSuppressions(last, run, revisitFiles),
-        }
-      : undefined;
-  }
-
-  /**
-   * The files that refer to the declarations of the types `fqns`, as TypeScript finds the references. TypeScript gives
-   * their paths in canonical form (lower case on a case-insensitive file system), so they are mapped to file names.
-   */
-  private filesUsing(project: TypeScriptProject, declarations: ReadonlyMap<string, any>, fqns: readonly string[]) {
-    const fileNameOf = new Map<string, string>();
-    for (const decl of declarations.values()) {
-      const fileName: string = decl.getSourceFile().fileName;
-      fileNameOf.set(project.api.getCanonicalFileName(fileName), fileName);
-    }
-    const names = fqns.map((fqn) => declarations.get(fqn)?.name).filter((name) => name != null);
-    return names.flatMap((name) => this.host.filesReferring(name)).map((p) => fileNameOf.get(p) ?? p);
+    const { run, revisitFiles } = partial;
+    return {
+      ...run,
+      diagnostics: mergeDiagnostics(last, run, revisitFiles),
+      suppressions: mergeSuppressions(last, run, revisitFiles),
+    };
   }
 
   /**
@@ -459,80 +412,9 @@ export class JsiiChecker {
     };
   }
 
-  /**
-   * The statements of a file, but its imports and exports. Another file can depend on them, such as on a type alias or
-   * a base class that is not exported, so a partial run is only right when the statements are the same.
-   */
-  private statementsOf(file: string): Statement[] {
-    const { SyntaxKind } = this.host.ts;
-    const sourceFile = this.host.getProject().program.getSourceFile(file);
-    const importsAndExports = [
-      SyntaxKind.ImportDeclaration,
-      SyntaxKind.ImportEqualsDeclaration,
-      SyntaxKind.ExportDeclaration,
-    ];
-    const typeKinds = [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration];
-    return (sourceFile?.statements ?? []).map((s: any) => {
-      const declaresType = typeKinds.includes(s.kind);
-      return {
-        typeName: declaresType ? s.name?.text : undefined,
-        importOrExport: importsAndExports.includes(s.kind),
-        text: sourceFile.text.slice(s.pos, s.end),
-        head: sourceFile.text.slice(s.pos, declaresType ? s.members.pos : s.end),
-      };
-    });
-  }
-
   public close(): void {
     this.host.close();
   }
-}
-
-/** A statement at the top level of a file. */
-interface Statement {
-  /** The name of the class, interface or enum it declares, if any. */
-  readonly typeName?: string;
-  readonly importOrExport: boolean;
-  readonly text: string;
-  /** For a class, interface or enum, its text before its members (its docs, name and heritage); else all its text. */
-  readonly head: string;
-}
-
-/**
- * Whether the walk over the exports of `last` is still right after the edit of `changed`. The walk reads only the
- * text around the members of the types, so it gives the same result when that text is the same. Its diagnostics in
- * the edited files can have moved, so it runs again then.
- */
-function keepsExportWalk(
-  last: Run,
-  changed: readonly string[],
-  shapesBefore: readonly FileShape[],
-  statementsAfter: ReadonlyArray<readonly Statement[]>,
-): boolean {
-  const { exportWalk } = last;
-  return (
-    exportWalk != null &&
-    changed.every((_, i) => shapesBefore[i].heads === headsHash(statementsAfter[i])) &&
-    !exportWalk.diagnostics.some((d) => d.file != null && changed.includes(d.file.fileName))
-  );
-}
-
-function shapeOf(statements: readonly Statement[]): FileShape {
-  return {
-    heads: headsHash(statements),
-    statements: statements
-      .filter((s) => !s.importOrExport)
-      .map((s) => ({ ...(s.typeName != null ? { typeName: s.typeName } : {}), hash: hashText(s.text) })),
-  };
-}
-
-function headsHash(statements: readonly Statement[]): string {
-  return hashText(JSON.stringify(statements.map((s) => s.head)));
-}
-
-/** The hashes of the statements of a shape that do not declare one of the types `typeNames`. */
-function outside(shape: FileShape, typeNames: ReadonlySet<string>): string[] {
-  return shape.statements.filter((s) => s.typeName == null || !typeNames.has(s.typeName)).map((s) => s.hash);
 }
 
 /** An import (or re-export) of a source file: the canonical path of the file it imports, and what it imports. */
@@ -591,21 +473,6 @@ export function settingsKey(projectRoot: string, projectInfo: ProjectInfo): stri
       tsconfig: readFileIfAny(path.join(projectRoot, 'tsconfig.json'))?.toString('utf8'),
     }),
   );
-}
-
-/** The file of each type, and the names of the declarations of the types in each file. */
-function typeLocations(declarations: ReadonlyMap<string, any>) {
-  const fileOfType = new Map<string, string>();
-  const typeNames = new Map<string, Set<string>>();
-  for (const [fqn, decl] of declarations) {
-    const sourceFile = decl.getSourceFile();
-    const file: string = sourceFile.fileName;
-    fileOfType.set(fqn, file);
-    if (decl.parent === sourceFile) {
-      typeNames.set(file, (typeNames.get(file) ?? new Set()).add(decl.name?.text));
-    }
-  }
-  return { fileOfType, typeNames };
 }
 
 /**

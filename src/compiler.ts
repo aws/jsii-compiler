@@ -4,7 +4,7 @@ import * as spec from '@jsii/spec';
 import chalk from 'chalk';
 import * as log4js from 'log4js';
 
-import { Assembler } from './assembler';
+import { Assembler, ReusedTypes, TypeContribution } from './assembler';
 import { BackgroundCheck, BackgroundCheckResult, MIN_FILES_FOR_BACKGROUND_CHECK } from './background-check';
 import { findDependencyDirectory } from './common/find-utils';
 import { CompilerHost, TypeScriptProject } from './compiler-host';
@@ -12,7 +12,9 @@ import { Diagnostic, DiagnosticCategory, flattenDiagnosticMessageText } from './
 import { emitProject, EmitProjectResult } from './emitter';
 import { assemblyFiles, fingerprint } from './fingerprint';
 import { JsiiDiagnostic } from './jsii-diagnostic';
+import { FileShape, mergeDiagnostics, ReusableRun, RunDiagnostic } from './language-server/reuse';
 import * as literate from './literate';
+import { partialRun, shapeOf, statementsOf, typeLocations } from './partial-assembly';
 import { ProjectInfo } from './project-info';
 import { DeclarationsStripping } from './transforms/deprecated-remover';
 import { DeprecationWarningsInjector, WARNINGSCODE_FILE_NAME } from './transforms/deprecation-warnings';
@@ -821,6 +823,35 @@ export interface BuildProjectOptions {
 /** What watch mode keeps from one build to the next: the TypeScript 7 process, with the program of the last build. */
 export interface WatchSession {
   host?: CompilerHost;
+  /** What the last build found, when it had no error. The next build keeps from it what an edit cannot change. */
+  last?: BuildRun;
+}
+
+/** What a build found, for the next build in watch mode (see `ReusableRun`). */
+interface BuildRun extends ReusableRun {
+  readonly diagnostics: readonly BuildDiagnostic[];
+  readonly contributions: ReadonlyMap<string, TypeContribution>;
+  /** The diagnostics of TypeScript, in the shape of the API. */
+  readonly tsDiagnostics: readonly any[];
+}
+
+/** A diagnostic of the assembler, with where it came from (see `RunDiagnostic`). */
+interface BuildDiagnostic extends RunDiagnostic {
+  readonly diagnostic: JsiiDiagnostic;
+}
+
+/** What a run of the assembler leaves for the next build, before the type check adds its diagnostics. */
+type ReusableBuildRun = Omit<BuildRun, 'tsDiagnostics'>;
+
+/** A run of the assembler. */
+interface AssemblerRun {
+  readonly assembler: Assembler;
+  /** It is absent when the assembler failed. */
+  readonly assembly?: spec.Assembly;
+  readonly error?: any;
+  readonly jsiiDiagnostics: readonly JsiiDiagnostic[];
+  /** In watch mode: what the next build can keep of this run. */
+  readonly reusable?: ReusableBuildRun;
 }
 
 /**
@@ -946,32 +977,52 @@ function isOutsideOfDirectory(relativePath: string): boolean {
  * Run the ts backend for a package: produce and write the `.jsii` assembly.
  */
 export function buildProject(options: BuildProjectOptions): BuildProjectResult {
-  const { host, project, emitOnlyFiles } = openProject(options);
+  const { host, project, edit } = openProject(options);
   const layout = outputLayout(options, project);
-  const check = startBackgroundCheck(host, project, options.projectRoot, emitOnlyFiles == null);
+  // After an edit that keeps the declarations, the build checks only the edited files, and emits only them. After
+  // another edit, the background check only type-checks, and the kept program emits all files.
+  const check = edit?.declarationsKept ? undefined : startBackgroundCheck(host, project, options.projectRoot, !edit);
+  const session = options.session;
   try {
-    return new ProjectBuild(options, host, project, layout, check, emitOnlyFiles).run();
+    const build = new ProjectBuild(options, host, project, layout, check, edit);
+    const result = build.run();
+    if (session != null) {
+      session.last = build.reusableRun();
+    }
+    return result;
   } catch (error) {
     // The kept process may be in a state that the next build cannot use.
-    options.session?.host?.close();
-    if (options.session != null) {
-      options.session.host = undefined;
+    session?.host?.close();
+    if (session != null) {
+      session.host = undefined;
+      session.last = undefined;
     }
     throw error;
   } finally {
     logTimingInfo(host);
     check?.wait();
-    if (options.session == null) {
+    if (session == null) {
       host.close();
     }
   }
 }
 
-/** What opening the project gives: the host and its project, and the files to emit alone when only they can change. */
+/** What opening the project gives: the host and its project, and in watch mode, the edit since the last build. */
 interface OpenedProject {
   readonly host: CompilerHost;
   readonly project: TypeScriptProject;
-  readonly emitOnlyFiles?: readonly string[];
+  readonly edit?: Edit;
+}
+
+/** The source files that changed since the last build in watch mode, when nothing else changed. */
+interface Edit {
+  readonly files: readonly string[];
+  /** The shape of each file before the edit, for the partial run of the assembler. */
+  readonly shapesBefore: readonly FileShape[];
+  /** Whether TypeScript emits the same declarations for the files as before. The other files then see no change. */
+  readonly declarationsKept: boolean;
+  /** What the last build found, to keep from it what the edit cannot change. */
+  readonly last: BuildRun;
 }
 
 /**
@@ -981,10 +1032,11 @@ interface OpenedProject {
 function openProject(options: BuildProjectOptions): OpenedProject {
   const { session, changedFiles } = options;
   const kept = session?.host;
-  if (kept != null && changedFiles != null) {
+  const last = session?.last;
+  if (kept != null && last != null && changedFiles != null) {
     try {
-      const emitOnlyFiles = updateKeptProject(kept, changedFiles);
-      return { host: kept, project: kept.getProject(), emitOnlyFiles };
+      const edit = updateKeptProject(kept, changedFiles, last);
+      return { host: kept, project: kept.getProject(), edit };
     } catch (error) {
       LOG.debug(`the kept program could not be updated, opening a new one: ${String((error as Error)?.message)}`);
     }
@@ -997,16 +1049,14 @@ function openProject(options: BuildProjectOptions): OpenedProject {
   return opened;
 }
 
-/**
- * Update the project of `host` with the source files that changed. Gives the files whose output can change alone, which
- * are the changed ones, when the declarations they emit stay the same: the other files then see the same types. Else
- * gives `undefined`, and all output files are written.
- */
-function updateKeptProject(host: CompilerHost, changedFiles: readonly string[]): readonly string[] | undefined {
-  const declarationsBefore = declarationTexts(host, changedFiles);
-  host.update({}, changedFiles);
-  const declarationsAfter = declarationTexts(host, changedFiles);
-  return declarationsBefore != null && declarationsBefore === declarationsAfter ? changedFiles : undefined;
+/** Update the project of `host` with the source files that changed, and say what changed for the build. */
+function updateKeptProject(host: CompilerHost, files: readonly string[], last: BuildRun): Edit {
+  const shapesBefore = files.map((file) => shapeOf(statementsOf(host, file)));
+  const declarationsBefore = declarationTexts(host, files);
+  host.update({}, files);
+  const declarationsAfter = declarationTexts(host, files);
+  const declarationsKept = declarationsBefore != null && declarationsBefore === declarationsAfter;
+  return { files, shapesBefore, declarationsKept, last };
 }
 
 /** The declaration files TypeScript emits for `files`, as one text to compare. Gives `undefined` when it emits none. */
@@ -1144,6 +1194,12 @@ class ProjectBuild {
   private tsSettled = false;
   private tsHasErrors = false;
   private checkedEmit: BackgroundCheckResult['emit'];
+  /** The diagnostics of TypeScript, in the shape of the API. */
+  private tsDiagnostics: readonly any[] = [];
+  /** In watch mode: what the next build can keep of the run of the assembler. */
+  private reusable?: ReusableBuildRun;
+  /** Whether the build had no error, so that the next build in watch mode can keep what it found. */
+  private succeeded = false;
 
   public constructor(
     private readonly options: BuildProjectOptions,
@@ -1151,8 +1207,8 @@ class ProjectBuild {
     private readonly project: TypeScriptProject,
     private readonly layout: OutputLayout,
     private readonly check: BackgroundCheck | undefined,
-    /** The source files to write the output of alone, when the output of the others cannot have changed. */
-    private readonly emitOnlyFiles?: readonly string[],
+    /** In watch mode, the edit since the last build, when only source files changed. */
+    private readonly edit?: Edit,
   ) {}
 
   public run(): BuildProjectResult {
@@ -1181,6 +1237,7 @@ class ProjectBuild {
     this.diagnostics.push(...emitDiagnostics);
 
     const failed = emit.failed || this.diagnostics.some(isError);
+    this.succeeded = !failed && assemblyToWrite != null;
     return {
       assembly: assembled.jsiiFailed ? undefined : assembled.assembly,
       typeCount: failed ? 0 : Object.keys(assembled.assembly?.types ?? {}).length,
@@ -1211,7 +1268,10 @@ class ProjectBuild {
     }
     this.tsSettled = true;
     const checked = this.check?.wait();
-    const tsDiagnostics = toDiagnostics(checked?.diagnostics ?? tsDiagnosticsOf(this.project.program));
+    this.tsDiagnostics = this.edit?.declarationsKept
+      ? diagnosticsAfterEdit(this.project.program, this.edit)
+      : checked?.diagnostics ?? tsDiagnosticsOf(this.project.program);
+    const tsDiagnostics = toDiagnostics(this.tsDiagnostics);
     this.checkedEmit = checked?.emit;
     this.logFailure('Compilation', tsDiagnostics);
     // As on main, a configuration that fails the build is checked next, and logs no line of its own. The later steps
@@ -1237,30 +1297,93 @@ class ProjectBuild {
       return { jsiiFailed: true };
     }
 
-    const assembler = this.newAssembler();
-    let assembled: spec.Assembly | undefined;
-    let assembleError: any;
-    try {
-      assembled = assembler.assemble();
-    } catch (e: any) {
-      assembleError = e;
-    }
+    const run = (this.edit != null ? this.assembleEdit(this.edit) : undefined) ?? this.watchedRun(this.runAssembler());
+    this.reusable = run.reusable;
     this.settleTsDiagnostics();
 
     let result: AssembleResult;
-    if (assembled != null) {
-      result = this.takeAssembly(assembler, assembled);
+    if (run.assembly != null) {
+      result = this.takeAssembly(run.assembler, run.assembly, run.jsiiDiagnostics);
     } else {
-      this.diagnostics.push(
-        ...assembler.diagnostics,
-        JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.createDetached(assembleError),
-      );
+      this.diagnostics.push(...run.jsiiDiagnostics, JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR.createDetached(run.error));
       result = { jsiiFailed: true };
     }
     return result;
   }
 
-  private newAssembler(): Assembler {
+  /** Run the assembler, with the types of an earlier run to keep (`reuse`) or without. */
+  private runAssembler(reuse?: ReusedTypes): AssemblerRun {
+    const assembler = this.newAssembler(reuse);
+    try {
+      const assembly = assembler.assemble();
+      return { assembler, assembly, jsiiDiagnostics: assembler.diagnostics };
+    } catch (error) {
+      return { assembler, error, jsiiDiagnostics: assembler.diagnostics };
+    }
+  }
+
+  /**
+   * Assemble after an edit in watch mode, visiting only the types the edit can change (see `partialRun`). Gives
+   * `undefined` when that is not the same as a full pass; the build then runs the assembler on all types.
+   */
+  private assembleEdit(edit: Edit): AssemblerRun | undefined {
+    const partial = partialRun(this.host, this.project, edit.last, edit.files, edit.shapesBefore, [], (reuse) => {
+      const run = this.runAssembler(reuse);
+      return { ...this.reusableRunOf(run), run };
+    });
+    if (partial == null) {
+      return undefined;
+    }
+    const { run, ...reusable } = partial.run;
+    if (partial.revisitFiles == null) {
+      return { ...run, reusable };
+    }
+    const diagnostics = mergeDiagnostics(edit.last, reusable, partial.revisitFiles);
+    return { ...run, jsiiDiagnostics: diagnostics.map((d) => d.diagnostic), reusable: { ...reusable, diagnostics } };
+  }
+
+  /** In watch mode, the run with what the next build can keep of it. */
+  private watchedRun(run: AssemblerRun): AssemblerRun {
+    return this.options.session != null ? { ...run, reusable: this.reusableRunOf(run) } : run;
+  }
+
+  /** What the run of the assembler found, as the next build in watch mode can keep it. */
+  private reusableRunOf(run: AssemblerRun): ReusableBuildRun {
+    const { assembler, assembly } = run;
+    const { fileOfType, typeNames } = typeLocations(assembler.typeDeclarations());
+    return {
+      assembled: assembly != null,
+      validated: !assembler.typeModelFailed,
+      types: assembly?.types ?? {},
+      submodules: Object.keys(assembly?.submodules ?? {}),
+      exportWalk: assembler.exportWalk(),
+      contributions: assembler.typeContributions(),
+      fileOfType,
+      typeNames,
+      diagnostics: run.jsiiDiagnostics.map((diagnostic) => {
+        const owner = assembler.ownerOf(diagnostic);
+        return {
+          diagnostic,
+          ownerFile: owner != null ? fileOfType.get(owner) : undefined,
+          file: diagnostic.file?.fileName,
+          isError: diagnostic.category === DiagnosticCategory.Error,
+          fromValidation: assembler.isFromValidation(diagnostic),
+        };
+      }),
+    };
+  }
+
+  /**
+   * What this build found, for the next build in watch mode, or `undefined` when it had an error: the next build is
+   * then a full one.
+   */
+  public reusableRun(): BuildRun | undefined {
+    return this.reusable != null && this.succeeded
+      ? { ...this.reusable, tsDiagnostics: this.tsDiagnostics }
+      : undefined;
+  }
+
+  private newAssembler(reuse?: ReusedTypes): Assembler {
     const { projectRoot, projectInfo } = this.options;
     return new Assembler(this.host.ts, this.project, {
       packageJson: projectInfo.packageJson,
@@ -1278,6 +1401,7 @@ class ProjectBuild {
         this.settleTsDiagnostics();
         return this.tsHasErrors;
       },
+      reuse,
     });
   }
 
@@ -1285,14 +1409,17 @@ class ProjectBuild {
    * Report the assembler's diagnostics, and make the deprecation warnings. When making the warnings fails, the build
    * reports JSII9997 instead of the assembler's diagnostics, and emits no warnings.
    */
-  private takeAssembly(assembler: Assembler, assembly: spec.Assembly): AssembleResult {
+  private takeAssembly(
+    assembler: Assembler,
+    assembly: spec.Assembly,
+    jsiiDiagnostics: readonly JsiiDiagnostic[],
+  ): AssembleResult {
     const result = {
       assembly,
       strippedClasses: assembler.strippedClasses,
       declarationsStripping: assembler.declarationsStripping,
     };
     try {
-      const jsiiDiagnostics = assembler.diagnostics;
       const deprecationWarnings = this.makeDeprecationWarnings(assembler, assembly);
       this.diagnostics.push(...jsiiDiagnostics);
       this.logFailure('Type model', jsiiDiagnostics);
@@ -1389,7 +1516,7 @@ class ProjectBuild {
         deprecationWarnings: assembled.deprecationWarnings,
         strippedClasses: assembled.strippedClasses,
         emitResult: this.checkedEmit,
-        onlyFiles: this.emitOnlyFiles,
+        onlyFiles: this.edit?.declarationsKept ? this.edit.files : undefined,
         declarationsStripping: assembled.declarationsStripping,
       });
       return { ...result, failed: false };
@@ -1431,6 +1558,16 @@ const ALL_DIAGNOSTICS = [
   'getSyntacticDiagnostics',
   'getSemanticDiagnostics',
 ];
+
+/**
+ * The diagnostics of the program after an edit that kept the declarations of the edited files: those of the last
+ * build for the other files, which see no change, and those of the edited files, checked again.
+ */
+function diagnosticsAfterEdit(program: any, edit: Edit): any[] {
+  const edited = new Set(edit.files);
+  const kept = edit.last.tsDiagnostics.filter((d) => !edited.has(d.fileName));
+  return [...kept, ...program.getSyntacticDiagnostics(edit.files), ...program.getSemanticDiagnostics(edit.files)];
+}
 
 /** The program's pre-emit diagnostics, in the shape of the API. */
 function tsDiagnosticsOf(program: any, names = ALL_DIAGNOSTICS): any[] {
