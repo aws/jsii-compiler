@@ -6,7 +6,6 @@ neg.behavior-requires-iprefix.ts:1:18 - error JSII8007: Interface contains behav
 1 export interface Something {
                    ~~~~~~~~~
 
-
 `;
 
 exports[`class-name 1`] = `
@@ -14,7 +13,6 @@ neg.class-name.ts:1:14 - error JSII8000: Type names must be PascalCased. Rename 
 
 1 export class myclass {}
                ~~~~~~~
-
 
 `;
 
@@ -24,7 +22,6 @@ neg.class-name.1.ts:1:14 - error JSII8000: Type names must be PascalCased. Renam
 1 export class My_class {}
                ~~~~~~~~
 
-
 `;
 
 exports[`compilation-error 1`] = `
@@ -32,6 +29,7 @@ neg.compilation-error.ts:1:1 - error TS2304: Cannot find name 'boom'.
 
 1 boom! > CompilerErrorIsHere;
   ~~~~
+
 neg.compilation-error.ts:1:9 - error TS2304: Cannot find name 'CompilerErrorIsHere'.
 
 1 boom! > CompilerErrorIsHere;
@@ -44,7 +42,6 @@ neg.const-enum.ts:1:8 - error JSII1000: Exported "const enum" declarations are n
 
 1 export const enum NotAllowed {
          ~~~~~
-
 
 `;
 
@@ -71,6 +68,7 @@ neg.enum-duplicate-values.ts:2:3 - error JSII1004: Value 'foo' is used for multi
     3   FOO_DUPLICATE = 'foo',
         ~~~~~~~~~~~~~
     The conflicting declaration is here
+
 neg.enum-duplicate-values.ts:4:3 - error JSII1004: Value 'bar' is used for multiple enum values: BAR, BAR_COPY [typescript-restrictions/duplicate-enum-value]
 
 4   BAR = 'bar',
@@ -89,7 +87,6 @@ neg.enum-members.1.ts:3:3 - error JSII8001: Enum members must be ALL_CAPS. Renam
 3   Goo,
     ~~~
 
-
 `;
 
 exports[`enum-name.1 1`] = `
@@ -97,7 +94,6 @@ neg.enum-name.1.ts:1:13 - error JSII8000: Type names must be PascalCased. Rename
 
 1 export enum myEnum {
               ~~~~~~
-
 
 `;
 
@@ -107,7 +103,6 @@ neg.enum-name.2.ts:1:13 - error JSII8000: Type names must be PascalCased. Rename
 1 export enum My_Enum {
               ~~~~~~~
 
-
 `;
 
 exports[`expose-unexported-type-constructor-param 1`] = `
@@ -116,7 +111,6 @@ neg.expose-unexported-type-constructor-param.ts:6:29 - error JSII3000: Exported 
 6   public constructor(props: UnexportedProps) {
                               ~~~~~~~~~~~~~~~
 
-
 `;
 
 exports[`expose-unexported-type-external 1`] = `
@@ -124,7 +118,6 @@ neg.expose-unexported-type-external.ts:7:14 - error JSII3000: Exported APIs cann
 
 7   public p?: UnexportedType;
                ~~~~~~~~~~~~~~
-
 
 `;
 
@@ -189,7 +182,6 @@ neg.extend-struct.ts:6:1 - error JSII3007: Attempt to extend or implement struct
 8 }
   ~
 
-
 `;
 
 exports[`generics 1`] = `
@@ -208,7 +200,6 @@ neg.generics.ts:9:32 - error JSII1006: Generic types are not supported because s
 9 export interface GenericStruct<T> {
                                  ~
 
-
 `;
 
 exports[`implement-struct 1`] = `
@@ -223,7 +214,6 @@ neg.implement-struct.ts:6:1 - error JSII3007: Attempt to extend or implement str
     ~~~
  12 }
     ~
-
 
 `;
 
@@ -396,7 +386,6 @@ neg.implements-class.ts:1:1 - error JSII3005: Type "jsii.NotAnInterface" cannot 
   5 }
     ~
 
-
 `;
 
 exports[`index-signatures 1`] = `
@@ -409,7 +398,6 @@ neg.index-signatures.ts:9:3 - error JSII1999: Index signatures are not supported
 
 9   static readonly [key: symbol]: string;
     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 
 `;
 
@@ -519,11 +507,11 @@ neg.inheritance-changes-types.8.ts:12:22 - error JSII5003: "jsii.SomethingSpecif
     5   public getItems(): Record<string, Superclass> {
                            ~~~~~~~~~~~~~~~~~~~~~~~~~~
     The implemented declaration is here.
+
 neg.inheritance-changes-types.8.ts:5:10 - error JSII5000: Methods and properties cannot have names like "getXxx": those conflict with Java property getters. Rename "SomethingUnspecific.getItems" [language-compatibility/potential-java-getter-conflict]
 
 5   public getItems(): Record<string, Superclass> {
            ~~~~~~~~
-
 
 `;
 
@@ -585,7 +573,6 @@ neg.internal-underscore-class.5.ts:3:10 - error JSII8005: Members marked with @i
 3   public propertyWithInternalButNotUnderscorePrefix?: string;
            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-
 `;
 
 exports[`internal-underscore-class.6 1`] = `
@@ -593,7 +580,6 @@ neg.internal-underscore-class.6.ts:2:10 - error JSII8006: Members with a name st
 
 2   public _propertyWithUnderscoreButNoInternal?: string;
            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 
 `;
 
@@ -603,7 +589,6 @@ neg.internal-underscore-class.7.ts:3:10 - error JSII8005: Members marked with @i
 3   public methodWithInternalButNoUnderscore(): string {
            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-
 `;
 
 exports[`internal-underscore-class.8 1`] = `
@@ -611,7 +596,6 @@ neg.internal-underscore-class.8.ts:2:3 - error JSII8006: Members with a name sta
 
 2   _methodWithUnderscoreButNoInternal(): void;
     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 
 `;
 
@@ -621,7 +605,6 @@ neg.internal-underscore-interface.1.ts:3:3 - error JSII8005: Members marked with
 3   propertyWithInternalButNotUnderscorePrefix: string;
     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-
 `;
 
 exports[`internal-underscore-interface.2 1`] = `
@@ -629,7 +612,6 @@ neg.internal-underscore-interface.2.ts:2:3 - error JSII8006: Members with a name
 
 2   _propertyWithUnderscoreButNoInternal: string;
     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 
 `;
 
@@ -639,7 +621,6 @@ neg.internal-underscore-interface.3.ts:3:3 - error JSII8005: Members marked with
 3   methodWithInternalButNoUnderscore(): string;
     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-
 `;
 
 exports[`internal-underscore-interface.4 1`] = `
@@ -647,7 +628,6 @@ neg.internal-underscore-interface.4.ts:2:10 - error JSII8006: Members with a nam
 
 2   public _methodWithUnderscoreButNoInternal() {
            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 
 `;
 
@@ -661,6 +641,7 @@ neg.member-named-after-type.ts:14:12 - warning JSII5019: The property name "mySt
     13 export interface MyStruct {
                         ~~~~~~~~
     The declaring interface is introduced here
+
 neg.member-named-after-type.ts:4:19 - warning JSII5019: The property name "typeName" conflicts with the declaring class "TypeName". This will result in renaming the class to "_TypeName" in C#. Consider renaming "typeName". [language-compatibility/member-name-conflicts-with-type-name]
 
 4   public readonly typeName = 1337;
@@ -670,6 +651,7 @@ neg.member-named-after-type.ts:4:19 - warning JSII5019: The property name "typeN
     3 export class TypeName {
                    ~~~~~~~~
     The declaring class is introduced here
+
 neg.member-named-after-type.ts:8:10 - warning JSII5019: The method name "otherType" conflicts with the declaring class "OtherType". This will result in renaming the class to "_OtherType" in C#. Consider renaming "otherType". [language-compatibility/member-name-conflicts-with-type-name]
 
 8   public otherType() {
@@ -688,7 +670,6 @@ neg.method-name.1.ts:2:10 - error JSII8002: Method and property (unless they are
 2   public METHOD() {
            ~~~~~~
 
-
 `;
 
 exports[`method-name.2 1`] = `
@@ -696,7 +677,6 @@ neg.method-name.2.ts:2:10 - error JSII8002: Method and property (unless they are
 
 2   public hello_world() {
            ~~~~~~~~~~~
-
 
 `;
 
@@ -706,7 +686,6 @@ neg.method-name.3.ts:2:10 - error JSII5000: Methods and properties cannot have n
 2   public getFoo() {
            ~~~~~~
 
-
 `;
 
 exports[`method-name.4 1`] = `
@@ -714,7 +693,6 @@ neg.method-name.4.ts:2:10 - error JSII5001: Methods and properties cannot have n
 
 2   public setFoo(_value: string) {
            ~~~~~~
-
 
 `;
 
@@ -743,7 +721,6 @@ neg.mix-datatype-and-arg-name.ts:10:3 - error JSII5017: Parameter name "dontWorr
 12   }
    ~~~
 
-
 `;
 
 exports[`mutable-datatype 1`] = `
@@ -751,7 +728,6 @@ neg.mutable-datatype.ts:3:3 - error JSII3008: The "notOkay" property of struct "
 
 3   notOkay: number; // properties should be "readonly"
     ~~~~~~~
-
 
 `;
 
@@ -765,7 +741,6 @@ neg.non-optional-after-optional-ctor.ts:2:3 - error JSII3009: Parameter "_arg2" 
 4   }
   ~~~
 
-
 `;
 
 exports[`non-optional-after-optional-method 1`] = `
@@ -778,7 +753,6 @@ neg.non-optional-after-optional-method.ts:2:3 - error JSII3009: Parameter "_arg2
 4   }
   ~~~
 
-
 `;
 
 exports[`omit.1 1`] = `
@@ -786,7 +760,6 @@ neg.omit.1.ts:7:33 - error JSII3004: Illegal extends clause for an exported API:
 
 7 export interface BarBaz extends Omit<FooBar, 'foo'> {
                                   ~~~~~~~~~~~~~~~~~~~
-
 
 `;
 
@@ -796,7 +769,6 @@ neg.omit.2.ts:7:32 - error JSII3004: Illegal implements clause for an exported A
 7 export class BarBaz implements Omit<FooBar, 'foo'> {
                                  ~~~~~~~~~~~~~~~~~~~
 
-
 `;
 
 exports[`omit.3 1`] = `
@@ -805,7 +777,6 @@ neg.omit.3.ts:8:10 - error JSII1003: Only string-indexed map types are supported
 8   bar(): Omit<FooBar, 'foo'>;
            ~~~~~~~~~~~~~~~~~~~
 
-
 `;
 
 exports[`omit.4 1`] = `
@@ -813,7 +784,6 @@ neg.omit.4.ts:8:13 - error JSII1003: Only string-indexed map types are supported
 
 8   bar(opts: Omit<FooBar, 'foo'>): void;
               ~~~~~~~~~~~~~~~~~~~
-
 
 `;
 
@@ -827,6 +797,7 @@ neg.override-changes-visibility.ts:14:3 - error JSII5002: "jsii.ChildClass#prope
     5   protected readonly property?: string;
         ~~~~~~~~~
     The implemented declaration is here.
+
 neg.override-changes-visibility.ts:17:3 - error JSII5002: "jsii.ChildClass#method" changes visibility to public when overriding jsii.BaseClass. Change it to protected [language-compatibility/override-changes-visibility]
 
 17   public method() {
@@ -845,7 +816,6 @@ neg.prohibited-member-name.ts:4:10 - error JSII5016: Members cannot be named "eq
 4   public equals(): boolean {
            ~~~~~~
 
-
 `;
 
 exports[`property-name.1 1`] = `
@@ -853,7 +823,6 @@ neg.property-name.1.ts:2:10 - error JSII8002: Method and property (unless they a
 
 2   public PROP?: number;
            ~~~~
-
 
 `;
 
@@ -863,7 +832,6 @@ neg.property-name.2.ts:2:10 - error JSII8002: Method and property (unless they a
 2   public my_Prop?: number;
            ~~~~~~~
 
-
 `;
 
 exports[`property-name.3 1`] = `
@@ -871,7 +839,6 @@ neg.property-name.3.ts:2:10 - error JSII5000: Methods and properties cannot have
 
 2   public getFoo?: number;
            ~~~~~~
-
 
 `;
 
@@ -887,7 +854,6 @@ neg.redeclared-interface-member-method-narrowed.ts:8:1 - error JSII5015: Interfa
 11 }
    ~
 
-
 `;
 
 exports[`redeclared-interface-member-narrowed 1`] = `
@@ -902,7 +868,6 @@ neg.redeclared-interface-member-narrowed.ts:8:1 - error JSII5015: Interface "jsi
 11 }
    ~
 
-
 `;
 
 exports[`redeclared-interface-member-required 1`] = `
@@ -916,7 +881,6 @@ neg.redeclared-interface-member-required.ts:5:1 - error JSII5015: Interface "jsi
   ~~~~~~~~~~~~~~~~~~~~~~~
 8 }
   ~
-
 
 `;
 
@@ -935,7 +899,6 @@ neg.reserved.emits-warning.ts:5:10 - warning JSII5018: "assert" is a reserved wo
 
 5   public assert(_internal: boolean): void {
            ~~~~~~
-
 
 `;
 
@@ -958,7 +921,6 @@ neg.static-const-name.ts:2:19 - error JSII8003: Static constant names must use A
 2   static readonly snake_case = 123;
                     ~~~~~~~~~~
 
-
 `;
 
 exports[`static-member-mixing.1 1`] = `
@@ -973,7 +935,6 @@ neg.static-member-mixing.1.ts:11:1 - error JSII5014: Instance member "funFunctio
     ~~~
  15 }
     ~
-
 
 `;
 
@@ -990,7 +951,6 @@ neg.static-member-mixing.2.ts:1:1 - error JSII5013: Member "funFunction" of clas
   9 }
     ~
 
-
 `;
 
 exports[`static-method-name 1`] = `
@@ -999,7 +959,6 @@ neg.static-method-name.ts:2:3 - error JSII8002: Method and property (unless they
 2   METHOD() {
     ~~~~~~
 
-
 `;
 
 exports[`static-method-name.1 1`] = `
@@ -1007,7 +966,6 @@ neg.static-method-name.1.ts:2:3 - error JSII8002: Method and property (unless th
 
 2   MethodIsNotCamelCase() {
     ~~~~~~~~~~~~~~~~~~~~
-
 
 `;
 
@@ -1038,7 +996,6 @@ neg.static-prop-name.1.ts:2:14 - error JSII8002: Method and property (unless the
 2   static get Prop() {
                ~~~~
 
-
 `;
 
 exports[`static-prop-name.2 1`] = `
@@ -1046,7 +1003,6 @@ neg.static-prop-name.2.ts:2:14 - error JSII8002: Method and property (unless the
 
 2   static get PROP() {
                ~~~~
-
 
 `;
 
@@ -1065,6 +1021,7 @@ neg.stripped-deprecated.ts:11:25 - error JSII3999: Parameter has @deprecated typ
     4 export interface DeprecatedInterface {}
                        ~~~~~~~~~~~~~~~~~~~
     The @deprecated type is declared here
+
 neg.stripped-deprecated.ts:11:47 - error JSII3000: Exported APIs cannot use un-exported type "jsii.DeprecatedInterface" [type-model/exported-api-cannot-use-unexported-type]
 
 11   public bad(parameter: DeprecatedInterface): DeprecatedInterface {
@@ -1079,6 +1036,7 @@ neg.stripped-deprecated.ts:11:47 - error JSII3999: Method has @deprecated type j
     4 export interface DeprecatedInterface {}
                        ~~~~~~~~~~~~~~~~~~~
     The @deprecated type is declared here
+
 neg.stripped-deprecated.ts:7:17 - error JSII3000: Exported APIs cannot use un-exported type "jsii.DeprecatedInterface" [type-model/exported-api-cannot-use-unexported-type]
 
 7   public ouch?: DeprecatedInterface;
@@ -1093,6 +1051,7 @@ neg.stripped-deprecated.ts:7:17 - error JSII3999: Property has @deprecated type 
     4 export interface DeprecatedInterface {}
                        ~~~~~~~~~~~~~~~~~~~
     The @deprecated type is declared here
+
 neg.stripped-deprecated.ts:9:42 - error JSII3000: Exported APIs cannot use un-exported type "jsii.DeprecatedInterface" [type-model/exported-api-cannot-use-unexported-type]
 
 9   public constructor(public readonly no: DeprecatedInterface) {}
@@ -1107,6 +1066,7 @@ neg.stripped-deprecated.ts:9:42 - error JSII3999: Parameter has @deprecated type
     4 export interface DeprecatedInterface {}
                        ~~~~~~~~~~~~~~~~~~~
     The @deprecated type is declared here
+
 neg.stripped-deprecated.ts:9:42 - error JSII3999: Property has @deprecated type jsii.DeprecatedInterface, and it is erased by --strip-deprecated. [type-model/incoherent-type-model]
 
 9   public constructor(public readonly no: DeprecatedInterface) {}
@@ -1124,7 +1084,6 @@ neg.struct-extends-interface.ts:6:18 - error JSII8007: Interface contains behavi
 
 6 export interface Struct extends IInterface {
                    ~~~~~~
-
 
 `;
 
@@ -1207,7 +1166,6 @@ neg.submodules-must-be-camel-cased.ts:1:13 - error JSII8004: Submodule namespace
 1 export * as Ns1 from './namespaced';
               ~~~
 
-
 `;
 
 exports[`tuple 1`] = `
@@ -1230,6 +1188,5 @@ neg.tuple.ts:5:24 - error JSII1999: Tuple types are not supported in jsii APIs. 
 
 5   readonly namedTuple: [first: string, second: number, ...rest: boolean[]];
                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 
 `;
