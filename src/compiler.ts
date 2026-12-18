@@ -491,14 +491,7 @@ export class Compiler {
       const invalidOptions = configErrors.filter((d: any) => INVALID_OPTION_ERRORS.has(d.code));
       if (invalidOptions.length > 0) {
         for (const diagnostic of invalidOptions) {
-          const d = toDiagnostic(diagnostic, readSourceFile);
-          // As on main, errors in the tsconfig itself have no location; errors in a file it `extends` keep theirs.
-          // @TODO(NEXT): main drops the location of the tsconfig's own errors; after 7.1's first release, keep it.
-          const own = d.file != null && path.resolve(this.projectRoot, d.file.fileName) === this.configPath;
-          utils.logDiagnostic(
-            own ? { ...d, file: undefined, start: undefined, length: undefined } : d,
-            this.projectRoot,
-          );
+          utils.logDiagnostic(toDiagnostic(diagnostic, readSourceFile), this.projectRoot);
         }
         throw new utils.JsiiError(`Invalid compiler options in ${this.configPath}`);
       }
@@ -942,24 +935,16 @@ export interface OutputLayout {
 }
 
 /**
- * Take `outDir` and `rootDir` from the tsconfig the program uses, as jsii on TypeScript 6 does: as written in
- * `package.json` for a generated tsconfig, and from the program's options for a user tsconfig. `rootDir` only counts
- * with an `outDir`. When it is not set, the common directory of the sources is used, as tsc did.
+ * Take `outDir` and `rootDir` from the program's options, relative to the project root. `rootDir` only counts with
+ * an `outDir`. When it is not set, the common directory of the sources is used, as tsc did.
  *
  * @internal for the jsii language server, which builds its assembler like a build does.
  */
 export function outputLayout(options: BuildProjectOptions, project: TypeScriptProject): OutputLayout {
   const { projectRoot, projectInfo } = options;
   const programOptions = project.program.getCompilerOptions();
-  // @TODO(NEXT): generated-config dirs stay as written in package.json (`./build`, `.`) because main records them so
-  // in `metadata.tscOutDir`/`tscRootDir`; a user tsconfig gives normalized ones (`build`, ``). After 7.1's first
-  // release: normalize both (changes the assembly fingerprint).
-  const { outDir, rootDir } = options.generatedTsconfig
-    ? { outDir: projectInfo.tsc?.outDir, rootDir: projectInfo.tsc?.rootDir }
-    : {
-        outDir: relativeConfigPath(projectRoot, programOptions.outDir),
-        rootDir: relativeConfigPath(projectRoot, programOptions.rootDir),
-      };
+  const outDir = relativeConfigPath(projectRoot, programOptions.outDir);
+  const rootDir = relativeConfigPath(projectRoot, programOptions.rootDir);
   const tscRootDir = outDir != null ? rootDir ?? inferRootDir(project.rootFileNames, projectRoot) : undefined;
   return { tscOutDir: outDir, tscRootDir, entry: deriveEntry(projectRoot, projectInfo, tscRootDir, outDir) };
 }

@@ -73,6 +73,23 @@ describe('Compiler configuration', () => {
     ).toEqual(['ERROR']);
   });
 
+  test('logs the location of an invalid option in the tsconfig', () => {
+    writeFileSync(join(sourceDir, 'tsconfig.dev.json'), '{\n  "compilerOptions": { "notAnOption": true }\n}');
+
+    expect(
+      () =>
+        new Compiler({
+          projectInfo: makeProjectInfo(sourceDir, 'index.d.ts'),
+          typeScriptConfig: 'tsconfig.dev.json',
+        }),
+    ).toThrow('Invalid compiler options');
+    const logged = recording
+      .replay()
+      .filter((event) => event.categoryName === 'diagnostics')
+      .map((event) => stripAnsi(String(event.data[0])));
+    expect(logged).toEqual([expect.stringContaining('tsconfig.dev.json:2:')]);
+  });
+
   test('reports an error when the TypeScript output cannot be written', () => {
     // A directory where the compiler wants to write "index.js" makes the emit fail.
     mkdirSync(join(sourceDir, 'index.js'));
