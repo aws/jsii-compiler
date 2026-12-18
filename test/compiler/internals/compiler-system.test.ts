@@ -1,49 +1,63 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type * as ts from 'typescript';
 
 import { makeProjectInfo } from './make-project-info';
 import { Compiler } from '../../../src/compiler';
 
 /**
- * The `Compiler` gives TypeScript a file system that resolves relative paths against the project root, and not against
- * the working directory of the process. Watch mode of TypeScript 6 only calls `createDirectory`, `deleteFile` and
- * `getFileSize` of that file system from tools that jsii does not run (the language service and `tsc --build`), so
- * these tests call the file system of the compiler directly.
+ * TypeScript resolves the relative paths of a build against the project root, and not against the working directory
+ * of the process. On TypeScript 6, main's tests check the file system the `Compiler` gives to TypeScript. On
+ * TypeScript 7 there is no such object: the TypeScript 7 process reads and writes the files itself, started in the
+ * project root. So these tests build a project whose paths are relative, from a test whose working directory is
+ * elsewhere, and look where the files are.
  */
 
 let sourceDir: string;
-let system: Pick<Required<ts.System>, 'createDirectory' | 'deleteFile' | 'getFileSize'>;
 
 beforeEach(() => {
   sourceDir = mkdtempSync(join(tmpdir(), 'jsii-compiler-system-'));
-  const compiler = new Compiler({ projectInfo: makeProjectInfo(sourceDir, 'index.d.ts') });
-  // `system` is private, and used to compile.
-  system = (compiler as unknown as { system: typeof system }).system;
+  writeFileSync(join(sourceDir, 'README.md'), '# Test Package');
 });
 
 afterEach(() => {
   rmSync(sourceDir, { force: true, recursive: true });
 });
 
-test('createDirectory creates a relative directory below the project root', () => {
-  system.createDirectory('created');
+function compile(files: Record<string, string>) {
+  for (const [name, text] of Object.entries(files)) {
+    writeFileSync(join(sourceDir, name), text);
+  }
+  const compiler = new Compiler({
+    projectInfo: makeProjectInfo(sourceDir, 'created/index.d.ts', {
+      tsc: { outDir: 'created', rootDir: '.', inlineSourceMap: true, inlineSources: true },
+    }),
+  });
+  return compiler.emit();
+}
 
+test('createDirectory creates a relative directory below the project root', () => {
+  const result = compile({ 'index.ts': 'export class Marker {}' });
+
+  expect(result.emitSkipped).toBe(false);
   expect(existsSync(join(sourceDir, 'created'))).toBe(true);
   expect(existsSync(join(process.cwd(), 'created'))).toBe(false);
 });
 
+// TypeScript 7 does not delete files in a jsii build. The nearest is replacing an old output file.
 test('deleteFile deletes a relative file below the project root', () => {
-  writeFileSync(join(sourceDir, 'doomed.txt'), 'bye');
+  mkdirSync(join(sourceDir, 'created'));
+  writeFileSync(join(sourceDir, 'created', 'index.js'), 'stale');
 
-  system.deleteFile('doomed.txt');
+  compile({ 'index.ts': 'export class Marker {}' });
 
-  expect(existsSync(join(sourceDir, 'doomed.txt'))).toBe(false);
+  expect(readFileSync(join(sourceDir, 'created', 'index.js'), 'utf-8')).not.toContain('stale');
 });
 
+// TypeScript 7 reads the size of a file in its own process. The test reads a relative source file through it.
 test('getFileSize reads the size of a relative file below the project root', () => {
-  writeFileSync(join(sourceDir, 'sized.txt'), '12345');
+  const result = compile({ 'index.ts': "export * from './sized';", 'sized.ts': 'export class Sized {}' });
 
-  expect(system.getFileSize('sized.txt')).toBe(5);
+  expect(result.emitSkipped).toBe(false);
+  expect(existsSync(join(sourceDir, 'created', 'sized.js'))).toBe(true);
 });

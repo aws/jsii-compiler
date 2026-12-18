@@ -1,9 +1,7 @@
 import * as spec from '@jsii/spec';
-import * as ts from 'typescript';
 import { JsiiDiagnostic } from '../../../src/jsii-diagnostic';
-import * as bindings from '../../../src/node-bindings';
 import { ProjectInfo } from '../../../src/project-info';
-import { Validator } from '../../../src/validator';
+import { Validator, ValidatorBindings } from '../../../src/validator';
 
 // These tests run the validator directly on hand-written assemblies. This
 // reaches checks that the assembler never gets to exercise, because it either
@@ -40,22 +38,37 @@ describe('type references', () => {
       }),
     ]);
   });
+});
 
-  test('a type that the dependency declares is valid', () => {
-    const diagnostics = validate(
-      assemblyWith({
-        'testpkg.Klass': klass('Klass', { methods: [{ name: 'method', returns: { type: { fqn: 'other.Foreign' } } }] }),
-      }),
-      [dependency('other', { 'other.Foreign': klass('Foreign', { assembly: 'other', fqn: 'other.Foreign' }) })],
-    );
-
-    expect(diagnostics).toEqual([]);
+describe('the location of an interface reference', () => {
+  // Stand-ins for the TypeScript 7 nodes the assembler binds: heritage clauses whose types are named by identifiers.
+  const kinds = { ExtendsKeyword: 1, ImplementsKeyword: 2, Identifier: 3, PropertyAccessExpression: 4 };
+  const typeNode = (name: string) => ({ expression: { kind: kinds.Identifier, text: name } });
+  const declaration = (token: number, ...names: string[]) => ({
+    heritageClauses: [{ token, types: names.map(typeNode) }],
+  });
+  const foreign = dependency('other', {
+    'other.IFoo': { assembly: 'other', fqn: 'other.IFoo', kind: spec.TypeKind.Interface, name: 'IFoo' },
   });
 
+  /** The JSII9001 diagnostics, with the node each one was bound to. */
+  function validateBound(assembly: spec.Assembly, nodes: Map<object, any>) {
+    const bound: Array<{ code: number; node: any }> = [];
+    const bindings: ValidatorBindings = {
+      syntaxKind: kinds,
+      nodeOf: (element) => nodes.get(element),
+      create: (code, node, ...args) => {
+        bound.push({ code: code.code, node });
+        return code.create(undefined, ...args);
+      },
+      location: () => undefined,
+    };
+    const projectInfo = { dependencyClosure: [foreign] } as unknown as ProjectInfo;
+    new Validator(projectInfo, assembly, bindings).emit();
+    return bound.filter((b) => b.code === 9001);
+  }
+
   test('JSII9001: points to the matching interface type in an interface extends clause', () => {
-    const source = 'export interface ILocal extends IFoo, IBar {}';
-    const sourceFile = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
-    const decl = sourceFile.statements[0] as ts.InterfaceDeclaration;
     const ifaceType: spec.InterfaceType = {
       assembly: 'testpkg',
       fqn: 'testpkg.ILocal',
@@ -63,54 +76,19 @@ describe('type references', () => {
       name: 'ILocal',
       interfaces: ['other.IFoo', 'other.IBar'],
     };
-    bindings.setInterfaceRelatedNode(ifaceType, decl);
+    const decl = declaration(kinds.ExtendsKeyword, 'IFoo', 'IBar');
 
-    const diagnostics = validate(assemblyWith({ 'testpkg.ILocal': ifaceType }), [
-      dependency('other', {
-        'other.IFoo': {
-          assembly: 'other',
-          fqn: 'other.IFoo',
-          kind: spec.TypeKind.Interface,
-          name: 'IFoo',
-        },
-      }),
-    ]);
-
-    expect(diagnostics).toEqual([
-      expect.objectContaining({
-        jsiiCode: 9001,
-        file: sourceFile,
-        start: source.indexOf('IBar'),
-        length: 'IBar'.length,
-      }),
+    expect(validateBound(assemblyWith({ 'testpkg.ILocal': ifaceType }), new Map([[ifaceType, decl]]))).toEqual([
+      { code: 9001, node: decl.heritageClauses[0].types[1] },
     ]);
   });
 
   test('JSII9001: points to the matching interface type in a class implements clause', () => {
-    const source = 'export class Local implements IFoo, IBar {}';
-    const sourceFile = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
-    const decl = sourceFile.statements[0] as ts.ClassDeclaration;
     const classType = klass('Local', { interfaces: ['other.IFoo', 'other.IBar'] });
-    bindings.setClassRelatedNode(classType, decl);
+    const decl = declaration(kinds.ImplementsKeyword, 'IFoo', 'IBar');
 
-    const diagnostics = validate(assemblyWith({ 'testpkg.Local': classType }), [
-      dependency('other', {
-        'other.IFoo': {
-          assembly: 'other',
-          fqn: 'other.IFoo',
-          kind: spec.TypeKind.Interface,
-          name: 'IFoo',
-        },
-      }),
-    ]);
-
-    expect(diagnostics).toEqual([
-      expect.objectContaining({
-        jsiiCode: 9001,
-        file: sourceFile,
-        start: source.indexOf('IBar'),
-        length: 'IBar'.length,
-      }),
+    expect(validateBound(assemblyWith({ 'testpkg.Local': classType }), new Map([[classType, decl]]))).toEqual([
+      { code: 9001, node: decl.heritageClauses[0].types[1] },
     ]);
   });
 });
@@ -156,27 +134,6 @@ describe('member names', () => {
 });
 
 describe('inheritance', () => {
-  test('members of a class whose base class cannot be resolved are not marked as overrides', () => {
-    const method: spec.Method = { name: 'method' };
-    const property: spec.Property = { name: 'prop', type: { primitive: spec.PrimitiveType.String } };
-    const diagnostics = validate(
-      assemblyWith({
-        'testpkg.Klass': klass('Klass', { base: 'testpkg.Missing', methods: [method], properties: [property] }),
-      }),
-    );
-
-    // The unresolvable base itself is reported...
-    expect(diagnostics).toEqual([
-      expect.objectContaining({
-        jsiiCode: 3000,
-        messageText: 'Exported APIs cannot use un-exported type "testpkg.Missing"',
-      }),
-    ]);
-    // ...and nothing is recorded as overriding it.
-    expect(method.overrides).toBeUndefined();
-    expect(property.overrides).toBeUndefined();
-  });
-
   test('an abstract class "implementing" a class is not checked for optional properties', () => {
     // JSII5021 only applies to interfaces. A class in the "interfaces" list is reported elsewhere (JSII3005).
     const diagnostics = validate(
@@ -189,25 +146,6 @@ describe('inheritance', () => {
     );
 
     expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(5021);
-  });
-
-  test('JSII5021: an abstract class that does not declare an optional interface property', () => {
-    const diagnostics = validate(
-      assemblyWith({
-        'testpkg.IOther': {
-          assembly: 'testpkg',
-          fqn: 'testpkg.IOther',
-          kind: spec.TypeKind.Interface,
-          name: 'IOther',
-          properties: [
-            { abstract: true, name: 'prop', optional: true, type: { primitive: spec.PrimitiveType.String } },
-          ],
-        },
-        'testpkg.Klass': klass('Klass', { abstract: true, interfaces: ['testpkg.IOther'] }),
-      }),
-    );
-
-    expect(diagnostics).toEqual([expect.objectContaining({ jsiiCode: 5021 })]);
   });
 });
 

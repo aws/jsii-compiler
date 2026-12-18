@@ -1,12 +1,16 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
-import * as ts from 'typescript';
-import { NO_INPUT_ERROR_CODES, TypeScriptConfig, TypeScriptConfigValidationRuleSet } from '.';
+
+import { TypeScriptConfig, TypeScriptConfigValidationRuleSet } from '.';
+import { getLineAndCharacterOfPosition } from '../diagnostic';
 import { convertForJson } from './compiler-options';
-import { JsiiError } from '../utils';
+import { readTypeScriptConfigFile, TsconfigReadError } from './read';
 import generated from './rulesets/generated.public';
 import minimal from './rulesets/minimal.public';
 import strict from './rulesets/strict.public';
 import { Match, ObjectValidator, RuleDescription, RuleSet, RuleType, ValidationError, Violation } from './validator';
+import { JsiiError } from '../utils';
 
 const RuleSets: {
   [name in TypeScriptConfigValidationRuleSet]: RuleSet;
@@ -84,38 +88,59 @@ export function describeRuleSet(ruleSet: TypeScriptConfigValidationRuleSet): Rul
  * the compiler does, so validation behaves identically to a real compilation.
  *
  * @param configPath the path to the tsconfig file to read
- * @throws {@link JsiiError} if the file cannot be read or parsed
+ * @throws {@link JsiiError} if the file cannot be read or parsed, or if TypeScript reports errors for it (such as an
+ *         unknown option or a broken `extends`)
  * @returns the parsed TypeScript configuration
  */
 export function readTypeScriptConfig(configPath: string): TypeScriptConfig {
-  const absolutePath = path.resolve(configPath);
-  const { config, error } = ts.readConfigFile(absolutePath, ts.sys.readFile);
-  if (error) {
+  let result;
+  try {
+    result = readTypeScriptConfigFile(configPath);
+  } catch (e) {
+    if (e instanceof TsconfigReadError) {
+      // The message names the path as given.
+      throw new JsiiError(
+        `Failed to read tsconfig at "${configPath}": ${e.diagnostic.text ?? e.diagnostic.messageText}`,
+      );
+    }
+    throw e;
+  }
+  if (result.errors.length > 0) {
     throw new JsiiError(
-      `Failed to read tsconfig at "${configPath}": ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`,
+      `Failed to read tsconfig at "${configPath}":\n${formatDiagnostics(
+        result.errors,
+        path.dirname(path.resolve(configPath)),
+      )}`,
     );
   }
+  return result.config;
+}
 
-  const basePath = path.dirname(absolutePath);
-  const extended = ts.parseJsonConfigFileContent(config, ts.sys, basePath, undefined, absolutePath);
-  const errors = extended.errors.filter((d) => !NO_INPUT_ERROR_CODES.has(d.code));
-  if (errors.length > 0) {
-    throw new JsiiError(
-      `Failed to read tsconfig at "${configPath}":\n${ts.formatDiagnostics(errors, {
-        getCurrentDirectory: () => basePath,
-        getCanonicalFileName: (fileName) => fileName,
-        getNewLine: () => ts.sys.newLine,
-      })}`,
-    );
+/**
+ * Diagnostics of the TypeScript 7 API as TypeScript 6's `ts.formatDiagnostics` prints them, without color:
+ * `file(line,column): error TS1005: '}' expected.`, one per line, with the file relative to `basePath`.
+ */
+function formatDiagnostics(diagnostics: readonly any[], basePath: string): string {
+  const categories = ['warning', 'error', 'suggestion', 'message'];
+  return diagnostics
+    .map((d) => {
+      let where = '';
+      if (typeof d.fileName === 'string') {
+        const { line, character } = getLineAndCharacterOfPosition(readText(d.fileName), d.pos ?? 0);
+        where = `${path.relative(basePath, d.fileName)}(${line + 1},${character + 1}): `;
+      }
+      return `${where}${categories[d.category] ?? 'error'} TS${d.code}: ${d.text}${os.EOL}`;
+    })
+    .join('');
+}
+
+/** The text of a file, or an empty text when it cannot be read. */
+function readText(fileName: string): string {
+  try {
+    return fs.readFileSync(fileName, 'utf8');
+  } catch {
+    return '';
   }
-  // the tsconfig parser adds this in, but it is not an expected compilerOption
-  delete extended.options.configFilePath;
-
-  return {
-    compilerOptions: extended.options,
-    watchOptions: extended.watchOptions,
-    include: extended.fileNames,
-  };
 }
 
 /**

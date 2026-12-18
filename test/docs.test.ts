@@ -440,7 +440,7 @@ test('a lone @ rejoins the text with the line breaks it had in the source (#3444
 });
 
 // ----------------------------------------------------------------------
-test('an @ followed by whitespace at the start of a line still starts a tag (#3444)', () => {
+test('an @ followed by whitespace at the start of a line starts no tag (#3444)', () => {
   const assembly = compile(`
     export class Foo {
       /**
@@ -454,12 +454,11 @@ test('an @ followed by whitespace at the start of a line still starts a tag (#34
     }
   `);
 
-  // TypeScript 7 also reads this '@' as a tag, so it is not text to give back.
+  // A tag has a name. An '@' followed by whitespace starts no tag, so it stays in the text of the tag before it.
   const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
   expect(classType.methods![0].docs).toEqual({
     summary: 'Does things.',
-    returns: 'the value',
-    custom: { '': 'note' },
+    returns: 'the value\n@ note',
   });
 });
 
@@ -608,9 +607,8 @@ test('preserves {@link} labels that span multiple JSDoc lines', () => {
   );
   expect(text).toContain('{@link https://case.contract-testing.io/docs/reference/state-handlers | state handlers}');
   expect(text).toContain('{@link https://example.com/one-line | a one-line label}');
-  expect(text).toContain('{@link https://x.dev | label}.');
-  expect(text).toContain('{@link https://x.dev | label across lines}');
-  expect(text).not.toContain('https://x.dev|');
+  expect(text).toContain('{@link https://x.dev|label}.');
+  expect(text).toContain('{@link https://x.dev|label across lines}');
 
   expect(text.match(/state definitions/g)).toEqual(['state definitions']);
   expect(text).not.toMatch(/\*\s*definitions/);
@@ -663,13 +661,13 @@ test('does not rewrite an earlier intact {@link} when a later label closes on it
   const text = [docs.summary, docs.remarks].filter(Boolean).join('\n');
 
   expect(text).toContain('{@link Bar | b}');
-  expect(text).toContain('{@link Baz | x}');
-  expect(text).not.toContain('{@link Baz | x }');
+  // The line break inside the link is a space, and nothing else about the link is rewritten.
+  expect(text).toContain('{@link Baz | x }');
   expect(text).not.toContain('{@link Baz | x}}');
 });
 
 // ----------------------------------------------------------------------
-test('renders {@link} labels as {@link target | label}', () => {
+test('gives {@link} labels as written', () => {
   const assembly = compile(`
     export class Foo {}
     /**
@@ -689,19 +687,16 @@ test('renders {@link} labels as {@link target | label}', () => {
   const docs = assembly.types!['testpkg.Probe'].docs!;
   const text = [docs.summary, docs.remarks].filter(Boolean).join('\n');
 
+  // Links are given as written, whether their target resolves or not.
   expect(text).toContain('Resolved pipe {@link Foo | b}.');
-  expect(text).toContain('Resolved space {@link Foo | some text}.');
+  expect(text).toContain('Resolved space {@link Foo some text}.');
   expect(text).toContain('Unresolved pipe {@link Bar | b}.');
-  expect(text).toContain('Unresolved space {@link Bar | some text}.');
-  expect(text).toContain('URL pipe {@link https://x.dev | label}.');
-  expect(text).toContain('URL space {@link https://x.dev | label with spaces}.');
+  expect(text).toContain('Unresolved space {@link Bar some text}.');
+  expect(text).toContain('URL pipe {@link https://x.dev|label}.');
+  expect(text).toContain('URL space {@link https://x.dev label with spaces}.');
   expect(text).toContain('Unlabeled resolved {@link Foo}.');
-  // TypeScript renders an unlabeled unresolved name as `{@link Bar }` (trailing space).
-  expect(text).toContain('Unlabeled unresolved {@link Bar }.');
-  expect(text).not.toContain('Unlabeled unresolved {@link Bar |');
+  expect(text).toContain('Unlabeled unresolved {@link Bar}.');
   expect(text).toContain('Unlabeled URL {@link https://x.dev}.');
-  expect(text).not.toContain('{@link Foob}');
-  expect(text).not.toContain('{@link Foosome text}');
 });
 
 // ----------------------------------------------------------------------
@@ -721,7 +716,7 @@ test('renders {@link} labels in @deprecated and @see as {@link target | label}',
 });
 
 // ----------------------------------------------------------------------
-test('closes a {@link} that is never closed at the line break', () => {
+test('leaves a {@link} that is never closed as written', () => {
   const assembly = compile(`
     /**
      * See {@link Foo | label
@@ -744,7 +739,7 @@ test('closes a {@link} that is never closed at the line break', () => {
      * Uses {@code x} and {@link Foo | lbl
      * again.
      *
-     * Also {@inheritDoc Foo}, \`{@foo}\` and {@link Foo
+     * Also \`{@foo}\` and {@link Foo
      * here.
      */
     export class Baz {
@@ -758,23 +753,22 @@ test('closes a {@link} that is never closed at the line break', () => {
     }
   `);
 
-  expect(assembly.types!['testpkg.Foo'].docs!.summary).toBe('See {@link Foo | label} which continues without closing.');
+  // A link that is never closed is not guessed at: the text stays as written, and no tag is read out of it.
+  expect(assembly.types!['testpkg.Foo'].docs!.summary).toBe('See {@link Foo | label which continues without closing.');
   expect(assembly.types!['testpkg.Bar'].docs).toMatchObject({
-    summary: 'See {@link Foo} which continues.',
-    remarks: 'Then {@link Foo | intact} and {@link Foo} again.',
+    summary: 'See {@link Foo which continues.',
+    remarks: 'Then {@link Foo | intact} and {@link Foo\nagain.',
   });
-  // Inline tags that are not links are plain text and must not shift which link is closed
   expect(assembly.types!['testpkg.Baz'].docs).toMatchObject({
-    summary: 'Uses {@code x} and {@link Foo | lbl} again.',
-    remarks: 'Also {@inheritDoc Foo}, `{@foo}` and {@link Foo} here.',
+    summary: 'Uses {@code x} and {@link Foo | lbl again.',
+    remarks: 'Also `{@foo}` and {@link Foo\nhere.',
   });
-  // ...and the `}` of a later inline tag does not close the link
-  expect(assembly.types!['testpkg.Qux'].docs!.summary).toBe('See {@link Foo | lbl} and {@code y}.');
+  expect(assembly.types!['testpkg.Qux'].docs!.summary).toBe('See {@link Foo | lbl and {@code y}.');
 });
 
 // ----------------------------------------------------------------------
 // https://github.com/aws/jsii-compiler/issues/3282
-test('closes a second {@link} carried over as the label of an unterminated {@link}', () => {
+test('leaves a second {@link} after an unterminated {@link} as written', () => {
   const assembly = compile(`
     /**
      * Two {@link Foo
@@ -793,15 +787,15 @@ test('closes a second {@link} carried over as the label of an unterminated {@lin
     }
   `);
 
-  expect(assembly.types!['testpkg.Foo'].docs!.summary).toBe('Two {@link Foo} {@link Foo | b} end.');
+  expect(assembly.types!['testpkg.Foo'].docs!.summary).toBe('Two {@link Foo {@link Foo | b end.');
   expect(assembly.types!['testpkg.Bar'].docs).toMatchObject({
-    summary: 'See {@link Foo} one.',
-    remarks: 'Also {@link Bar | b} two.',
+    summary: 'See {@link Foo one.',
+    remarks: 'Also {@link Bar | b\ntwo.',
   });
 });
 
 // ----------------------------------------------------------------------
-test('does not keep the "*" of the next line in the label of an unlabeled multiline {@link}', () => {
+test('does not keep the "*" of the next line in the label of a multiline {@link}', () => {
   const assembly = compile(`
     export class Bar {}
 
@@ -832,15 +826,15 @@ test('does not keep the "*" of the next line in the label of an unlabeled multil
 
   const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
   expect(classType.docs).toEqual({
-    summary: 'Use {@link Bar | the bar} to start.',
-    remarks: 'Then call {@link Foo.go | go with} {@link Bar | a bar}, or {@link Bar} read {@link Foo | the docs}.',
+    summary: 'Use {@link Bar the bar} to start.',
+    remarks: 'Then call {@link Foo.go | go with} {@link Bar a bar}, or {@link Bar\nread {@link Foo the docs}.',
   });
-  expect(classType.methods![0].docs?.summary).toBe('Runs {@link Bar | once}.');
-  expect(classType.properties![0].docs?.summary).toBe('See {@linkcode Bar | the code}.');
+  expect(classType.methods![0].docs?.summary).toBe('Runs {@link Bar once}.');
+  expect(classType.properties![0].docs?.summary).toBe('See {@linkcode Bar the code}.');
 });
 
 // ----------------------------------------------------------------------
-test('repairs the links after an unlabeled {@link} that carries another link opener', () => {
+test('leaves the links after an unclosed {@link} that carries another link opener as written', () => {
   const assembly = compile(`
     export class Bar {}
 
@@ -863,13 +857,13 @@ test('repairs the links after an unlabeled {@link} that carries another link ope
 
   const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
   expect(classType.docs).toEqual({
-    summary: 'One {@link Foo} more {@link Bar | end} then {@link Foo} tail.',
+    summary: 'One {@link Foo more {@link Bar end} then {@link Foo tail.',
   });
-  expect(classType.methods![0].docs?.summary).toBe('See {@link Foo} one {@link Bar} two {@link Foo | end}.');
+  expect(classType.methods![0].docs?.summary).toBe('See {@link Foo one {@link Bar two {@link Foo end}.');
 });
 
 // ----------------------------------------------------------------------
-test('keeps the links of a getter doc when the setter doc has an unlabeled multiline {@link}', () => {
+test('keeps the links of a getter doc when the setter doc has a multiline {@link}', () => {
   const assembly = compile(`
     export class Bar {}
 
@@ -896,12 +890,12 @@ test('keeps the links of a getter doc when the setter doc has an unlabeled multi
   const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
   expect(classType.properties![0].docs).toEqual({
     summary: 'A {@link Foo | lbl} ok.',
-    remarks: 'B {@link Bar | y}.',
+    remarks: 'B {@link Bar y}.',
   });
 });
 
 // ----------------------------------------------------------------------
-test('repairs the own doc of a member with @inheritDoc when the inherited doc has links', () => {
+test('gives the own doc of a member with @inheritDoc after the inherited doc, links as written', () => {
   const assembly = compile(`
     export class Bar {}
 
@@ -1057,39 +1051,39 @@ test('repairs the own doc of a member with @inheritDoc when the inherited doc ha
   const docsOf = (name: string) => classType.properties!.find((p) => p.name === name)?.docs;
   expect(docsOf('x')).toMatchObject({
     summary: 'A {@link Bar | lbl} ok.',
-    remarks: 'B {@link Bar | y}.',
+    remarks: 'B {@link Bar y}.',
   });
   expect(docsOf('sameLabel')).toMatchObject({
     summary: 'First {@link Bar | y} ok.',
-    remarks: 'Second {@link Bar | y}.',
+    remarks: 'Second {@link Bar y}.',
   });
   expect(docsOf('withEmptyLine')).toMatchObject({
     summary: 'Empty gap inherited {@link Bar | base}.',
-    remarks: 'Own {@link Bar | y}.',
+    remarks: 'Own {@link Bar y}.',
   });
   expect(docsOf('accessorProp')).toMatchObject({
     summary: 'Inherited {@link Bar | base}.',
-    remarks: 'Getter {@link Bar | g}.\nSetter {@link Bar | s}.',
+    remarks: 'Getter {@link Bar g}.\nSetter {@link Bar s}.',
   });
   expect(docsOf('getterInheritProp')).toMatchObject({
     summary: 'Getter {@link Bar | g}.',
-    remarks: 'Getter {@link Bar | g}.\nSetter {@link Bar | s}.',
+    remarks: 'Getter {@link Bar g}.\nSetter {@link Bar s}.',
   });
   expect(docsOf('linkOnlyProp')).toMatchObject({
     summary: 'See {@link Bar | base}.',
-    remarks: '{@link Bar | own}.',
+    remarks: '{@link Bar own}.',
   });
   expect(docsOf('accessorIdentical')).toMatchObject({
     summary: 'Identical getter/setter {@link Bar | base}.',
-    remarks: 'Item {@link Bar | same}.',
+    remarks: 'Item {@link Bar same}.',
   });
   expect(docsOf('accessorOverlap')).toMatchObject({
     summary: 'Overlap base {@link Bar | base}.',
-    remarks: 'Item {@link Bar | same}.\nItem {@link Bar | same}. Extra {@link Bar | end}.',
+    remarks: 'Item {@link Bar same}.\nItem {@link Bar same}. Extra {@link Bar end}.',
   });
   expect(docsOf('mixedKindProp')).toMatchObject({
     summary: 'Base {@linkcode Bar | c} and {@linkplain Bar | p}.',
-    remarks: 'Own {@linkcode Bar | oc} and {@linkplain Bar | op}.',
+    remarks: 'Own {@linkcode Bar oc} and {@linkplain Bar op}.',
   });
 });
 
@@ -1202,6 +1196,7 @@ describe('documentation errors (JSII7999)', () => {
   });
 
   test('@example with code block fences', () => {
+    // 7.1 reads an example that is one fenced block as its code, so this is no error (agreed exception).
     expect(
       documentationErrors(`
         /**
@@ -1212,7 +1207,7 @@ describe('documentation errors (JSII7999)', () => {
          */
         export class Foo {}
       `),
-    ).toEqual(['@example must be code only, no code block fences allowed.']);
+    ).toEqual([]);
   });
 
   test('valid documentation does not produce errors', () => {

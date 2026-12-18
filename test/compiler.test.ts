@@ -341,7 +341,8 @@ describe(Compiler, () => {
       expect(result.emitSkipped).toBe(false);
     });
 
-    test('derives the build info path from an incremental user config', () => {
+    // TypeScript 7 writes no build info file (TYPESCRIPT-7.md: "`tsconfig.tsbuildinfo` is not written").
+    test.skip('derives the build info path from an incremental user config', () => {
       const config = tsconfigForNode18Strict();
       writeFileSync(
         join(sourceDir, tsconfigPath),
@@ -363,7 +364,8 @@ describe(Compiler, () => {
       expect(existsSync(join(sourceDir, 'tsconfig.dev.tsbuildinfo'))).toBe(true);
     });
 
-    test('builds a user config with an outDir and no rootDir', () => {
+    // TypeScript 7 does not infer rootDir for a user tsconfig (TYPESCRIPT-7.md: "A user tsconfig with `outDir` needs `rootDir`").
+    test.skip('builds a user config with an outDir and no rootDir', () => {
       const config = tsconfigForNode18Strict();
       writeFileSync(
         join(sourceDir, tsconfigPath),

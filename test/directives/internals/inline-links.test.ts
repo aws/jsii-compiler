@@ -1,6 +1,6 @@
 import * as ts from 'typescript';
 
-import { Directives } from '../../../src/directives';
+import { Directives, JSII_DIRECTIVES } from '../../../src/directives';
 
 describe('@jsii with inline {@link} tags in the comment', () => {
   function directivesOf(source: string) {
@@ -12,25 +12,24 @@ describe('@jsii with inline {@link} tags in the comment', () => {
     return { directives, messages };
   }
 
-  test('the text parts are still interpreted as directives', () => {
+  test('the directive is read from the text before a link', () => {
     const { directives, messages } = directivesOf(`/** @jsii ignore {@link Foo} */ export class Klass {}`);
 
     expect(directives.ignore).toBeTruthy();
-    // The link itself is not a valid directive
-    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "Foo:"')]);
+    expect(messages).toEqual([]);
   });
 
   test('a link with a name is reported as an unknown directive, including the link text', () => {
     const { directives, messages } = directivesOf(`/** @jsii {@link Foo some text} */ export class Klass {}`);
 
     expect(directives.ignore).toBeFalsy();
-    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "Foo: some text"')]);
+    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "{@link Foo some text}"')]);
   });
 
   test.each(['{@linkcode Foo some text}', '{@linkplain Foo some text}'])('%s is handled like {@link}', (link) => {
     const { messages } = directivesOf(`/** @jsii ${link} */ export class Klass {}`);
 
-    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "Foo: some text"')]);
+    expect(messages).toEqual([expect.stringContaining(`Unknown @jsii directive: "${link}"`)]);
   });
 
   test('suppress directives are still recognized next to a link', () => {
@@ -39,10 +38,29 @@ describe('@jsii with inline {@link} tags in the comment', () => {
     expect(directives.suppressions).toEqual(['JSII1234']);
   });
 
-  test('an empty link and blank text are ignored', () => {
+  test('a suppress directive keeps its reason and where it is written', () => {
+    const source = `/** @jsii suppress JSII5018 the name is intentional\n * @jsii suppress reserved-word */ export class Klass {}`;
+    const { directives } = directivesOf(source);
+
+    expect(directives.suppressionDirectives.map(({ code, reason }) => ({ code, reason }))).toEqual([
+      { code: 'JSII5018', reason: 'the name is intentional' },
+      { code: 'reserved-word', reason: undefined },
+    ]);
+    const { start, file } = directives.suppressionDirectives[0].location;
+    expect(file.text.slice(start, start + '@jsii suppress JSII5018'.length)).toBe('@jsii suppress JSII5018');
+  });
+
+  test('every directive in the list is read, and no other', () => {
+    for (const directive of Object.keys(JSII_DIRECTIVES)) {
+      expect(directivesOf(`/** @jsii ${directive} JSII5018 */ export class Klass {}`).messages).toEqual([]);
+    }
+    expect(directivesOf(`/** @jsii other */ export class Klass {}`).messages).toHaveLength(1);
+  });
+
+  test('an empty link is part of the text of the directive', () => {
     const { directives, messages } = directivesOf(`/** @jsii {@link } ignore */ export class Klass {}`);
 
-    expect(directives.ignore).toBeTruthy();
-    expect(messages).toEqual([]);
+    expect(directives.ignore).toBeFalsy();
+    expect(messages).toEqual([expect.stringContaining('Unknown @jsii directive: "{@link } ignore"')]);
   });
 });

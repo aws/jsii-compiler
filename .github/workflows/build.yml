@@ -25,16 +25,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           lfs: true
-      - name: Cache build outputs
-        id: cache_build_outputs
-        if: github.event_name == 'pull_request'
-        uses: actions/cache@v3
-        with:
-          key: build-outputs-${{ hashFiles('tsconfig.json', 'build-tools/**/*.ts', 'src/**/*.ts', 'package.json', 'yarn.lock') }}
-          path: |-
-            tsconfig.tsbuildinfo
-            lib/**/*
-          restore-keys: build-outputs-
       - name: Enable corepack
         id: enable_corepack
         run: corepack enable

@@ -59,17 +59,6 @@ export class BuildWorkflow {
         runsOn: ['ubuntu-latest'],
         steps: [
           github.WorkflowSteps.checkout({ with: { lfs: true } }),
-          {
-            name: 'Cache build outputs',
-            if: "github.event_name == 'pull_request'",
-            uses: 'actions/cache@v3',
-            with: {
-              'key':
-                "build-outputs-${{ hashFiles('tsconfig.json', 'build-tools/**/*.ts', 'src/**/*.ts', 'package.json', 'yarn.lock') }}",
-              'path': ['tsconfig.tsbuildinfo', 'lib/**/*'].join('\n'),
-              'restore-keys': 'build-outputs-',
-            },
-          },
           ...workflowSetup(project),
           {
             name: 'Compile',

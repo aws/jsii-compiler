@@ -70,4 +70,4 @@ jobs:
           git config user.email "github-actions@github.com"
       - name: Tag PreRelease
         id: tag_prerelease
-        run: yarn tag-release --idempotent --no-sign --push --prerelease=dev --release-line=6.0
+        run: yarn tag-release --idempotent --no-sign --push --prerelease=dev --release-line=7.1

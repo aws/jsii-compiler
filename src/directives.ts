@@ -1,5 +1,22 @@
-import * as ts from 'typescript';
-import { JsiiDiagnostic } from './jsii-diagnostic';
+import { DocTag, leadingDocComment, sourceTextOf } from './doc-comments';
+import { DiagnosticLocation, DiagnosticLocationFile, JsiiDiagnostic } from './jsii-diagnostic';
+
+/**
+ * The part of a TypeScript AST node that directives are read from. Both the
+ * nodes of the TypeScript 7 API and the nodes of the in-process TypeScript 6
+ * API (used by the tests) have this shape, so this module does not depend on
+ * either of them.
+ */
+export interface DirectiveNode {
+  getSourceFile(): { readonly fileName: string; readonly text?: string };
+}
+
+/** The directives of `@jsii <directive>` that `Directives` reads, with a line on what each does. */
+export const JSII_DIRECTIVES = {
+  ignore: 'Leave this declaration out of the jsii assembly.',
+  struct: 'Make this interface a struct (a data type), also when its name looks like a behavioral interface.',
+  suppress: 'Suppress a jsii warning on this declaration: `@jsii suppress <code or name> [reason]`.',
+} as const;
 
 /**
  * TSDoc-style directives that can be attached to a symbol.
@@ -12,7 +29,7 @@ export class Directives {
    * @param onDiagnostic a callback invoked whenever a diagnostic message is
    *                     emitted when parsing directives.
    */
-  public static of(node: ts.Node, onDiagnostic: (diag: JsiiDiagnostic) => void): Directives {
+  public static of(node: DirectiveNode, onDiagnostic: (diag: JsiiDiagnostic) => void): Directives {
     const found = Directives.#CACHE.get(node);
     if (found != null) {
       return found;
@@ -23,95 +40,82 @@ export class Directives {
     return directives;
   }
 
-  static readonly #CACHE = new WeakMap<ts.Node, Directives>();
+  static readonly #CACHE = new WeakMap<DirectiveNode, Directives>();
 
   /** Whether the node has the `@internal` JSDoc tag. */
-  public readonly tsInternal?: ts.JSDocTag;
+  public readonly tsInternal?: DocTag;
   /** Whether the node has the `@jsii ignore` directive set. */
-  public readonly ignore?: ts.JSDocComment | ts.JSDocTag;
+  public readonly ignore?: DocTag;
   /** Whether the node has the `@jsii struct` directive set. */
-  public readonly struct?: ts.JSDocComment | ts.JSDocTag;
+  public readonly struct?: DocTag;
   /** Suppression codes from `@jsii suppress <code>` directives. */
   public readonly suppressions: readonly string[] = [];
+  /** The `@jsii suppress <code> [reason]` directives, with where they are written. */
+  public readonly suppressionDirectives: readonly SuppressionDirective[] = [];
 
-  private constructor(node: ts.Node, onDiagnostic: (diag: JsiiDiagnostic) => void) {
+  private constructor(node: DirectiveNode, onDiagnostic: (diag: JsiiDiagnostic) => void) {
     const suppressions: string[] = [];
-    for (const tag of ts.getJSDocTags(node)) {
-      switch (tag.tagName.text) {
+    const suppressionDirectives: SuppressionDirective[] = [];
+    for (const tag of leadingDocComment(node)?.tags ?? []) {
+      switch (tag.name) {
         case 'internal':
           this.tsInternal ??= tag;
           break;
-        case 'jsii':
-          const comments = getComments(tag);
-          if (comments.length === 0) {
-            onDiagnostic(JsiiDiagnostic.JSII_2000_MISSING_DIRECTIVE_ARGUMENT.create(tag));
+        case 'jsii': {
+          const lines = tag.text.split(/[\n,]/).flatMap((line) => (line.trim() ? [line.trim()] : []));
+          if (lines.length === 0) {
+            onDiagnostic(JsiiDiagnostic.JSII_2000_MISSING_DIRECTIVE_ARGUMENT.create(locationOf(node, tag)));
             continue;
           }
-          for (const { text, jsdocNode } of comments) {
+          for (const text of lines) {
             const [subcommand, ...rest] = text.split(/\s+/);
-            switch (subcommand) {
+            switch (subcommand as keyof typeof JSII_DIRECTIVES) {
               case 'ignore':
-                this.ignore ??= jsdocNode;
+                this.ignore ??= tag;
                 break;
               case 'struct':
-                this.struct ??= jsdocNode;
+                this.struct ??= tag;
                 break;
               case 'suppress': {
-                const code = rest[0];
+                const [code, ...reason] = rest;
                 if (code) {
                   suppressions.push(code);
+                  suppressionDirectives.push({
+                    code,
+                    reason: reason.length > 0 ? reason.join(' ') : undefined,
+                    location: locationOf(node, tag),
+                  });
                 }
                 break;
               }
               default:
-                onDiagnostic(JsiiDiagnostic.JSII_2999_UNKNOWN_DIRECTIVE.create(jsdocNode, text));
+                onDiagnostic(JsiiDiagnostic.JSII_2999_UNKNOWN_DIRECTIVE.create(locationOf(node, tag), text));
                 break;
             }
           }
           break;
+        }
         default: // Ignore
       }
     }
     this.suppressions = suppressions;
+    this.suppressionDirectives = suppressionDirectives;
   }
 }
 
-function getComments(tag: ts.JSDocTag): Comment[] {
-  if (tag.comment == null) {
-    return [];
-  }
-
-  if (typeof tag.comment === 'string') {
-    const text = tag.comment.trim();
-    return text
-      ? text.split(/[\n,]/).flatMap((line) => {
-          line = line.trim();
-          return line ? [{ text: line, jsdocNode: tag }] : [];
-        })
-      : [];
-  }
-
-  // Possible per the type signature in the compiler, however not sure in which conditions.
-  return tag.comment.flatMap((jsdocNode): Comment[] => {
-    let text: string;
-    switch (jsdocNode.kind) {
-      case ts.SyntaxKind.JSDocText:
-        text = jsdocNode.text;
-        break;
-      case ts.SyntaxKind.JSDocLink:
-      case ts.SyntaxKind.JSDocLinkCode:
-      case ts.SyntaxKind.JSDocLinkPlain:
-        text = jsdocNode.name
-          ? `${jsdocNode.name.getText(jsdocNode.name.getSourceFile())}: ${jsdocNode.text}`
-          : jsdocNode.text;
-        break;
-    }
-    text = text.trim();
-    return text ? [{ text, jsdocNode }] : [];
-  });
+/** A `@jsii suppress <code> [reason]` directive. */
+export interface SuppressionDirective {
+  /** The code or name of the warnings it suppresses, as written. */
+  readonly code: string;
+  readonly reason?: string;
+  readonly location: DiagnosticLocation;
 }
 
-interface Comment {
-  readonly text: string;
-  readonly jsdocNode: ts.JSDocComment | ts.JSDocTag;
+function locationOf(node: DirectiveNode, tag: DocTag): DiagnosticLocation {
+  const sourceFile = node.getSourceFile();
+  return {
+    file: new DiagnosticLocationFile(sourceFile.fileName, sourceTextOf(sourceFile)),
+    start: tag.pos,
+    length: tag.end - tag.pos,
+  };
 }
