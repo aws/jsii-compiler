@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 import { compileJsiiForTest, normalizeConfigPath, sourceToAssemblyHelper, TestWorkspace } from '../src';
 import { captureOutput } from './output-helpers';
@@ -108,7 +109,9 @@ describe('TestWorkspace', () => {
     TestWorkspace.withWorkspace((workspace) => {
       workspace.addDependency(compileJsiiForTest('export class Klass {}', { packageJson: { name: 'dependency' } }));
 
-      expect(workspace.dependencyDir('dependency')).toBe(`${workspace.rootDirectory}/node_modules/dependency`);
+      expect(workspace.dependencyDir('dependency')).toBe(
+        path.join(workspace.rootDirectory, 'node_modules', 'dependency'),
+      );
     }));
 
   test('fails to locate a dependency that was not installed', () =>

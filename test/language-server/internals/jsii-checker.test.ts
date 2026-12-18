@@ -18,13 +18,15 @@ import {
 } from '../../../src/language-server/lsp-protocol';
 import { docTagEdit, fixAllAction, jsiiQuickFixes } from '../../../src/language-server/quick-fixes';
 import { loadProjectInfo } from '../../../src/project-info';
+import { posixPath } from '../../../src/utils';
 import { silencedWarnings } from '../../../src/warnings';
 
 let projectRoot: string;
 let file: string;
 
 beforeEach(() => {
-  projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-checker-')));
+  // The native real path, as TypeScript gives the files of dependencies (on Windows without 8.3 short names).
+  projectRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-checker-')));
   fs.writeFileSync(
     path.join(projectRoot, 'package.json'),
     JSON.stringify({
@@ -439,7 +441,7 @@ describe('the cache of the checks', () => {
   test('checks again the files edited while the server was down, and those that depend on them', async () => {
     fs.writeFileSync(fileOf('a.ts'), `export class Base {\n  public readonly size: number = 1;\n}\n${LOCAL}`);
     const { result, runs, changed } = await checkFromCache();
-    expect(changed).toEqual([fileOf('a.ts')]);
+    expect(changed).toEqual([posixPath(fileOf('a.ts'))]);
     expect(runs).toEqual(['partial']);
     expect([...result.values()].flat().map((d) => d.code)).toEqual(['JSII5018', 'JSII5004']);
   });
@@ -575,7 +577,7 @@ describe('a change of a declaration file outside the project', () => {
     const fresh = JsiiChecker.open(projectRoot);
     try {
       const changed = checker.seed(cache, await hashFiles(cache.files.map((f) => f.file)));
-      expect(changed).toEqual([depFile()]);
+      expect(changed).toEqual([posixPath(depFile())]);
       expect(checker.check({}, changed!)).toEqual(fresh.check({}, []));
     } finally {
       checker.close();

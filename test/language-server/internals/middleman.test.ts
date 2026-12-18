@@ -658,11 +658,12 @@ test('files outside the project, and projects without a jsii field, are not chec
   initialize(t, true);
   open(t, 'x', pathToFileURL(path.join(projectRoot, 'node_modules', 'dep', 'index.d.ts')).href);
   open(t, 'x', pathToFileURL(path.join(projectRoot, 'README.md')).href);
+  const elsewhere = pathToFileURL(path.resolve('/elsewhere.ts')).href;
   t.fromClient({
     method: 'textDocument/didChange',
-    params: { textDocument: { uri: 'file:///elsewhere.ts', version: 2 }, contentChanges: [{ text: 'y' }] },
+    params: { textDocument: { uri: elsewhere, version: 2 }, contentChanges: [{ text: 'y' }] },
   });
-  t.fromClient({ method: 'textDocument/didClose', params: { textDocument: { uri: 'file:///elsewhere.ts' } } });
+  t.fromClient({ method: 'textDocument/didClose', params: { textDocument: { uri: elsewhere } } });
   await tick();
   expect(t.checker.runs).toHaveLength(0);
 

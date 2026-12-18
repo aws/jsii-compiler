@@ -47,7 +47,11 @@ test('integration test', () => {
   rmSync(distPrivate, { force: true, recursive: true });
   mkdirSync(distPrivate, { recursive: true });
   for (const dir of [calcBaseOfBaseRoot, calcBaseRoot, calcLibRoot, calcRoot]) {
-    expect(spawnSync('npm', ['pack', `--pack-destination=${distPrivate}`, dir]).status).toBe(0);
+    // On Windows, npm is a .cmd script, which Node.js only runs in a shell.
+    const pack = spawnSync('npm', ['pack', `--pack-destination=${distPrivate}`, dir], {
+      shell: process.platform === 'win32',
+    });
+    expect(pack.status).toBe(0);
   }
 }, 120_000);
 

@@ -75,6 +75,7 @@
       "steps": [
         {
           "execArgs": [
+            "node",
             "node_modules/@typescript/native/bin/tsc",
             "--build"
           ]
@@ -87,6 +88,7 @@
       "steps": [
         {
           "execArgs": [
+            "node",
             "node_modules/@typescript/native/bin/tsc",
             "--noEmit",
             "-p",
@@ -253,6 +255,7 @@
         {
           "name": "Type-check the test suite",
           "execArgs": [
+            "node",
             "node_modules/@typescript/native/bin/tsc",
             "--noEmit",
             "-p",
@@ -351,6 +354,7 @@
       "steps": [
         {
           "execArgs": [
+            "node",
             "node_modules/@typescript/native/bin/tsc",
             "--build",
             "-w"

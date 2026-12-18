@@ -15,7 +15,7 @@ import { Compiler, CompilerOptions } from './compiler';
 import { Diagnostic, DiagnosticCategory } from './diagnostic';
 
 import { loadProjectInfo, ProjectInfo } from './project-info';
-import { formatDiagnostic, JsiiError } from './utils';
+import { formatDiagnostic, JsiiError, posixPath } from './utils';
 
 /**
  * A set of source files for `sourceToAssemblyHelper`, at least containing 'index.ts'
@@ -133,119 +133,108 @@ export function compileJsiiForTest<O extends TestCompilationOptions>(
     source = { 'index.ts': source };
   }
 
-  const inSomeLocation =
-    isOptionsObject(options) && options.compilationDirectory ? inOtherDir(options.compilationDirectory) : inTempDir;
-
-  // Easiest way to get the source into the compiler is to write it to disk somewhere.
-  // I guess we could make an in-memory compiler host but that seems like work...
-  return inSomeLocation(() => {
-    for (const [fileName, content] of Object.entries(source)) {
-      fs.mkdirSync(path.dirname(fileName), { recursive: true });
-      fs.writeFileSync(fileName, content, { encoding: 'utf-8' });
+  // The files are written to a directory, and the compiler builds the project there. This doesn't change the current
+  // directory: processes the compiler starts would inherit it, and Windows can't remove a directory that is the
+  // current directory of a running process.
+  const compilationDirectory = isOptionsObject(options) ? options.compilationDirectory : undefined;
+  const dir = compilationDirectory ?? fs.mkdtempSync(path.join(os.tmpdir(), 'jsii'));
+  try {
+    // The real path, as TypeScript gives the paths of the files (no symlinks, and no 8.3 short names on Windows).
+    return compileInDirectory(fs.realpathSync.native(dir), source, options, compilerOptions);
+  } finally {
+    if (compilationDirectory == null) {
+      fs.rmSync(dir, { force: true, recursive: true });
     }
-    const { projectInfo, packageJson } = makeProjectInfo(
-      'index.ts',
-      typeof options === 'function'
-        ? options
-        : (pi) => {
-            Object.assign(pi, options?.packageJson ?? options?.projectInfo ?? {});
-          },
-    );
-    const compiler = new Compiler({
-      projectInfo,
-      ...compilerOptions,
-    });
-    const emitResult = compiler.emit();
+  }
+}
 
-    const errors = emitResult.diagnostics.filter((d) => d.category === DiagnosticCategory.Error);
+function compileInDirectory<O extends TestCompilationOptions>(
+  dir: string,
+  source: { 'index.ts': string; [name: string]: string },
+  options?: O | ((obj: PackageJson) => void),
+  compilerOptions?: Omit<CompilerOptions, 'projectInfo' | 'watch'>,
+): ResultOrSuccess<O> {
+  for (const [fileName, content] of Object.entries(source)) {
+    fs.mkdirSync(path.join(dir, path.dirname(fileName)), { recursive: true });
+    fs.writeFileSync(path.join(dir, fileName), content, { encoding: 'utf-8' });
+  }
+  const { projectInfo, packageJson } = makeProjectInfo(
+    dir,
+    'index.ts',
+    typeof options === 'function'
+      ? options
+      : (pi) => {
+          Object.assign(pi, options?.packageJson ?? options?.projectInfo ?? {});
+        },
+  );
+  const compiler = new Compiler({
+    projectInfo,
+    ...compilerOptions,
+  });
+  const emitResult = compiler.emit();
 
-    if (typeof options !== 'object' || !options?.captureDiagnostics) {
-      for (const error of errors) {
-        console.error(formatDiagnostic(error, projectInfo.projectRoot));
-        // logDiagnostic() doesn't work out of the box, so console.error() it is.
-      }
+  const errors = emitResult.diagnostics.filter((d) => d.category === DiagnosticCategory.Error);
+
+  if (typeof options !== 'object' || !options?.captureDiagnostics) {
+    for (const error of errors) {
+      console.error(formatDiagnostic(error, projectInfo.projectRoot));
+      // logDiagnostic() doesn't work out of the box, so console.error() it is.
     }
+  }
 
-    if (errors.length > 0 || emitResult.emitSkipped) {
-      if (typeof options === 'object' && options?.captureDiagnostics) {
-        return {
-          type: 'failure',
-          diagnostics: emitResult.diagnostics,
-        } satisfies HelperCompilationFailure;
-      }
-      throw new JsiiError('There were compiler errors');
+  if (errors.length > 0 || emitResult.emitSkipped) {
+    if (typeof options === 'object' && options?.captureDiagnostics) {
+      return {
+        type: 'failure',
+        diagnostics: emitResult.diagnostics,
+      } satisfies HelperCompilationFailure as ResultOrSuccess<O>;
     }
+    throw new JsiiError('There were compiler errors');
+  }
 
-    const assembly = loadAssemblyFromPath(process.cwd(), false, ASSEMBLY_FEATURES_SUPPORTED);
-    const files: Record<string, string> = {};
+  const assembly = loadAssemblyFromPath(dir, false, ASSEMBLY_FEATURES_SUPPORTED);
+  const files: Record<string, string> = {};
+  const read = (fileName: string) => fs.readFileSync(path.join(dir, fileName), { encoding: 'utf-8' });
 
-    for (const filename of Object.keys(source)) {
-      if (filename.endsWith('.d.ts')) {
-        // Declaration sources are not emitted. Return them as-is, next to the emitted
-        // declarations that import them, so addDependency() installs them too.
-        const declFile = projectInfo.tsc?.outDir ? path.join(projectInfo.tsc.outDir, filename) : filename;
-        files[declFile] = source[filename];
-        continue;
-      }
-
-      let jsFile = filename.replace(/\.ts$/, '.js');
-      let dtsFile = filename.replace(/\.ts$/, '.d.ts');
-      if (projectInfo.tsc?.outDir && filename !== 'README.md') {
-        jsFile = path.join(projectInfo.tsc.outDir, jsFile);
-        dtsFile = path.join(projectInfo.tsc.outDir, dtsFile);
-      }
-
-      // eslint-disable-next-line no-await-in-loop
-      files[jsFile] = fs.readFileSync(jsFile, { encoding: 'utf-8' });
-      // eslint-disable-next-line no-await-in-loop
-      files[dtsFile] = fs.readFileSync(dtsFile, { encoding: 'utf-8' });
-
-      const warningsFileName = '.warnings.jsii.js';
-      if (fs.existsSync(warningsFileName)) {
-        // eslint-disable-next-line no-await-in-loop
-        files[warningsFileName] = fs.readFileSync(warningsFileName, {
-          encoding: 'utf-8',
-        });
-      }
+  // The files are named with `/` separators, as in the source.
+  for (const filename of Object.keys(source)) {
+    if (filename.endsWith('.d.ts')) {
+      // Declaration sources are not emitted. Return them as-is, next to the emitted
+      // declarations that import them, so addDependency() installs them too.
+      const declFile = projectInfo.tsc?.outDir ? path.posix.join(projectInfo.tsc.outDir, filename) : filename;
+      files[declFile] = source[filename];
+      continue;
     }
 
-    return {
-      type: 'success',
-      assembly,
-      files,
-      packageJson,
-      compressAssembly: isOptionsObject(options) && options.compressAssembly ? true : false,
-      diagnostics: emitResult.diagnostics,
-    } satisfies HelperCompilationResult;
-  }) as ResultOrSuccess<O>;
+    let jsFile = filename.replace(/\.ts$/, '.js');
+    let dtsFile = filename.replace(/\.ts$/, '.d.ts');
+    if (projectInfo.tsc?.outDir && filename !== 'README.md') {
+      jsFile = path.posix.join(projectInfo.tsc.outDir, jsFile);
+      dtsFile = path.posix.join(projectInfo.tsc.outDir, dtsFile);
+    }
+
+    files[jsFile] = read(jsFile);
+    files[dtsFile] = read(dtsFile);
+
+    const warningsFileName = '.warnings.jsii.js';
+    if (fs.existsSync(path.join(dir, warningsFileName))) {
+      files[warningsFileName] = read(warningsFileName);
+    }
+  }
+
+  return {
+    type: 'success',
+    assembly,
+    files,
+    packageJson,
+    compressAssembly: isOptionsObject(options) && options.compressAssembly ? true : false,
+    diagnostics: emitResult.diagnostics,
+  } satisfies HelperCompilationResult as ResultOrSuccess<O>;
 }
 
 type ResultOrSuccess<O extends TestCompilationOptions> = O['captureDiagnostics'] extends true
   ? HelperCompilationOut
   : HelperCompilationResult;
-
-function inTempDir<T>(block: () => T): T {
-  const origDir = process.cwd();
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsii'));
-  process.chdir(tmpDir);
-  const ret = block();
-  process.chdir(origDir);
-  fs.rmSync(tmpDir, { force: true, recursive: true });
-  return ret;
-}
-
-function inOtherDir(dir: string) {
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-constraint
-  return <T extends unknown>(block: () => T): T => {
-    const origDir = process.cwd();
-    process.chdir(dir);
-    try {
-      return block();
-    } finally {
-      process.chdir(origDir);
-    }
-  };
-}
 
 /**
  * Obtain project info so we can call the compiler
@@ -257,6 +246,7 @@ function inOtherDir(dir: string) {
  * then calling the same functions as the CLI would.
  */
 function makeProjectInfo(
+  dir: string,
   types: string,
   cb?: (obj: PackageJson) => void,
 ): { projectInfo: ProjectInfo; packageJson: PackageJson } {
@@ -276,12 +266,12 @@ function makeProjectInfo(
   }
 
   fs.writeFileSync(
-    'package.json',
+    path.join(dir, 'package.json'),
     JSON.stringify(packageJson, (_: string, v: any) => v, 2),
     'utf-8',
   );
 
-  const projectInfo = loadProjectInfo(path.resolve(process.cwd(), '.'));
+  const projectInfo = loadProjectInfo(path.resolve(dir));
   return { projectInfo, packageJson };
 }
 
@@ -425,5 +415,5 @@ export function normalizeConfigPath(root: string, pathToNormalize?: string): str
   if (pathToNormalize == null || !path.isAbsolute(pathToNormalize)) {
     return pathToNormalize;
   }
-  return path.relative(root, pathToNormalize);
+  return posixPath(path.relative(root, pathToNormalize));
 }

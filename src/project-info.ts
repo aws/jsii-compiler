@@ -11,7 +11,7 @@ import { ASSEMBLY_FEATURES_SUPPORTED } from './helpers';
 import { JsiiDiagnostic } from './jsii-diagnostic';
 import { JAVA_RESERVED } from './reserved-words';
 import { TypeScriptConfigValidationRuleSet } from './tsconfig';
-import { JsiiError, parsePerson, parseRepository } from './utils';
+import { JsiiError, parsePerson, parseRepository, relativeRealPath } from './utils';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports
 const spdx: Set<string> = require('spdx-license-list/simple');
@@ -166,6 +166,13 @@ export interface PackageJson {
   readonly [key: string]: unknown;
 }
 
+function relativeToProject(projectRoot: string, dir: string | undefined): string | undefined {
+  if (dir == null || !path.isAbsolute(dir)) {
+    return dir;
+  }
+  return relativeRealPath(projectRoot, dir) || '.';
+}
+
 export function loadProjectInfo(projectRoot: string): ProjectInfo {
   const packageJsonPath = path.join(projectRoot, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -258,8 +265,10 @@ export function loadProjectInfo(projectRoot: string): ProjectInfo {
     excludeTypescript: pkg.jsii?.excludeTypescript ?? [],
     projectReferences: pkg.jsii?.projectReferences,
     tsc: {
-      outDir: pkg.jsii?.tsc?.outDir,
-      rootDir: pkg.jsii?.tsc?.rootDir,
+      // An absolute outDir or rootDir is made relative to the project root (as real paths), so that the generated
+      // tsconfig, the program's files and the assembly all agree on one spelling of the package's directory.
+      outDir: relativeToProject(projectRoot, pkg.jsii?.tsc?.outDir),
+      rootDir: relativeToProject(projectRoot, pkg.jsii?.tsc?.rootDir),
       paths: pkg.jsii?.tsc?.paths,
       forceConsistentCasingInFileNames: pkg.jsii?.tsc?.forceConsistentCasingInFileNames,
       noImplicitOverride: pkg.jsii?.tsc?.noImplicitOverride,

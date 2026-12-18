@@ -142,7 +142,7 @@ describe('the generated tsconfig', () => {
   });
 
   test.each([
-    { sources: '.', rootDir: undefined, advice: `Set it to "${join('dist', 'index.d.ts')}"` },
+    { sources: '.', rootDir: undefined, advice: 'Set it to "dist/index.d.ts"' },
     { sources: 'lib', rootDir: 'lib', advice: 'Point "types" and "main" at the compiled files' },
   ])('reports "types" outside of outDir (sources in $sources)', async ({ sources, rootDir, advice }) => {
     const { dir, result } = await cli(
@@ -601,7 +601,7 @@ function expectedTypeScriptConfig() {
       types: ['*'],
     },
     exclude: ['node_modules'],
-    include: [join('**', '*.ts')],
+    include: ['**/*.ts'],
   };
 }
 
