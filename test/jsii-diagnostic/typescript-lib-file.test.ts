@@ -1,4 +1,4 @@
-import { DiagnosticLocationFile, JsiiDiagnostic } from '../../../src/jsii-diagnostic';
+import { DiagnosticLocationFile, JsiiDiagnostic } from '../../src/jsii-diagnostic';
 
 describe('related information in the TypeScript lib files', () => {
   const at = (fileName: string, isDefaultLibrary: boolean) => ({

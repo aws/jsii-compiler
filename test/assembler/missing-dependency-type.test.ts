@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { compileJsiiForTest, TestWorkspace } from '../../../src/helpers';
+import { compileJsiiForTest, TestWorkspace } from '../../src/helpers';
 
 // A dependency whose assembly does not have a type its declarations export. The assembly of a dependency is trusted
 // input, so this only happens with a broken one; the diagnostics are those of main.

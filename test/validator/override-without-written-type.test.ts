@@ -1,4 +1,4 @@
-import { compileJsiiForTest, JsiiDiagnostic } from '../../../src';
+import { compileJsiiForTest, JsiiDiagnostic } from '../../src';
 
 jest.setTimeout(60_000);
 

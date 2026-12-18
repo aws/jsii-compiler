@@ -1,4 +1,4 @@
-import { compileJsiiForTest } from '../../../src';
+import { compileJsiiForTest } from '../../src';
 
 // The `.d.ts` side of --strip-deprecated: the paths the behavior tests do not reach.
 

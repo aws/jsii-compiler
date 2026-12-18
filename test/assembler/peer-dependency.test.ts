@@ -1,6 +1,6 @@
 import * as spec from '@jsii/spec';
 
-import { compileJsiiForTest, TestWorkspace } from '../../../src/helpers';
+import { compileJsiiForTest, TestWorkspace } from '../../src/helpers';
 
 // JSII0005 at the declaration of a dependency's class or enum, which the behavior tests do not reach.
 describe('JSII0005 (missing peer dependency)', () => {

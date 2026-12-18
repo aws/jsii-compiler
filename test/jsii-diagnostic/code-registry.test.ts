@@ -1,5 +1,5 @@
-import { DiagnosticCategory } from '../../../src/diagnostic';
-import { Code, configureCategories, JsiiDiagnostic } from '../../../src/jsii-diagnostic';
+import { DiagnosticCategory } from '../../src/diagnostic';
+import { Code, configureCategories, JsiiDiagnostic } from '../../src/jsii-diagnostic';
 
 describe('Code registration', () => {
   test('rejects a duplicate code', () => {
