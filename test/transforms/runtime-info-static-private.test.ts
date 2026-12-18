@@ -1,4 +1,4 @@
-import { compileJsiiForTest } from '../../../src';
+import { compileJsiiForTest } from '../../src';
 
 // Before ES2022 (and with `useDefineForClassFields: false`), the rtti temporary is named together with the emit's
 // own temporaries. A static private member makes the emit alias the class (`_a = Foo`) and declare temporaries in the

@@ -4,12 +4,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { encodeMessage, LspMessage, MessageReader } from '../../../src/language-server/lsp-protocol';
+import { encodeMessage, LspMessage, MessageReader } from '../../src/language-server/lsp-protocol';
 
 // These tests start `tsdk/tsgo` as an editor does, on a small jsii project, and talk to it over stdio.
 
-const TSGO = path.resolve(__dirname, '../../../tsdk/tsgo');
-const JSII = path.resolve(__dirname, '../../../bin/jsii');
+const TSGO = path.resolve(__dirname, '../../tsdk/tsgo');
+const JSII = path.resolve(__dirname, '../../bin/jsii');
 
 jest.setTimeout(60_000);
 

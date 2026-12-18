@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Assembly } from '@jsii/spec';
 
-import { SymbolIdChecker, symbolIdentifier, SymbolIdSymbol } from '../../../src/common/symbol-id';
+import { SymbolIdChecker, symbolIdentifier, SymbolIdSymbol } from '../../src/common/symbol-id';
 
 // `symbolIdentifier` only reads the symbol flags and two checker methods, so the TypeScript 7 checker can drive it.
 describe('symbolIdentifier with a structural checker', () => {

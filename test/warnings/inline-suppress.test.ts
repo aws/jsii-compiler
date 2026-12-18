@@ -1,5 +1,5 @@
-import { compileJsiiForTest, JsiiDiagnostic } from '../../../src';
-import { silencedWarnings } from '../../../src/warnings';
+import { compileJsiiForTest, JsiiDiagnostic } from '../../src';
+import { silencedWarnings } from '../../src/warnings';
 
 afterEach(() => {
   silencedWarnings.clear();
