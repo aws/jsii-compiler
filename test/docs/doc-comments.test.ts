@@ -41,9 +41,9 @@ test('reads tags that TSDoc does not know, in any case', () => {
 });
 
 test('a lone @ and an @ in a word are text (#3444)', () => {
-  const { docs } = docsOf('/**\n * Mail me@example.com or use @ alone.\n * @returns the value @ the end\n */');
+  const { docs } = docsOf('/**\n * Mail me@amazon.com or use @ alone.\n * @returns the value @ the end\n */');
 
-  expect(docs).toEqual({ summary: 'Mail me@example.com or use @ alone.', returns: 'the value @ the end' });
+  expect(docs).toEqual({ summary: 'Mail me@amazon.com or use @ alone.', returns: 'the value @ the end' });
 });
 
 test('an @ in a code span is text (#3459)', () => {
@@ -54,10 +54,10 @@ test('an @ in a code span is text (#3459)', () => {
 
 test('the margin of a multiline link is not part of its label (#3465)', () => {
   const { docs } = docsOf(
-    '/**\n * See {@link https://example.com | a label\n * that goes on\n * and on} for more.\n */',
+    '/**\n * See {@link https://aws.amazon.com | a label\n * that goes on\n * and on} for more.\n */',
   );
 
-  expect(docs?.summary).toBe('See {@link https://example.com | a label that goes on and on} for more.');
+  expect(docs?.summary).toBe('See {@link https://aws.amazon.com | a label that goes on and on} for more.');
 });
 
 test('a link that is never closed in a tag stays as written', () => {
