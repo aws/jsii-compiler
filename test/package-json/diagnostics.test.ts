@@ -31,6 +31,9 @@ async function build(pkgJson: Record<string, unknown>, files: Record<string, str
   return { ...(await runCli(dir, ...args)), dir };
 }
 
+/** A peer dependency on "dependency" with no devDependency on it, which jsii reports as JSII0006. */
+const PEER = { dependencies: { dependency: '^0.0.1' }, peerDependencies: { dependency: '^0.0.1' } };
+
 describe('jsii.diagnostics', () => {
   test('sets the category of a diagnostic, in any case', async () => {
     const result = await build({
@@ -66,8 +69,6 @@ describe('jsii.diagnostics', () => {
   });
 
   test('applies to JSII0006 when raised to error, failing the build', async () => {
-    const PEER = { dependencies: { dependency: '^0.0.1' }, peerDependencies: { dependency: '^0.0.1' } };
-
     const result = await build({ ...PEER, jsii: { targets: {}, diagnostics: { JSII0006: 'error' } } });
 
     expect(result.exitCode).toBe(1);
@@ -78,8 +79,6 @@ describe('jsii.diagnostics', () => {
   });
 
   test.each(['suggestion', 'message'])('applies to JSII0006 when lowered to %s', async (category) => {
-    const PEER = { dependencies: { dependency: '^0.0.1' }, peerDependencies: { dependency: '^0.0.1' } };
-
     const failing = await build(PEER, {}, '--fail-on-warnings');
     const result = await build(
       { ...PEER, jsii: { targets: {}, diagnostics: { 'metadata/missing-dev-dependency': category } } },
@@ -106,8 +105,6 @@ describe('jsii.diagnostics', () => {
 });
 
 describe('peer dependencies', () => {
-  const PEER = { dependencies: { dependency: '^0.0.1' }, peerDependencies: { dependency: '^0.0.1' } };
-
   test('a dependency does not have to be a peer dependency', async () => {
     const result = await build({ dependencies: { dependency: '^0.0.1' } });
 
@@ -132,5 +129,16 @@ describe('peer dependencies', () => {
 
     expect(result.exitCode).toBeUndefined();
     expect(result.stdout).not.toContain('JSII0006');
+  });
+
+  test('a JSII0006 silenced with --silence-warnings does not fail the build with --fail-on-warnings', async () => {
+    const failing = await build(PEER, {}, '--fail-on-warnings');
+    const result = await build(PEER, {}, '--fail-on-warnings', '--silence-warnings', 'JSII0006');
+
+    expect(failing.exitCode).toBe(1);
+    expect(result.exitCode).toBeUndefined();
+    expect(result.stdout).not.toContain('warning JSII0006');
+    expect(result.stdout).toContain('Warnings: 0 (+1 silenced)');
+    expect(fs.existsSync(path.join(result.dir, SPEC_FILE_NAME))).toBe(true);
   });
 });

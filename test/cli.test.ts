@@ -393,6 +393,20 @@ describe('jsii compile', () => {
         expect(result.stdout).not.toContain('warning JSII4009');
         expect(result.stdout).toContain('Warnings: 0 (+1 silenced)');
       });
+
+      test('fails the build when jsii.diagnostics makes it an error', async () => {
+        const dir = project(
+          { 'tsconfig.dev.json': JSON.stringify(userTsconfig()) },
+          { jsii: { targets: {}, diagnostics: { JSII4009: 'error' } } },
+        );
+
+        const result = await runCli(dir, '--tsconfig', 'tsconfig.dev.json', '--validate-tsconfig', 'off');
+
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toContain('error JSII4009');
+        expect(result.stdout).toContain('Failed with errors');
+        expect(fs.existsSync(path.join(dir, SPEC_FILE_NAME))).toBe(false);
+      });
     });
 
     test('--validate-tsconfig selects the rule set', async () => {
