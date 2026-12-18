@@ -1,3 +1,5 @@
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DiagnosticCategory } from '../../../src/diagnostic';
 import { DiagnosticLocationFile, JsiiDiagnostic } from '../../../src/jsii-diagnostic';
 import {
@@ -75,14 +77,17 @@ describe('positions', () => {
 });
 
 describe('toLspDiagnostic', () => {
-  const file = new DiagnosticLocationFile('/project/index.ts', 'export class A {\n  public default = 1;\n}\n');
+  // An absolute path on every platform (with a drive letter on Windows), and its URI.
+  const fileName = path.resolve('/project/index.ts');
+  const fileUri = pathToFileURL(fileName).href;
+  const file = new DiagnosticLocationFile(fileName, 'export class A {\n  public default = 1;\n}\n');
 
   test('has the range, the severity, the JSII code and the related information', () => {
     const diagnostic = JsiiDiagnostic.JSII_5018_RESERVED_WORD.create({ file, start: 26, length: 7 }, 'default', [
       'C#',
     ]).addRelatedInformation({ file, start: 13, length: 1 }, 'The class');
     expect(toLspDiagnostic(diagnostic)).toEqual({
-      uri: 'file:///project/index.ts',
+      uri: fileUri,
       diagnostic: {
         range: { start: { line: 1, character: 9 }, end: { line: 1, character: 16 } },
         severity: 2,
@@ -92,7 +97,7 @@ describe('toLspDiagnostic', () => {
         relatedInformation: [
           {
             location: {
-              uri: 'file:///project/index.ts',
+              uri: fileUri,
               range: { start: { line: 0, character: 13 }, end: { line: 0, character: 14 } },
             },
             message: 'The class',

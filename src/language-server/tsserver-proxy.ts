@@ -51,8 +51,14 @@ interface Location {
 
 export class TsServerProxy {
   private readonly items: JsiiItems;
-  /** The semantic diagnostics TypeScript sent last for each open file, by file name. */
-  private readonly typeScriptDiagnostics = new Map<string, unknown[]>();
+  /**
+   * The semantic diagnostics TypeScript sent last for each open file, by its URI, with the file name as TypeScript
+   * gave it. TypeScript gives file names with `/` separators, also on Windows, so they are compared as URIs.
+   */
+  private readonly typeScriptDiagnostics = new Map<
+    string,
+    { readonly file: string; readonly diagnostics: unknown[] }
+  >();
   /** The `semanticDiagnosticsSync` requests that wait for TypeScript's answer, with the file they ask about. */
   private readonly syncRequests = new Map<number, string>();
   /** A version for each open file, which the tsserver protocol does not have. */
@@ -141,14 +147,14 @@ export class TsServerProxy {
 
   private closed(file: string) {
     this.versions.delete(file);
-    this.typeScriptDiagnostics.delete(file);
+    this.typeScriptDiagnostics.delete(uriOf(file));
     this.items.documentClosed(uriOf(file));
   }
 
   private fromServer(message: TsServerMessage) {
     if (message.type === 'event' && message.event === 'semanticDiag' && message.body?.file != null) {
       const file: string = message.body.file;
-      this.typeScriptDiagnostics.set(file, message.body.diagnostics ?? []);
+      this.typeScriptDiagnostics.set(uriOf(file), { file, diagnostics: message.body.diagnostics ?? [] });
       this.options.client.send(this.semanticDiagEvent(message, file));
       return;
     }
@@ -164,7 +170,10 @@ export class TsServerProxy {
   }
 
   private semanticDiagEvent(event: TsServerMessage, file: string): TsServerMessage {
-    const diagnostics = [...(this.typeScriptDiagnostics.get(file) ?? []), ...this.jsiiDiagnosticsOf(file)];
+    const diagnostics = [
+      ...(this.typeScriptDiagnostics.get(uriOf(file))?.diagnostics ?? []),
+      ...this.jsiiDiagnosticsOf(file),
+    ];
     return { ...event, body: { ...event.body, file, diagnostics } };
   }
 
@@ -178,8 +187,8 @@ export class TsServerProxy {
    */
   private showChangedUris(uris: readonly string[]) {
     for (const uri of uris) {
-      const file = uri.startsWith('file:') ? fileURLToPath(uri) : undefined;
-      if (file != null && this.typeScriptDiagnostics.has(file)) {
+      const file = this.typeScriptDiagnostics.get(uri)?.file;
+      if (file != null) {
         // TypeScript has sent its diagnostics of the file. Until then, its own event brings the items of jsii too.
         const event: TsServerMessage = { seq: 0, type: 'event', event: 'semanticDiag', body: { file } };
         this.options.client.send(this.semanticDiagEvent(event, file));

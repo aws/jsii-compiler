@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { TypeScriptApi, TypeScriptProject } from '../compiler-host';
 import { DiagnosticCategory } from '../diagnostic';
 import { JsiiDiagnostic } from '../jsii-diagnostic';
+import { posixPath } from '../utils';
 import { FixData, JsiiItemData, LspRange, positionAt } from './lsp-protocol';
 import { docCommentBefore } from './quick-fixes';
 
@@ -215,7 +216,7 @@ function exportHiddenType({ node, ts, project, projectRoot }: FixContext): FixDa
     declaration == null ||
     fileName == null ||
     fileName.endsWith('.d.ts') ||
-    !fileName.startsWith(`${projectRoot}/`) ||
+    !fileName.startsWith(`${posixPath(projectRoot)}/`) ||
     fileName.includes('/node_modules/') ||
     declaration.parent?.kind !== SyntaxKind.SourceFile ||
     !exportable.includes(declaration.kind) ||
