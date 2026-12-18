@@ -1,5 +1,5 @@
 import fc from 'fast-check';
-import { Match, ObjectValidator, RuleSet } from '../../src/tsconfig/validator';
+import { Match, ObjectValidator, RuleSet } from '../../../src/tsconfig/validator';
 
 const expectViolation = (expectedMessage: string, expected: any, actual: any) => {
   return (message: string) => {

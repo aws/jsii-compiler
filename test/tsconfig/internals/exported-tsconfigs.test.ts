@@ -1,11 +1,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TypeScriptConfigValidationRuleSet } from '../../src/tsconfig';
-import { BASE_COMPILER_OPTIONS, convertForJson } from '../../src/tsconfig/compiler-options';
-import { readTypeScriptConfig, validateTypeScriptConfigFile } from '../../src/tsconfig/tsconfig-validator';
+import { TypeScriptConfigValidationRuleSet } from '../../../src/tsconfig';
+import { BASE_COMPILER_OPTIONS, convertForJson } from '../../../src/tsconfig/compiler-options';
+import { readTypeScriptConfig, validateTypeScriptConfigFile } from '../../../src/tsconfig/tsconfig-validator';
 
-const packageRoot = join(__dirname, '..', '..');
+// The tsconfig files that the package ships (tsconfig-bases/*.json, exported as jsii/tsconfig.*.json) must match the
+// options in src/tsconfig/compiler-options.ts. Checking that needs those options, so the test reads them directly.
+const packageRoot = join(__dirname, '..', '..', '..');
 
 describe('exported tsconfigs', () => {
   let workdir: string;
