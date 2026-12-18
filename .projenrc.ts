@@ -273,7 +273,7 @@ project.addDeps(
   'semver',
   'semver-intersect',
   'spdx-license-list',
-  '@typescript/native@npm:typescript@7.1.1-rc',
+  '@typescript/native@npm:typescript@7.1.2',
   'yargs',
 );
 

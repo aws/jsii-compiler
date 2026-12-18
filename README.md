@@ -31,8 +31,16 @@ The current status of `jsii` compiler releases is:
 ### :arrow_up: Upgrading to jsii 7.1
 
 `jsii` 7.1 compiles your library with [TypeScript 7.1][ts-7.1-announcement], the native port of the TypeScript
-compiler. For a library that builds cleanly with `jsii` 6.0, you will get the same `.jsii` assembly and JavaScript
+compiler. For a library that builds with `jsii` 6.0, you will get mostly the same `.jsii` assembly and JavaScript
 output, only faster.
+
+`jsii` 7.1 reads doc comments with a new parser. It follows the [TSDoc](https://tsdoc.org) standard, plus the tags
+`jsii` adds, such as `@jsii`, `@default` and `@stability`. Check that your doc comments follow it too.
+
+`jsii --watch` works differently. The TypeScript 7 API has no watch mode and no incremental builds, so `jsii` now
+watches your files itself and runs a full build after every change. On large projects, rebuilds are slower than with
+`jsii` 6.0, which only checked and emitted what a change affected. We hope to make rebuilds faster again once the
+TypeScript 7 API supports it.
 
 `jsii` 7.1 needs Node.js 22.13.0 or later.
 
