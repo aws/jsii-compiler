@@ -8,7 +8,7 @@ import { findDependencyDirectory } from './common/find-utils';
 import { Diagnostic, DiagnosticCategory } from './diagnostic';
 
 import { ASSEMBLY_FEATURES_SUPPORTED } from './helpers';
-import { JsiiDiagnostic } from './jsii-diagnostic';
+import { configureCategories, JsiiDiagnostic } from './jsii-diagnostic';
 import { JAVA_RESERVED } from './reserved-words';
 import { TypeScriptConfigValidationRuleSet } from './tsconfig';
 import { JsiiError, parsePerson, parseRepository } from './utils';
@@ -179,6 +179,10 @@ export function loadProjectInfo(projectRoot: string): ProjectInfoResult {
   const pkg: PackageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
 
   const diagnostics: Diagnostic[] = [];
+
+  // Apply jsii.diagnostics categories before creating any diagnostics below,
+  // otherwise detached diagnostics (e.g. JSII0006) keep their default category.
+  configureCategories(_loadDiagnostics(pkg.jsii?.diagnostics) ?? {});
 
   let bundleDependencies: { [name: string]: string } | undefined;
   for (const name of pkg.bundleDependencies ?? pkg.bundledDependencies ?? []) {
