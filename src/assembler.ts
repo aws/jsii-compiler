@@ -169,8 +169,8 @@ export interface RegisteredType {
   readonly fqn: string;
 }
 
-/** An export of a type, seen while walking the exports of the modules. */
-interface TypeExport {
+/** An export of a type of this assembly, seen while walking the exports of the modules. */
+interface LocalTypeExport {
   /** The fqn of the module that exports the type. */
   readonly prefix: string;
   /** The symbol of the type. */
@@ -182,10 +182,6 @@ interface TypeExport {
   readonly aliasDeclH?: any;
   /** The position of the export in the walk. Types are visited in this order. */
   readonly seq: number;
-}
-
-/** An export of a type of this assembly. */
-interface LocalTypeExport extends TypeExport {
   readonly name: string;
   /** The directory of the module that exports the type. */
   readonly moduleDir: string;
@@ -197,8 +193,6 @@ interface LocalTypeExport extends TypeExport {
 interface ExportWalk {
   /** The exports of each type of this assembly, by symbol id. */
   readonly candidates: Map<unknown, LocalTypeExport[]>;
-  /** The exports of types of dependencies. */
-  readonly foreignCandidates: TypeExport[];
   /** The modules already walked, as `<symbol id>:<fqn>`. */
   readonly visitedModules: Set<string>;
   /** The submodule (its export symbol) each symbol exported by a submodule belongs to, for JSII3003. */
@@ -213,7 +207,6 @@ interface TypeRegistration {
   readonly name: string;
   readonly fqn: string;
   readonly seq: number;
-  readonly foreign?: boolean;
 }
 
 /**
@@ -2033,7 +2026,6 @@ export class Assembler {
   private _registerModuleExports(moduleExports: any[], entryPath?: string): void {
     const walk: ExportWalk = {
       candidates: new Map(),
-      foreignCandidates: [],
       visitedModules: new Set(),
       submoduleOfSymbol: new Map(),
       seq: 0,
@@ -2088,8 +2080,8 @@ export class Assembler {
   }
 
   /**
-   * Record the export of a type. A type of a dependency is recorded apart: references to it point at the dependency,
-   * but a re-export of it is visited again as a type of this assembly.
+   * Record the export of a type of this assembly. A type of a dependency stays in that dependency's assembly, and
+   * references to it point there (https://github.com/aws/jsii-compiler/issues/2951).
    */
   private _collectTypeExport(
     walk: ExportWalk,
@@ -2102,7 +2094,6 @@ export class Assembler {
   ): void {
     const aliasDeclH = (e.flags & this.ts.SymbolFlags.Alias) !== 0 ? e.declarations?.[0] : undefined;
     if (this._dependencyOfPath(declH.path ?? '') != null) {
-      walk.foreignCandidates.push({ prefix, sym, aliasDeclH, seq: walk.seq++ });
       return;
     }
     if (!walk.candidates.has(sym.id)) {
@@ -2167,36 +2158,11 @@ export class Assembler {
   }
 
   /**
-   * The fqns to register each exported type under. A type of this assembly gets its canonical fqn first, and then an
-   * entry for each other module that exports it. A type of a dependency that a module re-exports (`export * from
-   * 'dependency'`) is registered under that module's fqn. References to it point at the dependency, unless
-   * `_submoduleOwnsForeignType` says they resolve to that entry.
+   * The fqns to register each exported type under: its canonical fqn first, and then an entry for each other module
+   * that exports it.
    */
   private _typeRegistrations(walk: ExportWalk): TypeRegistration[] {
-    const registrations: TypeRegistration[] = [];
-    for (const exports of walk.candidates.values()) {
-      registrations.push(...this._registrationsOfType(exports));
-    }
-    // @TODO(NEXT): the assembly declares the dependency's type a second time, as on main
-    // (https://github.com/aws/jsii-compiler/issues/2951). After 7.1's first release: leave re-exported dependency
-    // types out of the assembly.
-    for (const c of walk.foreignCandidates) {
-      const fqn = `${c.prefix}.${c.sym.name}`;
-      if (this._isVisitedExport(c.aliasDeclH) && !registrations.some((r) => r.fqn === fqn)) {
-        const foreign = !this._submoduleOwnsForeignType(c);
-        registrations.push({ sym: c.sym, name: c.sym.name, fqn, seq: c.seq, foreign });
-      }
-    }
-    return registrations;
-  }
-
-  /**
-   * Whether references to a dependency's type resolve to its entry in a submodule of this assembly. jsii on TypeScript
-   * 6 does this for a type that a submodule re-exports with `export * from 'dependency'` (aws-cdk-lib's
-   * `cloud_assembly_schema`), but not for `export { X } from 'dependency'` or for a re-export from the entry point.
-   */
-  private _submoduleOwnsForeignType(c: TypeExport): boolean {
-    return c.aliasDeclH == null && this.submoduleSymbols.has(c.prefix);
+    return [...walk.candidates.values()].flatMap((exports) => this._registrationsOfType(exports));
   }
 
   /**
@@ -2275,7 +2241,7 @@ export class Assembler {
     for (const r of registrations) {
       const start = this.exported.length;
       this.registeringSeq = r.seq;
-      this._registerType(r.sym, r.name, r.fqn, r.foreign);
+      this._registerType(r.sym, r.name, r.fqn);
       for (const entry of this.exported.slice(start)) {
         this.exportedSeq.set(entry, r.seq);
       }
@@ -2449,10 +2415,8 @@ export class Assembler {
    * A declaration is visited when it has an `export` modifier, or when the entry point exports it under its own name
    * (`class X {} export { X };`, or a member of an exported ambient namespace), also under another name
    * (`export { X as Z }`).
-   *
-   * @param foreign whether the type is a dependency's type that references do not resolve to this entry for.
    */
-  private _registerType(sym: any, name: string, fqn: string, foreign = false): void {
+  private _registerType(sym: any, name: string, fqn: string): void {
     const isFirst = !this.typeFqnBySymbolId.has(sym.id);
     if (!isFirst && (this.typeFqnBySymbolId.get(sym.id) === fqn || this.exported.some((e) => e.fqn === fqn))) {
       return;
@@ -2472,11 +2436,11 @@ export class Assembler {
     }
     // A type with an underscored name is visited, and reported as JSII8000, but references do not resolve to it. A
     // stripped type is visited too, then removed from the assembly, so references do not resolve to it either.
-    if (isFirst && !foreign && !sym.name.startsWith('_') && !this.strippedTypeSymIds.has(sym.id)) {
+    if (isFirst && !sym.name.startsWith('_') && !this.strippedTypeSymIds.has(sym.id)) {
       this.typeFqnBySymbolId.set(sym.id, fqn);
     }
     this.exported.push({ name, sym, decl, fqn });
-    this._registerNestedTypes(sym, fqn, foreign);
+    this._registerNestedTypes(sym, fqn);
   }
 
   /**
@@ -2523,7 +2487,7 @@ export class Assembler {
    * Register the types nested in a type, under the type's fqn. Only a type merged with a namespace has nested types:
    * the exports of any other type are its static members.
    */
-  private _registerNestedTypes(sym: any, fqn: string, foreign: boolean): void {
+  private _registerNestedTypes(sym: any, fqn: string): void {
     const { SyntaxKind } = this.ts;
     const nested = this._hasNamespace(sym) ? sym.getExports?.() : undefined;
     for (const [, nsym0] of nested?.size ? nested : []) {
@@ -2533,7 +2497,7 @@ export class Assembler {
         nDeclH &&
         [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration].includes(nDeclH.kind)
       ) {
-        this._registerType(nsym, nsym.name, `${fqn}.${nsym.name}`, foreign);
+        this._registerType(nsym, nsym.name, `${fqn}.${nsym.name}`);
       }
     }
   }

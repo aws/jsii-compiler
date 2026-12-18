@@ -97,11 +97,11 @@ describe('a submodule that re-exports a dependency with "export *"', () => {
   const peerWarnings = (diagnostics: readonly object[]) =>
     diagnostics.filter((d) => (d as { jsiiCode?: number }).jsiiCode === 5);
 
-  test('references to its types resolve to the submodule, so no JSII0005 is reported', () => {
+  test('references to its types stay at the dependency, so JSII0005 is reported', () => {
     const { assembly, diagnostics } = compile("export * from 'dependency';");
-    expect(peerWarnings(diagnostics)).toEqual([]);
-    expect(returnFqn(assembly, 'testpkg.Klass', 'foreign')).toBe('testpkg.sub.Foreign');
-    expect(returnFqn(assembly, 'testpkg.sub.Foreign', 'other')).toBe('testpkg.sub.Other');
+    expect(peerWarnings(diagnostics)).not.toEqual([]);
+    expect(returnFqn(assembly, 'testpkg.Klass', 'foreign')).toBe('dependency.Foreign');
+    expect(assembly.types!['testpkg.sub.Foreign']).toBeUndefined();
   });
 
   test('"export { X } from" keeps references at the dependency', () => {

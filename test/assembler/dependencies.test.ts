@@ -52,11 +52,12 @@ describe('dependencyClosure', () => {
 });
 
 describe('re-exporting a dependency', () => {
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2951
+  // https://github.com/aws/jsii-compiler/issues/2951
   test.each([
-    { statement: "export * from 'dependency';", copiedFqn: 'testpkg.Foreign' },
-    { statement: "export * as dep from 'dependency';", copiedFqn: 'testpkg.dep.Foreign' },
-  ])('"$statement" copies the dependency types into the assembly', ({ statement, copiedFqn }) =>
+    "export * from 'dependency';",
+    "export * as dep from 'dependency';",
+    "export { Foreign } from 'dependency';",
+  ])('"%s" leaves the dependency types in the dependency', (statement) =>
     TestWorkspace.withWorkspace((ws) => {
       ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
 
@@ -65,20 +66,42 @@ describe('re-exporting a dependency', () => {
         packageJson: DEPENDS_ON_IT,
       });
 
-      // References to the type still point at the dependency...
       const klass = result.assembly.types!['testpkg.Klass'] as spec.ClassType;
       expect(klass.methods).toEqual([
         expect.objectContaining({ name: 'foreign', returns: { type: { fqn: 'dependency.Foreign' } } }),
       ]);
-      // ...but the dependency's type is also declared again, as part of this assembly.
-      expect(Object.keys(result.assembly.types!).sort()).toEqual([copiedFqn, 'testpkg.Klass'].sort());
-      expect(result.assembly.types![copiedFqn]).toMatchObject({
-        assembly: 'testpkg',
-        name: 'Foreign',
-        locationInModule: { filename: 'node_modules/dependency/index.d.ts' },
-      });
-      // No submodule is declared for the namespace export.
+      expect(Object.keys(result.assembly.types!)).toEqual(['testpkg.Klass']);
       expect(result.assembly.submodules).toBeUndefined();
+    }),
+  );
+
+  test('"export * from" in a submodule leaves the dependency types in the dependency', () =>
+    TestWorkspace.withWorkspace((ws) => {
+      ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
+
+      const result = compileJsiiForTest(
+        { 'index.ts': "export * as sub from './sub';", 'sub.ts': `export * from 'dependency';\n${USES_FOREIGN}` },
+        { compilationDirectory: ws.rootDirectory, packageJson: DEPENDS_ON_IT },
+      );
+
+      const klass = result.assembly.types!['testpkg.sub.Klass'] as spec.ClassType;
+      expect(klass.methods).toEqual([
+        expect.objectContaining({ name: 'foreign', returns: { type: { fqn: 'dependency.Foreign' } } }),
+      ]);
+      expect(Object.keys(result.assembly.types!)).toEqual(['testpkg.sub.Klass']);
+    }),
+  );
+
+  test('"export * from" of a bundled dependency keeps its types in the assembly', () =>
+    TestWorkspace.withWorkspace((ws) => {
+      ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
+
+      const result = compileJsiiForTest("export * from 'dependency';", {
+        compilationDirectory: ws.rootDirectory,
+        packageJson: { dependencies: { dependency: '*' }, bundleDependencies: ['dependency'] } as any,
+      });
+
+      expect(result.assembly.types!['testpkg.Foreign']).toMatchObject({ assembly: 'testpkg', name: 'Foreign' });
     }),
   );
 });
