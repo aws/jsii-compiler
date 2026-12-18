@@ -189,16 +189,12 @@ Only warnings that reference a source code location can be suppressed inline. Wa
 
 ## :pencil2: Editor Support (Language Server)
 
-jsii ships a language server that shows jsii problems in your editor while you type, next to the usual TypeScript
-ones. It is a thin layer around the TypeScript language server: everything TypeScript does keeps working, and jsii
-adds its own diagnostics, quick fixes, completions and hovers. It reports the warnings and errors that
-`jsii` would print, without a build.
+`jsii` ships a language server that shows jsii warnings and errors in your editor while you type, with quick fixes. It
+wraps the TypeScript language server, so everything TypeScript does keeps working.
 
-### Set up VS Code
+### Visual Studio Code
 
-jsii must be installed in the project (`node_modules/jsii`). Add the settings to `.vscode/settings.json`.
-
-With TypeScript 7 (the native TypeScript support of VS Code):
+Add these settings to `.vscode/settings.json` to use it with the TypeScript 7 support of VS Code:
 
 ```json
 {
@@ -207,7 +203,7 @@ With TypeScript 7 (the native TypeScript support of VS Code):
 }
 ```
 
-With the built-in TypeScript 6 support of VS Code:
+Or these ones to use it with the built-in TypeScript 6 support:
 
 ```json
 {
@@ -215,48 +211,14 @@ With the built-in TypeScript 6 support of VS Code:
 }
 ```
 
-Restart the TypeScript server (`TypeScript: Restart TS Server`) or reload the window after changing these settings.
-VS Code may ask once whether to use the workspace version of TypeScript. Choose yes.
+Then restart the TypeScript server.
 
 ### Other editors
 
-Any editor that can start a language server over stdio can run it:
+Start `jsii --lsp --stdio` as the language server for TypeScript files.
 
-```sh
-jsii --lsp --stdio
-```
-
-Use it for TypeScript files in place of `tsgo --lsp --stdio`. Only the stdio transport is supported.
-
-### Features
-
-- **Diagnostics.** jsii warnings and errors show up as problems, with the source `jsii`. They follow the
-  `@jsii suppress` directives of your code. The `--silence-warnings` option of the command line does not apply.
-- **Quick fixes.** Many problems come with a fix, for example renaming a member to the name jsii suggests, marking it
-  `@internal`, making a property `readonly`, removing a `const` or a stray `@jsii struct`, or suppressing the problem
-  with `@jsii suppress`. `Fix all auto-fixable jsii problems` (in the quick fix menu and as a source action) applies
-  every fix that has one obvious result, and `Fix all JSIIxxxx in this file` applies one kind of fix everywhere.
-- **`@jsii` completion.** In a doc comment, `@jsii` completes its directives, and `@jsii suppress` completes the codes
-  of the warnings that apply to the declaration, with a hover that explains each one.
-- **Suppression hints.** A suppressed warning shows faintly in place, outside the problems list, with the reason it
-  is suppressed.
-- **Fast restarts.** The results of the last check are shown at once when the editor starts, and only the files that
-  changed since are checked again.
-
-### Cache
-
-The results of the checks are cached in `node_modules/.cache/jsii/language-server` of the project. The cache is
-private and has no compatibility promise: a cache that cannot be read is ignored. To clear it, run the code action
-`Clear jsii cache and check all`, or delete the directory.
-
-### Limits
-
-- Only files in a jsii project (the nearest `package.json` has a `jsii` section) are checked. Files in
-  `node_modules` are not.
-- The checks run after a short pause once you stop typing, and cover the project, not only the open file.
-- jsii results are not the output of a build. Run `jsii` to produce the assembly and to see problems that only the
-  full compilation finds.
-- The server runs one extra process for the checks of each project.
+The server caches its results in `node_modules/.cache/jsii/language-server`. Run the `Clear jsii cache and check all`
+code action, or delete that directory, to clear it.
 
 ## :balance_scale: License
 
