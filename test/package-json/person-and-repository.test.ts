@@ -9,35 +9,36 @@ function assemblyWith(packageJson: Record<string, unknown>) {
 describe('an author string', () => {
   test.each([
     [
-      'Barney Rubble <b@rubble.com> (http://barnyrubble.tumblr.com/)',
-      { name: 'Barney Rubble', email: 'b@rubble.com', url: 'http://barnyrubble.tumblr.com/' },
+      'Jane Doe <jsii@amazon.com> (http://aws.amazon.com/)',
+      { name: 'Jane Doe', email: 'jsii@amazon.com', url: 'http://aws.amazon.com/' },
     ],
-    ['Barney Rubble <b@rubble.com>', { name: 'Barney Rubble', email: 'b@rubble.com' }],
-    [
-      'Barney Rubble (http://barnyrubble.tumblr.com/)',
-      { name: 'Barney Rubble', url: 'http://barnyrubble.tumblr.com/' },
-    ],
-    ['Barney Rubble', { name: 'Barney Rubble' }],
+    ['Jane Doe <jsii@amazon.com>', { name: 'Jane Doe', email: 'jsii@amazon.com' }],
+    ['Jane Doe (http://aws.amazon.com/)', { name: 'Jane Doe', url: 'http://aws.amazon.com/' }],
+    ['Jane Doe', { name: 'Jane Doe' }],
   ])('%j is read as the npm documentation says', (author, expected) => {
     expect(assemblyWith({ author }).author).toEqual({ ...expected, roles: ['author'] });
   });
 });
 
+// The host of a shorthand is fixed by jsii (src/utils.ts, parseRepository): bitbucket.org and gitlab.com are what
+// "bitbucket:" and "gitlab:" stand for.
 describe('a repository string', () => {
   test.each([
-    ['npm/npm', 'https://github.com/npm/npm.git'],
-    ['github:user/repo', 'https://github.com/user/repo.git'],
-    ['gist:user/11081aaa281', 'https://gist.github.com/user/11081aaa281.git'],
-    ['bitbucket:user/repo', 'https://bitbucket.org/user/repo.git'],
-    ['gitlab:user/repo', 'https://gitlab.com/user/repo.git'],
+    ['aws/jsii-compiler', 'https://github.com/aws/jsii-compiler.git'],
+    ['github:aws/jsii-compiler', 'https://github.com/aws/jsii-compiler.git'],
+    ['gist:aws/11081aaa281', 'https://gist.github.com/aws/11081aaa281.git'],
+    ['bitbucket:aws/jsii-compiler', 'https://bitbucket.org/aws/jsii-compiler.git'],
+    ['gitlab:aws/jsii-compiler', 'https://gitlab.com/aws/jsii-compiler.git'],
   ])('%s is the URL %s', (repository, url) => {
     expect(assemblyWith({ repository }).repository).toEqual({ type: 'git', url });
   });
 
   test('that is not a shorthand is the URL as it is', () => {
-    expect(assemblyWith({ repository: 'git://example.com/repo.git' }).repository).toEqual({
+    expect(
+      assemblyWith({ repository: 'git://git-codecommit.us-east-1.amazonaws.com/v1/repos/jsii' }).repository,
+    ).toEqual({
       type: 'git',
-      url: 'git://example.com/repo.git',
+      url: 'git://git-codecommit.us-east-1.amazonaws.com/v1/repos/jsii',
     });
   });
 });
