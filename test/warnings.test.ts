@@ -1,53 +1,92 @@
-import { DiagnosticCategory } from 'typescript';
+import * as fs from 'node:fs';
 
-import { compileJsiiForTest } from '../src';
-import { Code, JsiiDiagnostic } from '../src/jsii-diagnostic';
-import { JsiiError } from '../src/utils';
-import { isSilenced, parseWarningCodes, silencedWarnings } from '../src/warnings';
+import { compileJsiiForTest, Code, JsiiDiagnostic } from '../src';
+import { makeCliProject, mockYargsToTrackParse, runCli } from './cli-helpers';
 
-beforeEach(() => {
-  silencedWarnings.clear();
+jest.mock('yargs', () => mockYargsToTrackParse());
+
+const projects = new Array<string>();
+afterEach(() => {
+  for (const dir of projects.splice(0)) {
+    fs.rmSync(dir, { force: true, recursive: true });
+  }
 });
 
-describe('parseWarningCodes', () => {
-  test('parses JSII code format', () => {
-    expect(parseWarningCodes('JSII5018')).toEqual([5018]);
+/** Runs the CLI on a project with this index.ts, and a README.md so that JSII0003 is not reported. */
+async function build(source: string, ...args: string[]) {
+  const dir = makeCliProject({ 'index.ts': source });
+  projects.push(dir);
+  return runCli(dir, ...args);
+}
+
+/** A class with a JSII5018 warning (a property named "default") and a JSII5019 warning (a method named "foo"). */
+const TWO_WARNINGS = 'export class Foo {\n  public readonly default = 1;\n  public foo(): void {}\n}';
+
+/** The files of a project with this index.ts, and a README.md so that JSII0003 is not reported. */
+function withReadme(source: string) {
+  return { 'index.ts': source, 'README.md': '# Test package' };
+}
+
+describe('--silence-warnings', () => {
+  test.each([
+    ['a JSII code', 'JSII5018'],
+    ['a JSII code in lower case', 'jsii5018'],
+    ['a plain number', '5018'],
+    ['a full diagnostic name', 'language-compatibility/reserved-word'],
+    ['the name after the slash', 'reserved-word'],
+  ])('takes %s', async (_name, silenced) => {
+    const result = await build(TWO_WARNINGS, '--silence-warnings', silenced);
+
+    expect(result.exitCode).toBeUndefined();
+    expect(result.stdout).toContain('Warnings: 1 (+1 silenced)');
+    expect(result.stdout).not.toContain('JSII5018');
+    expect(result.stdout).toContain('JSII5019');
   });
 
-  test('parses JSII code format case-insensitively', () => {
-    expect(parseWarningCodes('jsii5018')).toEqual([5018]);
+  test('takes a category, which silences all of its warnings', async () => {
+    const result = await build(TWO_WARNINGS, '--fail-on-warnings', '--silence-warnings', 'language-compatibility');
+
+    expect(result.exitCode).toBeUndefined();
+    expect(result.stdout).toContain('Warnings: 0 (+2 silenced)');
   });
 
-  test('parses plain number', () => {
-    expect(parseWarningCodes('5018')).toEqual([5018]);
+  test.each(['does-not-exist', 'fake-category/fake-name'])('rejects the unknown warning %s', async (silenced) => {
+    const result = await build(TWO_WARNINGS, '--silence-warnings', silenced);
+
+    expect(result.exitCode).toBe(-1);
+    expect(result.stderr).toContain(`Unknown warning "${silenced}"`);
+    expect(result.stderr).not.toMatch(/\n\s+at /);
   });
 
-  test('parses full diagnostic name', () => {
-    expect(parseWarningCodes('language-compatibility/reserved-word')).toEqual([5018]);
+  test('does not silence another warning', async () => {
+    const result = await build(TWO_WARNINGS, '--fail-on-warnings', '--silence-warnings', 'JSII5019');
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('JSII5018');
   });
 
-  test('parses specific name (after slash)', () => {
-    const codes = parseWarningCodes('reserved-word');
-    expect(codes).toContain(5018);
+  test('does not silence an error', async () => {
+    // JSII1999 (an index signature) is an error.
+    const source = 'export class Foo {\n  [key: string]: unknown;\n}';
+
+    const result = await build(source, '--silence-warnings', 'JSII1999');
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('error JSII1999');
   });
 
-  test('parses category name and returns all matching codes', () => {
-    const codes = parseWarningCodes('language-compatibility');
-    expect(codes.length).toBeGreaterThan(1);
-    expect(codes).toContain(5018); // reserved-word
-    expect(codes).toContain(5019); // member-name-conflicts-with-type-name
+  test('does not silence a TypeScript error', async () => {
+    const result = await build('export const x: number = "x";', '--silence-warnings', '2322');
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('TS2322');
   });
 
-  test('throws on unknown name', () => {
-    expect(() => parseWarningCodes('does-not-exist')).toThrow(/Unknown warning "does-not-exist"/);
-  });
+  test('a silenced warning does not fail the build with --fail-on-warnings', async () => {
+    const result = await build(TWO_WARNINGS, '--fail-on-warnings', '--silence-warnings', 'JSII5018', 'JSII5019');
 
-  test('throws a JsiiError, which the CLI reports without a stack trace', () => {
-    expect(() => parseWarningCodes('does-not-exist')).toThrow(JsiiError);
-  });
-
-  test('throws on unknown full name', () => {
-    expect(() => parseWarningCodes('fake-category/fake-name')).toThrow(/Unknown warning/);
+    expect(result.exitCode).toBeUndefined();
+    expect(result.stdout).toContain('Warnings: 0 (+2 silenced)');
   });
 });
 
@@ -79,115 +118,15 @@ describe('Code.lookupByPartialName', () => {
   });
 });
 
-describe('isSilenced', () => {
-  test('returns false when nothing is silenced', () => {
-    const diag = JsiiDiagnostic.JSII_5018_RESERVED_WORD.createDetached('test', ['Python']);
-    expect(isSilenced(diag)).toBe(false);
-  });
-
-  test('returns true for a silenced warning', () => {
-    silencedWarnings.add(5018);
-    const diag = JsiiDiagnostic.JSII_5018_RESERVED_WORD.createDetached('test', ['Python']);
-    expect(isSilenced(diag)).toBe(true);
-  });
-
-  test('returns false for a non-silenced warning', () => {
-    silencedWarnings.add(5019);
-    const diag = JsiiDiagnostic.JSII_5018_RESERVED_WORD.createDetached('test', ['Python']);
-    expect(isSilenced(diag)).toBe(false);
-  });
-
-  test('returns false for errors even if code is silenced', () => {
-    silencedWarnings.add(5020);
-    const diag = JsiiDiagnostic.JSII_5020_STATIC_MEMBER_CONFLICTS_WITH_NESTED_TYPE.createDetached(
-      { kind: 'class', name: 'Foo', fqn: 'test.Foo', assembly: 'test' } as any,
-      { name: 'bar' } as any,
-      { kind: 'class', name: 'Bar', fqn: 'test.Bar', assembly: 'test' } as any,
-    );
-    expect(diag.category).toBe(DiagnosticCategory.Error);
-    expect(isSilenced(diag)).toBe(false);
-  });
-
-  test('returns false for non-jsii diagnostics', () => {
-    silencedWarnings.add(1234);
-    const diag = {
-      category: DiagnosticCategory.Warning,
-      code: 1234,
-      file: undefined,
-      start: undefined,
-      length: undefined,
-      messageText: 'test',
-    };
-    expect(isSilenced(diag)).toBe(false);
-  });
-});
-
-describe('silencing integration', () => {
-  afterEach(() => {
-    silencedWarnings.clear();
-  });
-
-  test('silenced warnings are still in diagnostics', () => {
-    silencedWarnings.add(5018);
-    const result = compileJsiiForTest(
-      `
-      export class None {
-        public do(_internal: boolean): void { /* noop */ }
-      }
-    `,
-      { captureDiagnostics: true },
-    );
-    // The warning is still emitted in the diagnostics
-    const warnings = result.diagnostics.filter((d) => d.category === DiagnosticCategory.Warning);
-    expect(warnings.some((d) => JsiiDiagnostic.isJsiiDiagnostic(d) && d.jsiiCode === 5018)).toBe(true);
-  });
-
-  test('silenced warnings do not cause failure with failOnWarnings', () => {
-    silencedWarnings.add(5018);
-    silencedWarnings.add(3); // missing-readme
-    const result = compileJsiiForTest(
-      `
-      export class None {
-        public do(_internal: boolean): void { /* noop */ }
-      }
-    `,
-      { captureDiagnostics: true },
-      { failOnWarnings: true },
-    );
-    // Should succeed because all warnings are silenced
-    expect(result.type).toBe('success');
-  });
-
-  test('non-silenced warnings still cause failure with failOnWarnings', () => {
-    // Only silence missing-readme, not reserved-word
-    silencedWarnings.add(3);
-    const result = compileJsiiForTest(
-      `
-      export class None {
-        public do(_internal: boolean): void { /* noop */ }
-      }
-    `,
-      { captureDiagnostics: true },
-      { failOnWarnings: true },
-    );
-    expect(result.type).toBe('failure');
-  });
-});
-
 describe('inline @jsii suppress', () => {
-  afterEach(() => {
-    silencedWarnings.clear();
-  });
-
   test('suppresses by JSII code on a method', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       export class Foo {
         /** @jsii suppress JSII5019 */
         public foo(): void { /* noop */ }
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
@@ -195,14 +134,13 @@ describe('inline @jsii suppress', () => {
   });
 
   test('suppresses by JSII code on a property', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       export class Foo {
         /** @jsii suppress JSII5019 */
         public readonly foo: string = 'bar';
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
@@ -210,14 +148,13 @@ describe('inline @jsii suppress', () => {
   });
 
   test('suppresses by plain number', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       export class Foo {
         /** @jsii suppress 5019 */
         public foo(): void { /* noop */ }
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
@@ -225,14 +162,13 @@ describe('inline @jsii suppress', () => {
   });
 
   test('suppresses by diagnostic name', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       export class Foo {
         /** @jsii suppress member-name-conflicts-with-type-name */
         public foo(): void { /* noop */ }
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
@@ -240,14 +176,13 @@ describe('inline @jsii suppress', () => {
   });
 
   test('suppresses by category name', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       export class Foo {
         /** @jsii suppress language-compatibility */
         public foo(): void { /* noop */ }
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
@@ -255,14 +190,13 @@ describe('inline @jsii suppress', () => {
   });
 
   test('ignores explanation text after the code', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       export class Foo {
         /** @jsii suppress JSII5019 this name is intentional */
         public foo(): void { /* noop */ }
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
@@ -270,9 +204,8 @@ describe('inline @jsii suppress', () => {
   });
 
   test('multiple tags suppress multiple warnings', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       export class Do {
         /**
          * @jsii suppress JSII5018
@@ -280,7 +213,7 @@ describe('inline @jsii suppress', () => {
          */
         public do(): void { /* noop */ }
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
@@ -288,14 +221,13 @@ describe('inline @jsii suppress', () => {
   });
 
   test('does not suppress a different warning code', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       export class Foo {
         /** @jsii suppress JSII9999 */
         public foo(): void { /* noop */ }
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
@@ -303,14 +235,13 @@ describe('inline @jsii suppress', () => {
   });
 
   test('diagnostic is still emitted when suppressed', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       export class Foo {
         /** @jsii suppress JSII5019 */
         public foo(): void { /* noop */ }
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
@@ -320,14 +251,13 @@ describe('inline @jsii suppress', () => {
   });
 
   test('class-level suppression applies to members', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      withReadme(`
       /** @jsii suppress JSII5019 */
       export class Foo {
         public foo(): void { /* noop */ }
       }
-    `,
+    `),
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
