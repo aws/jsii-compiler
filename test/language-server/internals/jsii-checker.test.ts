@@ -397,7 +397,7 @@ describe('the cache of the checks', () => {
     }
   });
 
-  const readTheCache = () => readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot).projectInfo));
+  const readTheCache = () => readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot)));
 
   /**
    * A new checker takes the cache, and checks the files changed since it was written. Gives its result, with the
@@ -570,7 +570,7 @@ describe('a change of a declaration file outside the project', () => {
       first.close();
     }
     fs.writeFileSync(depFile(), 'export type DepName = symbol;\n');
-    const cache = readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot).projectInfo))!;
+    const cache = readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot)))!;
     const checker = JsiiChecker.open(projectRoot);
     const fresh = JsiiChecker.open(projectRoot);
     try {
@@ -631,7 +631,7 @@ describe('suppressed warnings', () => {
       // The cache gives the same items.
       checker.addFileHashes(await hashFiles(checker.programFiles()));
       await writeCache(projectRoot, checker.cacheContents()!, () => false);
-      const cache = readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot).projectInfo))!;
+      const cache = readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot)))!;
       expect(itemsOf(cache, projectRoot)).toEqual(items);
 
       const packageJson = items.get(pathToFileURL(path.join(projectRoot, 'package.json')).href);

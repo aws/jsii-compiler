@@ -23,7 +23,7 @@ import { parseTsconfigJson, readTypeScriptConfigFile, TsconfigReadError } from '
 import { TypeScriptConfigValidator } from './tsconfig/tsconfig-validator';
 import { ValidationError } from './tsconfig/validator';
 import * as utils from './utils';
-import { diagsHaveAbortableErrors, isSilenced } from './warnings';
+import { diagsHaveAbortableErrors } from './warnings';
 
 const LOG = log4js.getLogger('jsii/compiler');
 export const DIAGNOSTICS = 'diagnostics';
@@ -76,6 +76,11 @@ export interface CompilerOptions {
    * @default false
    */
   compressAssembly?: boolean;
+  /**
+   * Diagnostics produced while loading project info, to include in build results and failure checks.
+   * @internal
+   */
+  projectInfoDiagnostics?: readonly Diagnostic[];
 }
 
 export interface EmitResult {
@@ -337,6 +342,8 @@ export class Compiler {
       this.writeTypeScriptConfig(files);
     }
 
+    const preDiagnostics: Diagnostic[] = [...this.configDiagnostics, ...(this.options.projectInfoDiagnostics ?? [])];
+
     const result = buildProject({
       projectRoot: this.projectRoot,
       projectInfo: this.options.projectInfo,
@@ -347,7 +354,7 @@ export class Compiler {
       addDeprecationWarnings: this.options.addDeprecationWarnings,
       compressAssembly: this.options.compressAssembly,
       failOnWarnings: this.options.failOnWarnings,
-      configFailsBuild: diagsHaveAbortableErrors(this.configDiagnostics, this.options.failOnWarnings),
+      configFailsBuild: diagsHaveAbortableErrors(preDiagnostics, this.options.failOnWarnings),
       listWatchInputs: this.watching,
     });
     this.watchInputs = result.watchInputs;
@@ -355,8 +362,7 @@ export class Compiler {
     // Some extra validation on the config.
     // Make sure that { "./.warnings.jsii.js": "./.warnings.jsii.js" } is in the set of
     // exports, if they are specified.
-    const diagnostics: Diagnostic[] = [...result.diagnostics, ...this.configDiagnostics];
-    let missingWarningsExport = false;
+    const diagnostics: Diagnostic[] = [...result.diagnostics, ...preDiagnostics];
     if (this.options.addDeprecationWarnings && this.options.projectInfo.exports !== undefined) {
       const expected = `./${WARNINGSCODE_FILE_NAME}`;
       const warningsExport = Object.entries(this.options.projectInfo.exports).filter(
@@ -364,14 +370,12 @@ export class Compiler {
       );
 
       if (warningsExport.length === 0) {
-        missingWarningsExport = true;
         diagnostics.push(JsiiDiagnostic.JSII_0007_MISSING_WARNINGS_EXPORT.createDetached());
       }
     }
 
-    const hasWarnings = diagnostics.some((d) => d.category === DiagnosticCategory.Warning && !isSilenced(d));
     return {
-      emitSkipped: result.emitSkipped || missingWarningsExport || (this.options.failOnWarnings === true && hasWarnings),
+      emitSkipped: result.emitSkipped || diagsHaveAbortableErrors(diagnostics, this.options.failOnWarnings),
       // TypeScript and jsii diagnostics together, sorted and de-duplicated.
       diagnostics: sortAndDeduplicateDiagnostics(diagnostics),
       emittedFiles: result.emittedFiles,

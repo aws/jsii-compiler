@@ -281,7 +281,7 @@ function makeProjectInfo(
     'utf-8',
   );
 
-  const { projectInfo } = loadProjectInfo(path.resolve(process.cwd(), '.'));
+  const projectInfo = loadProjectInfo(path.resolve(process.cwd(), '.'));
   return { projectInfo, packageJson };
 }
 

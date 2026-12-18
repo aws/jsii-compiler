@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { SPEC_FILE_NAME } from '@jsii/spec';
 
 import { compileJsiiForTest, TestWorkspace } from '../../src';
 import { makeCliProject, mockYargsToTrackParse, runCli } from '../cli-helpers';
@@ -27,7 +28,7 @@ async function build(pkgJson: Record<string, unknown>, files: Record<string, str
     return installed;
   });
   expect(fs.existsSync(path.join(dependency, '.jsii'))).toBe(true);
-  return runCli(dir, ...args);
+  return { ...(await runCli(dir, ...args)), dir };
 }
 
 describe('jsii.diagnostics', () => {
@@ -62,6 +63,36 @@ describe('jsii.diagnostics', () => {
     expect(failing.exitCode).toBe(1);
     expect(result.exitCode).toBeUndefined();
     expect(result.stdout).not.toContain('JSII0003');
+  });
+
+  test('applies to JSII0006 when raised to error, failing the build', async () => {
+    const PEER = { dependencies: { dependency: '^0.0.1' }, peerDependencies: { dependency: '^0.0.1' } };
+
+    const result = await build({ ...PEER, jsii: { targets: {}, diagnostics: { JSII0006: 'error' } } });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('error JSII0006');
+    expect(result.stdout).not.toContain('warning JSII0006');
+    expect(result.stdout).toContain('Failed with errors');
+    expect(fs.existsSync(path.join(result.dir, SPEC_FILE_NAME))).toBe(false);
+  });
+
+  test.each(['suggestion', 'message'])('applies to JSII0006 when lowered to %s', async (category) => {
+    const PEER = { dependencies: { dependency: '^0.0.1' }, peerDependencies: { dependency: '^0.0.1' } };
+
+    const failing = await build(PEER, {}, '--fail-on-warnings');
+    const result = await build(
+      { ...PEER, jsii: { targets: {}, diagnostics: { 'metadata/missing-dev-dependency': category } } },
+      {},
+      '--fail-on-warnings',
+    );
+
+    expect(failing.exitCode).toBe(1);
+    expect(failing.stdout).toContain('warning JSII0006');
+    expect(fs.existsSync(path.join(failing.dir, SPEC_FILE_NAME))).toBe(false);
+    expect(result.exitCode).toBeUndefined();
+    expect(result.stdout).not.toContain('JSII0006');
+    expect(fs.existsSync(path.join(result.dir, SPEC_FILE_NAME))).toBe(true);
   });
 
   test('rejects an unknown category', async () => {
