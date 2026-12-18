@@ -1949,46 +1949,11 @@ export class Assembler {
   // -------------------------------------------------------------------------
 
   /**
-   * The exports of a module in the order TypeScript 6 lists them: the module's own exports first, then the names that
-   * its `export * from` declarations add, depth first. The TypeScript 7 checker lists the `export *`
-   * names first; jsii visits types (and so orders `assembly.types` and the deprecation validators) in this order.
+   * The exports of a module in the order the checker lists them. jsii visits types (and so orders `assembly.types`
+   * and the deprecation validators) in this order.
    */
-  // @TODO(NEXT): this re-sorts TS7's export order to TS6's only so `assembly.types` (and the fingerprint) match main.
-  // After 7.1's first release: use `checker.getExportsOfModule` order as is.
   private _exportsOfModule(moduleSym: any): any[] {
-    // @TODO(NEXT): this walk only reproduces the TypeScript 6 order so that `assembly.types` and the validators in
-    // `.warnings.jsii.js` come out as on main; the order has no meaning of its own. After 7.1's first release, use
-    // `checker.getExportsOfModule` as is and drop this method (outputs that follow the type order change once).
-    const exports: any[] = this.exportsOfModules.get(moduleSym.id) ?? this.checker.getExportsOfModule(moduleSym);
-    const rank = new Map<string, number>();
-    const visited = new Set<unknown>();
-    const visit = (sym: any): void => {
-      if (sym == null || visited.has(sym.id)) {
-        return;
-      }
-      visited.add(sym.id);
-      const stars: any[] = [];
-      for (const [name, own] of sym.getExports?.() ?? []) {
-        if (name === '__export') {
-          stars.push(own);
-        } else if (!rank.has(name)) {
-          rank.set(name, rank.size);
-        }
-      }
-      for (const star of stars) {
-        for (const handle of star.declarations ?? []) {
-          const specifier = handle.resolve(this.project)?.moduleSpecifier;
-          visit(specifier && this.checker.getSymbolAtLocation(specifier));
-        }
-      }
-    };
-    visit(moduleSym);
-    // Names not found by the walk keep their relative order, after the others.
-    const rankOf = (e: any) => rank.get(e.name) ?? rank.size;
-    return exports
-      .map((e, index) => ({ e, index }))
-      .sort((a, b) => rankOf(a.e) - rankOf(b.e) || a.index - b.index)
-      .map(({ e }) => e);
+    return this.exportsOfModules.get(moduleSym.id) ?? this.checker.getExportsOfModule(moduleSym);
   }
 
   /**
@@ -2028,7 +1993,7 @@ export class Assembler {
 
   /**
    * Walk the exports of the entry module and of its submodules, and register the types they export. The types are
-   * visited in the order their exports are seen, as jsii on TypeScript 6 visits them.
+   * visited in the order their exports are seen.
    */
   private _registerModuleExports(moduleExports: any[], entryPath?: string): void {
     const walk: ExportWalk = {
