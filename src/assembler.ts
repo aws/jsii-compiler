@@ -2138,12 +2138,27 @@ export class Assembler {
       this.submoduleSymbols.set(subFqn, e);
       this.submodules[subFqn] = this._submoduleSpec(e, sym, isSubmodule);
     }
+    if (isSubmodule && this._dependencyOfPath(declH.path ?? '') == null) {
+      this._reportReexportedDependencies(sym);
+    }
     const subDir = path.dirname(sym.declarations?.[0]?.path ?? moduleDir);
     const subFile = isSubmodule ? sym.declarations?.[0]?.path : undefined;
     const name = isSubmodule ? sym.name : e.name;
     this._traceWalk(walk.seq, isSubmodule ? 'Entering submodule: ' : 'Entering namespace: ', prefix, name);
     this._collectExports(walk, this._exportsOfModule(sym), subFqn, subDir, subFile, e);
     this._traceWalk(walk.seq, isSubmodule ? 'Leaving submodule: ' : 'Leaving namespace:  ', prefix, name);
+  }
+
+  /** JSII0010: the submodule re-exports a dependency with `export * from`. A bundled dependency is not one here. */
+  private _reportReexportedDependencies(submoduleSym: any): void {
+    for (const handle of submoduleSym.getExports?.()?.get('__export')?.declarations ?? []) {
+      const exportDecl = handle.resolve(this.project);
+      const target = exportDecl?.moduleSpecifier && this.checker.getSymbolAtLocation(exportDecl.moduleSpecifier);
+      const dependency = this._dependencyOfPath(target?.declarations?.[0]?.path ?? '');
+      if (dependency != null) {
+        this._report(JsiiDiagnostic.JSII_0010_REEXPORTED_UNBUNDLED_DEPENDENCY, exportDecl, dependency);
+      }
+    }
   }
 
   /** JSII8004: a submodule of this assembly (`export * as name from './file'`) is named in camelCase or snake_case. */

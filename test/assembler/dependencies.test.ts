@@ -89,8 +89,47 @@ describe('re-exporting a dependency', () => {
         expect.objectContaining({ name: 'foreign', returns: { type: { fqn: 'dependency.Foreign' } } }),
       ]);
       expect(Object.keys(result.assembly.types!)).toEqual(['testpkg.sub.Klass']);
-    }),
-  );
+    }));
+
+  // https://github.com/aws/jsii-compiler/issues/3446
+  describe('JSII0010', () => {
+    const reportsFor = (files: { 'index.ts': string; [file: string]: string }, packageJson: object) =>
+      TestWorkspace.withWorkspace((ws) => {
+        ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
+        const result = compileJsiiForTest(files, {
+          compilationDirectory: ws.rootDirectory,
+          packageJson,
+          captureDiagnostics: true,
+        });
+        return (result.type === 'success' ? result.diagnostics : []).filter(
+          (d) => (d as { jsiiCode?: number }).jsiiCode === 10,
+        );
+      });
+    const SUB = "export * as sub from './sub';";
+
+    test('is reported once for a submodule that re-exports a dependency with "export *"', () => {
+      const reports = reportsFor({ 'index.ts': SUB, 'sub.ts': "export * from 'dependency';" }, DEPENDS_ON_IT);
+
+      expect(reports).toHaveLength(1);
+      expect(reports[0].messageText).toContain('"dependency"');
+    });
+
+    test.each([
+      { name: 'a re-export with names', sub: "export { Foreign } from 'dependency';" },
+      { name: 'a re-export as a namespace', sub: "export * as dep from 'dependency';" },
+    ])('is not reported for $name', ({ sub }) => {
+      expect(reportsFor({ 'index.ts': SUB, 'sub.ts': sub }, DEPENDS_ON_IT)).toEqual([]);
+    });
+
+    test('is not reported for the entry point', () => {
+      expect(reportsFor({ 'index.ts': "export * from 'dependency';" }, DEPENDS_ON_IT)).toEqual([]);
+    });
+
+    test('is not reported for a bundled dependency', () => {
+      const packageJson = { dependencies: { dependency: '*' }, bundleDependencies: ['dependency'] };
+      expect(reportsFor({ 'index.ts': SUB, 'sub.ts': "export * from 'dependency';" }, packageJson)).toEqual([]);
+    });
+  });
 
   test('"export * from" of a bundled dependency keeps its types in the assembly', () =>
     TestWorkspace.withWorkspace((ws) => {
@@ -102,8 +141,7 @@ describe('re-exporting a dependency', () => {
       });
 
       expect(result.assembly.types!['testpkg.Foreign']).toMatchObject({ assembly: 'testpkg', name: 'Foreign' });
-    }),
-  );
+    }));
 });
 
 describe('dependency without typings', () => {

@@ -303,6 +303,15 @@ export class JsiiDiagnostic implements Diagnostic {
     name: 'metadata/package-name-contains-dot',
   });
 
+  public static readonly JSII_0010_REEXPORTED_UNBUNDLED_DEPENDENCY = Code.warning({
+    code: 10,
+    formatter: (dependencyName: string) =>
+      `This submodule re-exports "${dependencyName}" with "export *", but the types of "${dependencyName}" stay in ` +
+      `that package and are not exposed under this submodule. Add "${dependencyName}" to "bundleDependencies" to ` +
+      'include them in this package, or remove the re-export.',
+    name: 'metadata/reexported-unbundled-dependency',
+  });
+
   //////////////////////////////////////////////////////////////////////////////
   // 1000 => 1999 -- TYPESCRIPT LANGUAGE RESTRICTIONS
 
