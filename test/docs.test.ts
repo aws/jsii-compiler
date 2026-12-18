@@ -1278,3 +1278,43 @@ describe('@example followed by an unrecognized tag', () => {
     expect(docs.stability).toBe(Stability.Stable);
   });
 });
+
+// The first sentence of a doc comment is its summary, and the rest its remarks.
+describe('summary and remarks', () => {
+  function docsOf(text: string) {
+    const comment = `/**\n${text
+      .split('\n')
+      .map((line) => ` * ${line}`)
+      .join('\n')}\n */`;
+    return compileJsiiForTest(`${comment}\nexport class Foo {}`).assembly.types!['testpkg.Foo'].docs;
+  }
+
+  test('a single sentence gains a terminal period', () => {
+    expect(docsOf('Creates a bucket')).toEqual({ summary: 'Creates a bucket.' });
+  });
+
+  test('the first sentence is the summary, the rest the remarks', () => {
+    expect(docsOf('Creates a bucket. It is encrypted by default.')).toEqual({
+      summary: 'Creates a bucket.',
+      remarks: 'It is encrypted by default.',
+    });
+  });
+
+  test('a semicolon ends a sentence', () => {
+    expect(docsOf('the resource type;\nex: `AWS::S3::Bucket`')).toEqual({
+      summary: 'the resource type;',
+      remarks: 'ex: `AWS::S3::Bucket`',
+    });
+  });
+
+  test('a short first paragraph wins over the first sentence', () => {
+    expect(docsOf('A short title\n\nLonger body. With sentences.')).toEqual({
+      summary: 'A short title.',
+      remarks: 'Longer body. With sentences.',
+    });
+  });
+
+  test('an empty doc comment gives no docs', () => {
+    expect(docsOf('')).toBeUndefined();
+  });
+});

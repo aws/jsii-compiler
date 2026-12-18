@@ -1,308 +1,119 @@
-import * as ts from 'typescript';
-import { sourceToAssemblyHelper, JsiiDiagnostic } from '../src';
+import { compileJsiiForTest, JsiiDiagnostic, sourceToAssemblyHelper } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
-import { Directives } from '../src/directives';
-import { formatDiagnostic, stripAnsi } from '../src/utils';
+
+/** The types of the assembly of `source`, and its jsii diagnostics that are about the source. */
+function compile(source: string) {
+  const result = compileJsiiForTest(source, { captureDiagnostics: true });
+  // JSII0001 to JSII0003 are about the package.json and README.md of the test package.
+  const diagnostics = result.diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic).filter((d) => d.jsiiCode > 3);
+  return { types: result.type === 'success' ? result.assembly.types ?? {} : undefined, diagnostics };
+}
+
+/** The text of `source` that a diagnostic points to. */
+function textAt(source: string, diagnostic: JsiiDiagnostic): string {
+  return source.slice(diagnostic.start, diagnostic.start! + diagnostic.length!);
+}
 
 test('non-directive tags', () => {
-  // Given
-  const sourceFile = ts.createSourceFile(
-    'test.ts',
-    `export class Internal { /** @param param some parameter */ public constructor(public readonly param: unknown) {} }`,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
+  const { types, diagnostics } = compile(
+    'export class Internal { /** @param param some parameter */ public constructor(public readonly param: unknown) {} }',
   );
-  const classDecl = sourceFile.statements[0] as ts.ClassDeclaration;
-  const ctorDecl = classDecl.members[0];
 
-  // When
-  const directives = Directives.of(ctorDecl, unexpectedDiagnostic);
-
-  // Then
-  expect(directives.tsInternal).toBeFalsy();
-  expect(directives.ignore).toBeFalsy();
+  expect(diagnostics).toEqual([]);
+  expect(Object.keys(types!)).toEqual(['testpkg.Internal']);
 });
 
 describe('@internal', () => {
   test('set on declaration', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `/** @internal */ export class Internal { public constructor() {} }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const classDecl = sourceFile.statements[0];
+    const { types, diagnostics } = compile('/** @internal */ export class Internal { public constructor() {} }');
 
-    // When
-    const directives = Directives.of(classDecl, unexpectedDiagnostic);
-
-    // Then
-    expect(directives.tsInternal).toBeTruthy();
-    expect(directives.ignore).toBeFalsy();
+    expect(diagnostics).toEqual([]);
+    expect(types).toEqual({});
   });
 
-  test('set on parent declaration', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `/** @internal */ export class Internal { public constructor() {} }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
+  test('next to @jsii ignore', () => {
+    const { types, diagnostics } = compile(
+      'export class Foo {\n  /**\n   * @jsii ignore\n   * @internal\n   */\n  public x(): void {}\n}',
     );
-    const classDecl = sourceFile.statements[0] as ts.ClassDeclaration;
-    const ctorDecl = classDecl.members[0];
 
-    // When
-    const directives = Directives.of(ctorDecl, unexpectedDiagnostic);
-
-    // Then
-    expect(directives.tsInternal).toBeFalsy();
-    expect(directives.ignore).toBeFalsy();
+    expect(diagnostics).toEqual([]);
+    expect(types!['testpkg.Foo']).not.toHaveProperty('methods');
   });
 });
 
 describe('@jsii', () => {
   test('without content', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `/** @jsii */ export class Internal { public constructor() {} }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const classDecl = sourceFile.statements[0];
-    let hadDiagnostic = false;
-    const onDiagnostic = (diag: JsiiDiagnostic) => {
-      expect(hadDiagnostic).toBeFalsy();
-      const formatted = formatDiagnostic(diag, __dirname);
-      expect(stripAnsi(formatted)).toMatchInlineSnapshot(`
-        "test.ts:1:5 - warning JSII2000: Missing argument to @jsii directive. Refer to the jsii compiler documentation for more information. [jsii-directive/missing-argument]
+    const source = '/** @jsii */ export class Internal { public constructor() {} }';
+    const { types, diagnostics } = compile(source);
 
-        1 /** @jsii */ export class Internal { public constructor() {} }
-              ~~~~~
-
-        "
-      `);
-      hadDiagnostic = true;
-    };
-
-    // When
-    const directives = Directives.of(classDecl, onDiagnostic);
-
-    // Then
-    expect(hadDiagnostic).toBeTruthy();
-    expect(directives.tsInternal).toBeFalsy();
-    expect(directives.ignore).toBeFalsy();
+    expect(diagnostics.map((d) => [d.jsiiCode, d.messageText])).toEqual([
+      [2000, 'Missing argument to @jsii directive. Refer to the jsii compiler documentation for more information.'],
+    ]);
+    expect(textAt(source, diagnostics[0])).toBe('@jsii');
+    expect(Object.keys(types!)).toEqual(['testpkg.Internal']);
   });
 
   test('with unknown directive', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `/** @jsii absolutely-not-a-directive */ export class Internal { public constructor() {} }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const classDecl = sourceFile.statements[0];
-    let hadDiagnostic = false;
-    const onDiagnostic = (diag: JsiiDiagnostic) => {
-      expect(hadDiagnostic).toBeFalsy();
-      const formatted = formatDiagnostic(diag, __dirname);
-      expect(stripAnsi(formatted)).toMatchInlineSnapshot(`
-        "test.ts:1:5 - warning JSII2999: Unknown @jsii directive: "absolutely-not-a-directive". Refer to the jsii compiler documentation for more information. [jsii-directive/unknown]
+    const source = '/** @jsii absolutely-not-a-directive */ export class Internal { public constructor() {} }';
+    const { types, diagnostics } = compile(source);
 
-        1 /** @jsii absolutely-not-a-directive */ export class Internal { public constructor() {} }
-              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-        "
-      `);
-      hadDiagnostic = true;
-    };
-
-    // When
-    const directives = Directives.of(classDecl, onDiagnostic);
-
-    // Then
-    expect(hadDiagnostic).toBeTruthy();
-    expect(directives.tsInternal).toBeFalsy();
-    expect(directives.ignore).toBeFalsy();
+    expect(diagnostics.map((d) => [d.jsiiCode, d.messageText])).toEqual([
+      [
+        2999,
+        'Unknown @jsii directive: "absolutely-not-a-directive". Refer to the jsii compiler documentation for more information.',
+      ],
+    ]);
+    expect(textAt(source, diagnostics[0])).toBe('@jsii absolutely-not-a-directive');
+    expect(Object.keys(types!)).toEqual(['testpkg.Internal']);
   });
 
   test('one known, one unknown directive', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `/**
+    const source = `/**
        * @jsii absolutely-not-a-directive
        * @jsii ignore
        */
-      export class Ignored { public constructor() {} }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const classDecl = sourceFile.statements[0];
-    let hadDiagnostic = false;
-    const onDiagnostic = (diag: JsiiDiagnostic) => {
-      expect(hadDiagnostic).toBeFalsy();
-      const formatted = formatDiagnostic(diag, __dirname);
-      expect(stripAnsi(formatted)).toMatchInlineSnapshot(`
-        "test.ts:2:10 - warning JSII2999: Unknown @jsii directive: "absolutely-not-a-directive". Refer to the jsii compiler documentation for more information. [jsii-directive/unknown]
+      export class Ignored { public constructor() {} }`;
+    const { types, diagnostics } = compile(source);
 
-        2        * @jsii absolutely-not-a-directive
-                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-        "
-      `);
-      hadDiagnostic = true;
-    };
-
-    // When
-    const directives = Directives.of(classDecl, onDiagnostic);
-
-    // Then
-    expect(hadDiagnostic).toBeTruthy();
-    expect(directives.tsInternal).toBeFalsy();
-    expect(directives.ignore).toBeTruthy();
+    expect(diagnostics.map((d) => d.jsiiCode)).toEqual([2999]);
+    expect(textAt(source, diagnostics[0])).toBe('@jsii absolutely-not-a-directive');
+    expect(types).toEqual({});
   });
 
   test('one known, one unknown directive in multi-line style', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `/**
+    const source = `/**
        * @jsii absolutely-not-a-directive
        *       ignore
        */
-      export class Ignored { public constructor() {} }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const classDecl = sourceFile.statements[0];
-    let hadDiagnostic = false;
-    const onDiagnostic = (diag: JsiiDiagnostic) => {
-      expect(hadDiagnostic).toBeFalsy();
-      const formatted = formatDiagnostic(diag, __dirname);
-      expect(stripAnsi(formatted)).toMatchInlineSnapshot(`
-        "test.ts:2:10 - warning JSII2999: Unknown @jsii directive: "absolutely-not-a-directive". Refer to the jsii compiler documentation for more information. [jsii-directive/unknown]
+      export class Ignored { public constructor() {} }`;
+    const { types, diagnostics } = compile(source);
 
-        2        * @jsii absolutely-not-a-directive
-                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-        3        *       ignore
-          ~~~~~~~~~~~~~~~~~~~~~
-
-        "
-      `);
-      hadDiagnostic = true;
-    };
-
-    // When
-    const directives = Directives.of(classDecl, onDiagnostic);
-
-    // Then
-    expect(hadDiagnostic).toBeTruthy();
-    expect(directives.tsInternal).toBeFalsy();
-    expect(directives.ignore).toBeTruthy();
+    expect(diagnostics.map((d) => d.jsiiCode)).toEqual([2999]);
+    expect(textAt(source, diagnostics[0])).toBe('@jsii absolutely-not-a-directive\n       *       ignore');
+    expect(types).toEqual({});
   });
 
   test('ignore declaration', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `/** @jsii ignore */ export class Ignored { public constructor() {} }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const classDecl = sourceFile.statements[0];
+    const { types, diagnostics } = compile('/** @jsii ignore */ export class Ignored { public constructor() {} }');
 
-    // When
-    const directives = Directives.of(classDecl, unexpectedDiagnostic);
-
-    // Then
-    expect(directives.tsInternal).toBeFalsy();
-    expect(directives.ignore).toBeTruthy();
+    expect(diagnostics).toEqual([]);
+    expect(types).toEqual({});
   });
 
   test('ignore declaration on index signature', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `export class Ignored {
+    const source = (directive: string) => `export class Ignored {
         public constructor() {}
-        /** @jsii ignore */
+        ${directive}
         [key: string]: unknown;
-      }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const classDecl = sourceFile.statements[0] as ts.ClassDeclaration;
-    const indexSignature = classDecl.members[1];
+      }`;
 
-    // When
-    const directives = Directives.of(indexSignature, unexpectedDiagnostic);
-
-    // Then
-    expect(directives.tsInternal).toBeFalsy();
-    expect(directives.ignore).toBeTruthy();
+    expect(compile(source('')).diagnostics.map((d) => d.jsiiCode)).toEqual([1999]);
+    const { types, diagnostics } = compile(source('/** @jsii ignore */'));
+    expect(diagnostics).toEqual([]);
+    expect(Object.keys(types!)).toEqual(['testpkg.Ignored']);
   });
 
-  test('suppress directive', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `export class Foo {
-        public constructor() {}
-        /** @jsii suppress JSII5019 this name is intentional */
-        public foo(): void {}
-      }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const classDecl = sourceFile.statements[0] as ts.ClassDeclaration;
-    const methodDecl = classDecl.members[1];
-
-    // When
-    const directives = Directives.of(methodDecl, unexpectedDiagnostic);
-
-    // Then
-    expect(directives.suppressions).toEqual(['JSII5019']);
-  });
-
-  test('multiple suppress directives', () => {
-    // Given
-    const sourceFile = ts.createSourceFile(
-      'test.ts',
-      `export class Foo {
-        public constructor() {}
-        /**
-         * @jsii suppress JSII5018
-         * @jsii suppress JSII5019
-         */
-        public foo(): void {}
-      }`,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
-    const classDecl = sourceFile.statements[0] as ts.ClassDeclaration;
-    const methodDecl = classDecl.members[1];
-
-    // When
-    const directives = Directives.of(methodDecl, unexpectedDiagnostic);
-
-    // Then
-    expect(directives.suppressions).toEqual(['JSII5018', 'JSII5019']);
-  });
+  // The suppress directive is in test/warnings.test.ts ("inline @jsii suppress").
 });
 
 describe('@jsii ignore', () => {
@@ -494,9 +305,3 @@ describe('@jsii ignore', () => {
     expect(assembly.types!['testpkg.Keep']).toBeDefined();
   });
 });
-
-function unexpectedDiagnostic(diag: JsiiDiagnostic) {
-  const formatted = formatDiagnostic(diag, __dirname);
-  // Always causes an assertion error
-  expect(stripAnsi(formatted)).toBeUndefined();
-}
