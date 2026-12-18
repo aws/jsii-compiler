@@ -788,13 +788,9 @@ function importedFunctionName(typeName: string, assembly: Assembly, projectInfo:
  */
 function findType(typeName: string, assemblies: readonly Assembly[]) {
   for (const asm of assemblies) {
-    if (asm.metadata?.jsii?.compiledWithDeprecationWarnings) {
-      const types = asm.types ?? {};
-      for (const name of Object.keys(types)) {
-        if (typeName === name) {
-          return { type: types[name], moduleName: asm.name };
-        }
-      }
+    const types = asm.types ?? {};
+    if (asm.metadata?.jsii?.compiledWithDeprecationWarnings && Object.hasOwn(types, typeName)) {
+      return { type: types[typeName], moduleName: asm.name };
     }
   }
   return {};
