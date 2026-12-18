@@ -24,17 +24,18 @@ The current status of `jsii` compiler releases is:
 
 | Release | Status      | EOS        | Comment                                                                                 |
 | ------- | ----------- | ---------- | --------------------------------------------------------------------------------------- |
-| `7.1.x` | Current     | TBD        | ![npm](https://img.shields.io/npm/v/jsii/v7.1-latest?label=jsii%40v7.1-latest&logo=npm) |
+| `7.2.x` | Current     | TBD        | ![npm](https://img.shields.io/npm/v/jsii/v7.1-latest?label=jsii%40v7.2-latest&logo=npm) |
+| `7.1.x` | Maintenance | TBD        | ![npm](https://img.shields.io/npm/v/jsii/v7.1-latest?label=jsii%40v7.1-latest&logo=npm) |
 | `6.0.x` | Maintenance | 2027-12-31 | ![npm](https://img.shields.io/npm/v/jsii/v6.0-latest?label=jsii%40v6.0-latest&logo=npm) |
 | `5.9.x` | Maintenance | 2027-01-01 | ![npm](https://img.shields.io/npm/v/jsii/v5.9-latest?label=jsii%40v5.9-latest&logo=npm) |
 
-### :arrow_up: Upgrading to jsii 7.1
+### :arrow_up: Upgrading to jsii 7.2
 
-`jsii` 7.1 compiles your library with [TypeScript 7.1][ts-7.1-announcement], the native port of the TypeScript
-compiler. For a library that builds with `jsii` 6.0, you will get mostly the same `.jsii` assembly and JavaScript
-output, only faster.
+`jsii` 7.2 compiles your library with TypeScript 7.2, the native port of the TypeScript compiler (see the
+[TypeScript 7.1 announcement][ts-7.1-announcement] for its background). For a library that builds with `jsii` 6.0,
+you will get mostly the same `.jsii` assembly and JavaScript output, only faster.
 
-`jsii` 7.1 reads doc comments with a new parser. It follows the [TSDoc](https://tsdoc.org) standard, plus the tags
+`jsii` 7.2 reads doc comments with a new parser. It follows the [TSDoc](https://tsdoc.org) standard, plus the tags
 `jsii` adds, such as `@jsii`, `@default` and `@stability`. Check that your doc comments follow it too.
 
 A type that you export under another name (`export { X as Z }`) is now named after the export, `pkg.Z`. `jsii` 6.0 named
@@ -45,7 +46,7 @@ watches your files itself and runs a full build after every change. On large pro
 `jsii` 6.0, which only checked and emitted what a change affected. We hope to make rebuilds faster again once the
 TypeScript 7 API supports it.
 
-`jsii` 7.1 needs Node.js 22.13.0 or later.
+`jsii` 7.2 needs Node.js 22.13.0 or later.
 
 `jsii` brings its own TypeScript 7 compiler and does not use the `typescript` package of your project. You can keep
 TypeScript 6 there for tools that need it, such as `typescript-eslint`.
