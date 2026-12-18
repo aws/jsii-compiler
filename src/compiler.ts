@@ -974,6 +974,7 @@ function startBackgroundCheck(
     errorCategory: DiagnosticCategory.Error,
     categories: Object.values(DiagnosticCategory).filter((c): c is number => typeof c === 'number'),
     noEmitOnError: !!project.program.getCompilerOptions().noEmitOnError,
+    sourceFiles: project.rootFileNames,
   });
 }
 
