@@ -61,9 +61,9 @@ describe('a type exported with "export { X }", without an export modifier', () =
     expect(assembly.types?.['testpkg.R']).toMatchObject({ properties: [{ type: { fqn: 'testpkg.sub.S' } }] });
   });
 
-  test('is still left out when it is exported only under another name', () => {
-    // "export { X as Z }" names the type after its declaration, see https://github.com/aws/jsii-compiler/issues/3033
-    expect(sourceToAssemblyHelper('class X {} export { X as Z };').types ?? {}).toEqual({});
+  test('is named after its export when it is exported under another name', () => {
+    // https://github.com/aws/jsii-compiler/issues/3033
+    expect(Object.keys(sourceToAssemblyHelper('class X {} export { X as Z };').types ?? {})).toEqual(['testpkg.Z']);
   });
 
   test('does not make a static method of a class merged with a namespace a declaration of its own', () => {

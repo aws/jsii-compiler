@@ -242,13 +242,13 @@ test('read default value', () => {
 test('read "see" annotation', () => {
   const assembly = compile(`
     /**
-     * @see http://lmgtfy.com/
+     * @see http://aws.amazon.com/
      */
     export class Foo {
     }
   `);
 
-  expect(assembly.types!['testpkg.Foo'].docs!.see).toBe('http://lmgtfy.com/');
+  expect(assembly.types!['testpkg.Foo'].docs!.see).toBe('http://aws.amazon.com/');
 });
 
 // ----------------------------------------------------------------------
@@ -403,7 +403,7 @@ test('a lone @ before a non-letter does not swallow the tags after it (#3444)', 
      * Summary.
      *
      * - Allowed characters: @, . and /.
-     * @see https://example.com/
+     * @see https://aws.amazon.com/
      */
     export interface Props {
       readonly tags?: string;
@@ -413,7 +413,7 @@ test('a lone @ before a non-letter does not swallow the tags after it (#3444)', 
   expect(assembly.types!['testpkg.Props'].docs).toEqual({
     summary: 'Summary.',
     remarks: '- Allowed characters: @, . and /.',
-    see: 'https://example.com/',
+    see: 'https://aws.amazon.com/',
   });
 });
 
@@ -585,14 +585,14 @@ test('@example can contain @ sign', () => {
 test('preserves {@link} labels that span multiple JSDoc lines', () => {
   const assembly = compile(`
     /**
-     * Matches the content of a variable that comes from a state. See {@link https://case.contract-testing.io/docs/defining-contracts/state-definitions | state
+     * Matches the content of a variable that comes from a state. See {@link https://docs.aws.amazon.com/cdk/v2/guide/defining-contracts/state-definitions | state
      * definitions}
-     * and {@link https://case.contract-testing.io/docs/reference/state-handlers | state handlers} for
+     * and {@link https://docs.aws.amazon.com/cdk/v2/guide/reference/state-handlers | state handlers} for
      * more details.
      *
-     * Also see {@link https://example.com/one-line | a one-line label}.
-     * Compact: {@link https://x.dev|label}.
-     * Compact multiline: {@link https://x.dev|label across
+     * Also see {@link https://aws.amazon.com/one-line | a one-line label}.
+     * Compact: {@link https://aws.com|label}.
+     * Compact multiline: {@link https://aws.com|label across
      * lines}.
      */
     export class Foo {
@@ -603,12 +603,12 @@ test('preserves {@link} labels that span multiple JSDoc lines', () => {
   const text = [docs.summary, docs.remarks].filter(Boolean).join('\n');
 
   expect(text).toContain(
-    '{@link https://case.contract-testing.io/docs/defining-contracts/state-definitions | state definitions}',
+    '{@link https://docs.aws.amazon.com/cdk/v2/guide/defining-contracts/state-definitions | state definitions}',
   );
-  expect(text).toContain('{@link https://case.contract-testing.io/docs/reference/state-handlers | state handlers}');
-  expect(text).toContain('{@link https://example.com/one-line | a one-line label}');
-  expect(text).toContain('{@link https://x.dev|label}.');
-  expect(text).toContain('{@link https://x.dev|label across lines}');
+  expect(text).toContain('{@link https://docs.aws.amazon.com/cdk/v2/guide/reference/state-handlers | state handlers}');
+  expect(text).toContain('{@link https://aws.amazon.com/one-line | a one-line label}');
+  expect(text).toContain('{@link https://aws.com|label}.');
+  expect(text).toContain('{@link https://aws.com|label across lines}');
 
   expect(text.match(/state definitions/g)).toEqual(['state definitions']);
   expect(text).not.toMatch(/\*\s*definitions/);
@@ -619,13 +619,13 @@ test('preserves multiline {@link} labels on methods and properties', () => {
   const assembly = compile(`
     export class Foo {
       /**
-       * See {@link https://example.com/method | method
+       * See {@link https://aws.amazon.com/method | method
        * label} for details.
        */
       public bar() {}
 
       /**
-       * See {@link https://example.com/property | property
+       * See {@link https://aws.amazon.com/property | property
        * label} for details.
        */
       public readonly baz: string = 'x';
@@ -640,9 +640,9 @@ test('preserves multiline {@link} labels on methods and properties', () => {
     .filter(Boolean)
     .join('\n');
 
-  expect(methodText).toContain('{@link https://example.com/method | method label}');
+  expect(methodText).toContain('{@link https://aws.amazon.com/method | method label}');
   expect(methodText).not.toMatch(/\*\s*label/);
-  expect(propertyText).toContain('{@link https://example.com/property | property label}');
+  expect(propertyText).toContain('{@link https://aws.amazon.com/property | property label}');
   expect(propertyText).not.toMatch(/\*\s*label/);
 });
 
@@ -675,11 +675,11 @@ test('gives {@link} labels as written', () => {
      * Resolved space {@link Foo some text}.
      * Unresolved pipe {@link Bar | b}.
      * Unresolved space {@link Bar some text}.
-     * URL pipe {@link https://x.dev|label}.
-     * URL space {@link https://x.dev label with spaces}.
+     * URL pipe {@link https://aws.com|label}.
+     * URL space {@link https://aws.com label with spaces}.
      * Unlabeled resolved {@link Foo}.
      * Unlabeled unresolved {@link Bar}.
-     * Unlabeled URL {@link https://x.dev}.
+     * Unlabeled URL {@link https://aws.com}.
      */
     export class Probe {}
   `);
@@ -692,11 +692,11 @@ test('gives {@link} labels as written', () => {
   expect(text).toContain('Resolved space {@link Foo some text}.');
   expect(text).toContain('Unresolved pipe {@link Bar | b}.');
   expect(text).toContain('Unresolved space {@link Bar some text}.');
-  expect(text).toContain('URL pipe {@link https://x.dev|label}.');
-  expect(text).toContain('URL space {@link https://x.dev label with spaces}.');
+  expect(text).toContain('URL pipe {@link https://aws.com|label}.');
+  expect(text).toContain('URL space {@link https://aws.com label with spaces}.');
   expect(text).toContain('Unlabeled resolved {@link Foo}.');
   expect(text).toContain('Unlabeled unresolved {@link Bar}.');
-  expect(text).toContain('Unlabeled URL {@link https://x.dev}.');
+  expect(text).toContain('Unlabeled URL {@link https://aws.com}.');
 });
 
 // ----------------------------------------------------------------------
@@ -705,14 +705,14 @@ test('renders {@link} labels in @deprecated and @see as {@link target | label}',
     export class Foo {}
     /**
      * @deprecated use {@link Foo | the replacement} instead
-     * @see {@link https://x.dev | see label}
+     * @see {@link https://aws.com | see label}
      */
     export class Probe {}
   `);
 
   const docs = assembly.types!['testpkg.Probe'].docs!;
   expect(docs.deprecated).toBe('use {@link Foo | the replacement} instead');
-  expect(docs.see).toBe('{@link https://x.dev | see label}');
+  expect(docs.see).toBe('{@link https://aws.com | see label}');
 });
 
 // ----------------------------------------------------------------------
@@ -1276,5 +1276,45 @@ describe('@example followed by an unrecognized tag', () => {
     const docs = assembly.types!['testpkg.Foo'].docs!;
     expect(docs.example).toBe('const x = 1;');
     expect(docs.stability).toBe(Stability.Stable);
+  });
+});
+
+// The first sentence of a doc comment is its summary, and the rest its remarks.
+describe('summary and remarks', () => {
+  function docsOf(text: string) {
+    const comment = `/**\n${text
+      .split('\n')
+      .map((line) => ` * ${line}`)
+      .join('\n')}\n */`;
+    return compileJsiiForTest(`${comment}\nexport class Foo {}`).assembly.types!['testpkg.Foo'].docs;
+  }
+
+  test('a single sentence gains a terminal period', () => {
+    expect(docsOf('Creates a bucket')).toEqual({ summary: 'Creates a bucket.' });
+  });
+
+  test('the first sentence is the summary, the rest the remarks', () => {
+    expect(docsOf('Creates a bucket. It is encrypted by default.')).toEqual({
+      summary: 'Creates a bucket.',
+      remarks: 'It is encrypted by default.',
+    });
+  });
+
+  test('a semicolon ends a sentence', () => {
+    expect(docsOf('the resource type;\nex: `AWS::S3::Bucket`')).toEqual({
+      summary: 'the resource type;',
+      remarks: 'ex: `AWS::S3::Bucket`',
+    });
+  });
+
+  test('a short first paragraph wins over the first sentence', () => {
+    expect(docsOf('A short title\n\nLonger body. With sentences.')).toEqual({
+      summary: 'A short title.',
+      remarks: 'Longer body. With sentences.',
+    });
+  });
+
+  test('an empty doc comment gives no docs', () => {
+    expect(docsOf('')).toBeUndefined();
   });
 });

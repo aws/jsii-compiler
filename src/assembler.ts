@@ -133,7 +133,7 @@ export interface WalkedExports {
   readonly exported: readonly RegisteredType[];
   readonly exportedSeq: ReadonlyMap<RegisteredType, number>;
   readonly typeFqnBySymbolId: ReadonlyMap<unknown, string>;
-  readonly exportedUnderOwnName: ReadonlySet<unknown>;
+  readonly exportedSymIds: ReadonlySet<unknown>;
   readonly strippedTypeSymIds: ReadonlySet<unknown>;
   readonly strippedTypeDecls: ReadonlyMap<string, any>;
   readonly strippedFqnBySymbolId: ReadonlyMap<unknown, string>;
@@ -727,10 +727,10 @@ export class Assembler {
    */
   private readonly strippedTypeSymIds = new Set<unknown>();
   /**
-   * The ids of the symbols the entry point exports under their own name, including through `export { X }` and in
+   * The ids of the symbols the entry point exports, under any name, including through `export { X }` and in
    * submodules and namespaces. Such a type is public even if its declaration has no `export` modifier.
    */
-  private readonly exportedUnderOwnName = new Set<unknown>();
+  private readonly exportedSymIds = new Set<unknown>();
   /** The checker `symbolIdentifier` reads names from: TypeScript's, with `_fullyQualifiedName`. */
   private readonly symbolIdChecker: SymbolIdChecker<any>;
   /** The declaration of each type dropped by --strip-deprecated, by fqn (for the JSII3999 of a leftover use). */
@@ -887,7 +887,7 @@ export class Assembler {
       exported: [...this.exported],
       exportedSeq: new Map(this.exportedSeq),
       typeFqnBySymbolId: new Map(this.typeFqnBySymbolId),
-      exportedUnderOwnName: new Set(this.exportedUnderOwnName),
+      exportedSymIds: new Set(this.exportedSymIds),
       strippedTypeSymIds: new Set(this.strippedTypeSymIds),
       strippedTypeDecls: new Map(this.strippedTypeDecls),
       strippedFqnBySymbolId: new Map(this.strippedFqnBySymbolId),
@@ -908,7 +908,7 @@ export class Assembler {
     this.exported.push(...walk.exported);
     for (const [entry, seq] of walk.exportedSeq.entries()) this.exportedSeq.set(entry, seq);
     for (const [id, fqn] of walk.typeFqnBySymbolId.entries()) this.typeFqnBySymbolId.set(id, fqn);
-    for (const id of walk.exportedUnderOwnName) this.exportedUnderOwnName.add(id);
+    for (const id of walk.exportedSymIds) this.exportedSymIds.add(id);
     for (const id of walk.strippedTypeSymIds) this.strippedTypeSymIds.add(id);
     for (const [fqn, decl] of walk.strippedTypeDecls.entries()) this.strippedTypeDecls.set(fqn, decl);
     for (const [id, fqn] of walk.strippedFqnBySymbolId.entries()) this.strippedFqnBySymbolId.set(id, fqn);
@@ -954,7 +954,7 @@ export class Assembler {
       map.clear();
       for (const [id, fqn] of entries) map.set(id, fqn);
     }
-    for (const set of [this.exportedUnderOwnName, this.strippedTypeSymIds]) {
+    for (const set of [this.exportedSymIds, this.strippedTypeSymIds]) {
       const ids = [...set].map(newId);
       set.clear();
       for (const id of ids) set.add(id);
@@ -1949,46 +1949,11 @@ export class Assembler {
   // -------------------------------------------------------------------------
 
   /**
-   * The exports of a module in the order TypeScript 6 lists them: the module's own exports first, then the names that
-   * its `export * from` declarations add, depth first. The TypeScript 7 checker lists the `export *`
-   * names first; jsii visits types (and so orders `assembly.types` and the deprecation validators) in this order.
+   * The exports of a module in the order the checker lists them. jsii visits types (and so orders `assembly.types`
+   * and the deprecation validators) in this order.
    */
-  // @TODO(NEXT): this re-sorts TS7's export order to TS6's only so `assembly.types` (and the fingerprint) match main.
-  // After 7.1's first release: use `checker.getExportsOfModule` order as is.
   private _exportsOfModule(moduleSym: any): any[] {
-    // @TODO(NEXT): this walk only reproduces the TypeScript 6 order so that `assembly.types` and the validators in
-    // `.warnings.jsii.js` come out as on main; the order has no meaning of its own. After 7.1's first release, use
-    // `checker.getExportsOfModule` as is and drop this method (outputs that follow the type order change once).
-    const exports: any[] = this.exportsOfModules.get(moduleSym.id) ?? this.checker.getExportsOfModule(moduleSym);
-    const rank = new Map<string, number>();
-    const visited = new Set<unknown>();
-    const visit = (sym: any): void => {
-      if (sym == null || visited.has(sym.id)) {
-        return;
-      }
-      visited.add(sym.id);
-      const stars: any[] = [];
-      for (const [name, own] of sym.getExports?.() ?? []) {
-        if (name === '__export') {
-          stars.push(own);
-        } else if (!rank.has(name)) {
-          rank.set(name, rank.size);
-        }
-      }
-      for (const star of stars) {
-        for (const handle of star.declarations ?? []) {
-          const specifier = handle.resolve(this.project)?.moduleSpecifier;
-          visit(specifier && this.checker.getSymbolAtLocation(specifier));
-        }
-      }
-    };
-    visit(moduleSym);
-    // Names not found by the walk keep their relative order, after the others.
-    const rankOf = (e: any) => rank.get(e.name) ?? rank.size;
-    return exports
-      .map((e, index) => ({ e, index }))
-      .sort((a, b) => rankOf(a.e) - rankOf(b.e) || a.index - b.index)
-      .map(({ e }) => e);
+    return this.exportsOfModules.get(moduleSym.id) ?? this.checker.getExportsOfModule(moduleSym);
   }
 
   /**
@@ -2028,7 +1993,7 @@ export class Assembler {
 
   /**
    * Walk the exports of the entry module and of its submodules, and register the types they export. The types are
-   * visited in the order their exports are seen, as jsii on TypeScript 6 visits them.
+   * visited in the order their exports are seen.
    */
   private _registerModuleExports(moduleExports: any[], entryPath?: string): void {
     const walk: ExportWalk = {
@@ -2069,8 +2034,8 @@ export class Assembler {
         continue;
       }
       // Only types and namespaces: a class merged with a namespace also lists its static members here.
-      if (e.name === sym.name && (sym.flags & EXPORTABLE_TYPE_FLAGS(SymbolFlags)) !== 0) {
-        this.exportedUnderOwnName.add(sym.id);
+      if ((sym.flags & EXPORTABLE_TYPE_FLAGS(SymbolFlags)) !== 0) {
+        this.exportedSymIds.add(sym.id);
       }
       const kind = declH.kind;
       if ([SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration].includes(kind)) {
@@ -2202,14 +2167,11 @@ export class Assembler {
   /**
    * The registrations of one type of this assembly: its canonical fqn, then one entry for each other module that
    * exports it, as jsii on TypeScript 6 gives (for example `aws_docdb` re-exporting `aws_rds.CaCertificate`). A type
-   * is named after its declaration, also when it is exported under another name (`export { X as Y }` gives `X`).
+   * is named after its export, so `export { X as Y }` gives `Y`.
    */
   private _registrationsOfType(exports: readonly LocalTypeExport[]): TypeRegistration[] {
     const best = this._canonicalExport(exports);
-    // @TODO(NEXT): after `export { X as Y }`, the package does not export `X`, so bindings cannot load it
-    // (https://github.com/aws/jsii-compiler/issues/3033). After 7.1's first release, name the entry after the
-    // export (`best.name`, `c.name`) or report renamed re-exports as an error.
-    const name = best.sym.name;
+    const name = best.name;
     const bestFqn = `${best.prefix}.${name}`;
     const registrations: TypeRegistration[] = [{ sym: best.sym, name, fqn: bestFqn, seq: best.seq }];
     const fqns = new Set<string>([bestFqn]);
@@ -2220,14 +2182,14 @@ export class Assembler {
       if (c === best || !this._isVisitedExport(c.aliasDeclH)) {
         continue;
       }
-      const fqn = `${c.prefix}.${name}`;
+      const fqn = `${c.prefix}.${c.name}`;
       // A type exported more than once under one fqn is visited once (main visits it once per export, and logs it
       // each time: https://github.com/aws/jsii-compiler/issues/3151). Only the verbose log differs.
       if (fqns.has(fqn)) {
         continue;
       }
       fqns.add(fqn);
-      registrations.push({ sym: c.sym, name, fqn, seq: c.seq });
+      registrations.push({ sym: c.sym, name: c.name, fqn, seq: c.seq });
     }
     return registrations;
   }
@@ -2450,8 +2412,8 @@ export class Assembler {
    * fqn, re-exported from another submodule, gets a second entry, but references resolve to its first fqn.
    *
    * A declaration is visited when it has an `export` modifier, or when the entry point exports it under its own name
-   * (`class X {} export { X };`, or a member of an exported ambient namespace). A type exported only under another
-   * name (`export { X as Z }`) is left out.
+   * (`class X {} export { X };`, or a member of an exported ambient namespace), also under another name
+   * (`export { X as Z }`).
    *
    * @param foreign whether the type is a dependency's type that references do not resolve to this entry for.
    */
@@ -2463,7 +2425,7 @@ export class Assembler {
     const decl = sym.declarations?.[0]?.resolve(this.project);
     const exported =
       (decl?.modifiers ?? []).some((m: any) => m.kind === this.ts.SyntaxKind.ExportKeyword) ||
-      this.exportedUnderOwnName.has(sym.id);
+      this.exportedSymIds.has(sym.id);
     if (!decl || !exported) {
       return;
     }
@@ -5178,7 +5140,7 @@ export class Assembler {
       reportInternal();
       hasError = true;
     }
-    const tsName: string = this.exportedUnderOwnName.has(sym.id)
+    const tsName: string = this.exportedSymIds.has(sym.id)
       ? this._fullyQualifiedName(sym)
       : this.checker.getFullyQualifiedName(sym);
     const groups = /^"([^"]+)"\.(.*)$/.exec(tsName);
@@ -5237,7 +5199,7 @@ export class Assembler {
     if (sym.name.startsWith('#')) {
       return true;
     }
-    if (this.exportedUnderOwnName.has(sym.id)) {
+    if (this.exportedSymIds.has(sym.id)) {
       return false;
     }
     const typeKinds = [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration];

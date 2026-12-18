@@ -118,3 +118,34 @@ describe('union types', () => {
     expect(propertyType('string | string').type).toEqual({ primitive: 'string' });
   });
 });
+
+// `Array` is a collection only when it is the one of the standard library: a declaration in a `lib.*.d.ts` file.
+describe('a class named Array', () => {
+  function diagnosticsWith(file: string, declaration: string): number[] {
+    const result = compileJsiiForTest(
+      {
+        'index.ts': `import { Array } from './${file.replace(
+          /(\.d)?\.ts$/,
+          '',
+        )}';\nexport interface IHolder { readonly a?: Array; }`,
+        [file]: declaration,
+      },
+      { captureDiagnostics: true },
+    );
+    return result.diagnostics.map((d) => (d as { jsiiCode?: number }).jsiiCode ?? 0).filter((code) => code > 3);
+  }
+
+  // JSII3000: a type of the project that is not exported, so it is not taken for the standard Array.
+  test.each([
+    ['lib.foo.ts', 'export class Array {}'], // not a .d.ts
+    ['mylib.es5.d.ts', 'export declare class Array {}'], // the name does not start with "lib."
+    ['tag-lib.something.d.ts', 'export declare class Array {}'],
+  ])('in %s is a class of the project', (file, declaration) => {
+    expect(diagnosticsWith(file, declaration)).toEqual([3000]);
+  });
+
+  // JSII1003: taken for the standard Array, which needs a type argument.
+  test('in a lib.*.d.ts file is the Array of the standard library', () => {
+    expect(diagnosticsWith('lib.mine.d.ts', 'export declare class Array {}')).toEqual([1003]);
+  });
+});

@@ -196,3 +196,18 @@ describe('enums', () => {
     expect(klass.methods?.[0].parameters).toEqual([{ name: '_color', optional: true, type: { fqn: 'testpkg.Color' } }]);
   });
 });
+
+// An interface without methods is a struct, unless its name says that it is behavioral: an "I" followed by a capital.
+describe('the name of an interface without methods', () => {
+  test.each([
+    ['IBucket', false],
+    ['IAMUser', false], // the second letter is a capital, even though the third is one too
+    ['IDs', false],
+    ['IonicColumnProps', true], // the second letter is not a capital
+    ['Bucket', true],
+    ['I', true], // too short
+  ])('%s makes it a struct: %s', (name, struct) => {
+    const type = interfaceOf(`export interface ${name} { readonly x: string; }`, name);
+    expect(type.datatype ?? false).toBe(struct);
+  });
+});

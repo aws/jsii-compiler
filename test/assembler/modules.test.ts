@@ -41,15 +41,38 @@ describe('re-exports', () => {
     expect((assembly.types!['testpkg.B'] as any).methods[0].returns).toEqual({ type: { fqn: 'testpkg.A' } });
   });
 
-  // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/3033
-  // The type should be named after its export (`testpkg.Z`), or the rename should be reported.
-  test('a type that is exported under another name keeps the name of its declaration', () => {
+  // https://github.com/aws/jsii-compiler/issues/3033
+  test('a type that is exported under another name is named after its export', () => {
     expect(
       typeNames({
-        'index.ts': "export { X as Z } from './other';",
-        'other.ts': 'export class X {}',
+        'index.ts': "export { X as Z, Y } from './other';",
+        'other.ts': 'export class X {}\nexport class Y {}',
       }),
-    ).toEqual(['testpkg.X']);
+    ).toEqual(['testpkg.Y', 'testpkg.Z']);
+  });
+
+  test('a type that a submodule exports under another name is named after that export', () => {
+    const { assembly } = compileJsiiForTest({
+      'index.ts': "export * as sub from './sub';",
+      'sub.ts': "export { X as Z } from './other';",
+      'other.ts': 'export class X {}',
+    });
+
+    expect(assembly.types!['testpkg.sub.Z']).toMatchObject({ name: 'Z', namespace: 'sub', symbolId: 'other:X' });
+    expect(Object.keys(assembly.types!)).toEqual(['testpkg.sub.Z']);
+  });
+
+  test('a reference to a type that is exported under another name uses that name', () => {
+    const { assembly } = compileJsiiForTest({
+      'index.ts': [
+        "import { X as Z } from './other';",
+        "export { X as Z } from './other';",
+        'export class Klass { public readonly z?: Z; }',
+      ].join('\n'),
+      'other.ts': 'export class X {}',
+    });
+
+    expect((assembly.types!['testpkg.Klass'] as any).properties[0].type).toEqual({ fqn: 'testpkg.Z' });
   });
 });
 
