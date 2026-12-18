@@ -62,10 +62,11 @@ interface FileImports {
  */
 export function updateKeptProject(
   host: CompilerHost,
-  edited: readonly string[],
+  editedOnDisk: readonly string[],
   session: WatchSession,
   last: BuildRun,
 ): Edit | undefined {
+  const edited = programFileNames(host.getProject(), editedOnDisk);
   const editedShapes = edited.map((file) => shapeOf(statementsOf(host, file)));
   for (const file of edited) {
     session.imports?.delete(file);
@@ -95,6 +96,16 @@ export function updateKeptProject(
   } finally {
     release();
   }
+}
+
+/**
+ * The names TypeScript gives `files` in the program. The file watcher gives paths as the system writes them, with `\`
+ * on Windows, while TypeScript writes `/`. Diagnostics and the last build's types name files the way TypeScript does.
+ *
+ * @internal exported for tests.
+ */
+export function programFileNames(project: TypeScriptProject, files: readonly string[]): string[] {
+  return files.map((file) => project.program.getSourceFile(file)?.fileName ?? file);
 }
 
 /**

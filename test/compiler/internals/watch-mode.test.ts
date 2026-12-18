@@ -5,9 +5,12 @@ import { loadAssemblyFromPath, writeAssembly } from '@jsii/spec';
 
 import { makeProjectInfo } from './make-project-info';
 import { Compiler } from '../../../src/compiler';
+import { CompilerHost } from '../../../src/compiler-host';
 import { Diagnostic } from '../../../src/diagnostic';
 import { AssemblyFiles, fingerprint } from '../../../src/fingerprint';
 import { TypeScriptConfigValidationRuleSet } from '../../../src/tsconfig';
+import { posixPath } from '../../../src/utils';
+import { programFileNames } from '../../../src/watch-edit';
 import { assemblyHasType, watchCompiler, WatchedCompiler } from '../../watch-helpers';
 
 // The watch mode of the `Compiler` class, which a test can only stop through the class: the CLI's --watch runs until
@@ -286,6 +289,22 @@ function tsconfigForNode18Strict() {
     include: [join('**', '*.ts')],
   };
 }
+
+test('programFileNames gives the names TypeScript uses for paths the file watcher gives', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jsii-program-file-names-'));
+  writeFileSync(join(dir, 'a.ts'), 'export class A {}\n');
+  writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ include: ['*.ts'] }));
+  const host = CompilerHost.open(dir);
+  try {
+    const file = join(dir, 'a.ts');
+    // On Windows the file watcher gives `\` separators; TypeScript reads them on every system.
+    const fromWatcher = [file.split('/').join('\\'), join(dir, 'sub', '..', 'a.ts')];
+    expect(programFileNames(host.getProject(), fromWatcher)).toEqual([posixPath(file), posixPath(file)]);
+  } finally {
+    host.close();
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
 
 test('AssemblyFiles makes the files writeAssembly writes, and none again for the same assembly', () => {
   const type = (name: string) => ({
