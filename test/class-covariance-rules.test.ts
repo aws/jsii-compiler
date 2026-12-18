@@ -1,3 +1,6 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { compileJsiiForErrors } from './compiler-helpers';
 import { compileJsiiForTest, TestWorkspace } from '../src';
 
@@ -128,6 +131,45 @@ describe('not allowed, although TypeScript allows it (it compares the shape of t
     ]);
   });
 
+  test('an interface that extends another interface than the one it is compared to', () => {
+    expect(
+      compileJsiiForErrors(`
+        export interface IX {}
+        export interface IA {}
+        export interface IB extends IX {}
+        export class A { public m(): IA { return undefined as any; } }
+        export class B extends A { public m(): IB { return undefined as any; } }
+      `),
+    ).toEqual([
+      '"testpkg.B#m" changes the return type to "testpkg.IB" when overriding testpkg.A. Change it to "testpkg.IA"',
+    ]);
+  });
+
+  test('an intersection in place of an interface, which is also not allowed as a return type', () => {
+    expect(
+      compileJsiiForErrors(`
+        export interface IA { readonly a: string; }
+        export interface IB { readonly b: string; }
+        export class A { public m(): IA { return undefined as any; } }
+        export class B extends A { public m(): IA & IB { return undefined as any; } }
+      `),
+    ).toEqual([
+      expect.stringContaining('Intersection types may only be used as inputs, but return type of method B.m()'),
+    ]);
+  });
+
+  test('an array in place of a class without members', () => {
+    expect(
+      compileJsiiForErrors(`
+        export class Sup {}
+        export class A { public m(): Sup { return undefined as any; } }
+        export class B extends A { public m(): Sup[] { return undefined as any; } }
+      `),
+    ).toEqual([
+      '"testpkg.B#m" changes the return type to "array<testpkg.Sup>" when overriding testpkg.A. Change it to "testpkg.Sup"',
+    ]);
+  });
+
   test('an interface instead of a class', () => {
     expect(
       compileJsiiForErrors(`
@@ -187,6 +229,58 @@ describe('types from a dependency', () => {
   test('cannot be changed to an unrelated class', () => {
     expect(overrideWithForeignTypes('Other')).toEqual([
       '"testpkg.B#m" changes the return type to "testpkg.Other" when overriding testpkg.A. Change it to "dependency.ForeignBase"',
+    ]);
+  });
+
+  // The assembly of the dependency is edited so that a type is missing from it, as with a dependency that is installed
+  // in another version than the one it was compiled against.
+  function withTypeMissingFromDependency(missing: string, source: string) {
+    return TestWorkspace.withWorkspace((ws) => {
+      ws.addDependency(
+        compileJsiiForTest(
+          'export interface IA { readonly a?: string; }\nexport class ForeignBase {}\nexport class ForeignDerived extends ForeignBase {}',
+          { packageJson: { name: 'dependency' } },
+        ),
+      );
+      const file = join(ws.dependencyDir('dependency'), '.jsii');
+      const assembly = JSON.parse(readFileSync(file, 'utf-8'));
+      delete assembly.types[`dependency.${missing}`];
+      writeFileSync(file, JSON.stringify(assembly));
+      return compileJsiiForErrors(source, {
+        compilationDirectory: ws.rootDirectory,
+        packageJson: { dependencies: { dependency: '*' }, peerDependencies: { dependency: '*' } },
+      });
+    });
+  }
+
+  test('that the assembly of the dependency does not have are reported, not compared', () => {
+    const errors = withTypeMissingFromDependency(
+      'IA',
+      `
+        import { IA } from 'dependency';
+        export interface IB extends IA { readonly b?: string; }
+        export class A { public m(): IA { return {}; } }
+        export class B extends A { public m(): IB { return {}; } }
+      `,
+    );
+
+    expect(errors).toContainEqual(expect.stringContaining('"dependency.IA"'));
+    expect(errors).not.toContainEqual(expect.stringContaining('changes the return type'));
+  });
+
+  test('cannot be changed to a class whose bases the assembly of the dependency does not have', () => {
+    expect(
+      withTypeMissingFromDependency(
+        'ForeignBase',
+        `
+          import { ForeignDerived } from 'dependency';
+          export class Other {}
+          export class A { public m(): Other { return new Other(); } }
+          export class B extends A { public m(): ForeignDerived { return undefined as any; } }
+        `,
+      ),
+    ).toEqual([
+      '"testpkg.B#m" changes the return type to "dependency.ForeignDerived" when overriding testpkg.A. Change it to "testpkg.Other"',
     ]);
   });
 });

@@ -60,14 +60,14 @@ describe('package.json validation', () => {
 
   test('accepts "author" and "repository" in their string forms', () => {
     const { assembly } = compileWith({
-      author: 'Jane Doe <jane@example.com> (https://example.com)',
+      author: 'Jane Doe <jane@amazon.com> (https://aws.amazon.com)',
       repository: 'aws/jsii-compiler',
     });
 
     expect(assembly.author).toEqual({
       name: 'Jane Doe',
-      email: 'jane@example.com',
-      url: 'https://example.com',
+      email: 'jane@amazon.com',
+      url: 'https://aws.amazon.com',
       roles: ['author'],
     });
     expect(assembly.repository).toEqual({ type: 'git', url: 'https://github.com/aws/jsii-compiler.git' });
@@ -85,24 +85,24 @@ describe('package.json validation', () => {
 
   describe('repository type', () => {
     test('is guessed from the URL scheme when absent', () => {
-      expect(compileWith({ repository: { url: 'svn://example.com/repo' } }).assembly.repository?.type).toBe('svn');
+      expect(compileWith({ repository: { url: 'svn://aws.amazon.com/repo' } }).assembly.repository?.type).toBe('svn');
     });
 
     test('is "git" when the URL ends in ".git"', () => {
-      expect(compileWith({ repository: { url: 'https://example.com/repo.git' } }).assembly.repository?.type).toBe(
-        'git',
-      );
+      expect(
+        compileWith({ repository: { url: 'https://github.com/aws/jsii-compiler.git' } }).assembly.repository?.type,
+      ).toBe('git');
     });
 
     test.each(['http', 'https'])('cannot be guessed from a plain %s URL', (scheme) => {
-      expect(() => compileWith({ repository: { url: `${scheme}://example.com/repo` } })).toThrow(
+      expect(() => compileWith({ repository: { url: `${scheme}://github.com/aws/jsii-compiler` } })).toThrow(
         /must specify the "repository.type" attribute/,
       );
     });
 
     test('cannot be guessed from a URL without a scheme', () => {
-      expect(() => compileWith({ repository: { url: 'github.com/example/repo' } })).toThrow(
-        /must specify the "repository.type" attribute \(could not guess from github\.com\/example\/repo\)/,
+      expect(() => compileWith({ repository: { url: 'github.com/aws/jsii-compiler' } })).toThrow(
+        /must specify the "repository.type" attribute \(could not guess from github\.com\/aws\/jsii-compiler\)/,
       );
     });
   });
@@ -203,5 +203,71 @@ describe('dependencies', () => {
         compileWith({ dependencies: LOCAL, peerDependencies: LOCAL }, (ws) => withLocalPackage(ws, false)),
       ).toThrow(/Expected to find .jsii file in .*local/);
     });
+  });
+});
+
+describe('license', () => {
+  test.each(['LicenseRef-Proprietary', 'LicenseRef-acme.license-1.0'])('accepts the license %s', (license) => {
+    expect(compileWith({ license }).assembly.license).toBe(license);
+  });
+
+  test.each([
+    'Not an SPDX licence ID',
+    'SEE LICENSE IN LICENSE',
+    'UNLICENCED',
+    'unlicensed',
+    'LicenseRef-',
+    'LicenseRef-not valid',
+    'licenseref-Proprietary',
+    'DocumentRef-spdx:LicenseRef-Proprietary',
+  ])('rejects the license %j', (license) => {
+    expect(() => compileWith({ license })).toThrow(/invalid license identifier/i);
+  });
+});
+
+describe('versions of dependencies', () => {
+  test('rejects a dependency whose installed version is not in the declared range', () => {
+    expect(() =>
+      compileWith(
+        { dependencies: { dependency: '^1.2.5' }, peerDependencies: { dependency: '^1.2.5' } },
+        installDependency,
+      ),
+    ).toThrow(/Declared dependency on version \^1\.2\.5 of dependency, but version 0\.0\.1 was found/);
+  });
+
+  test('a dependency whose assembly is compressed is found', () => {
+    const { assembly } = compileWith(DEPENDS_ON_IT, (ws) =>
+      ws.addDependency(
+        compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'dependency' }, compressAssembly: true }),
+      ),
+    );
+
+    expect(assembly.dependencies).toEqual({ dependency: '*' });
+  });
+});
+
+describe('jsii.targets', () => {
+  test.each([
+    ['Go packageName', { go: { moduleName: 'asdf', packageName: 'as-df' } }],
+    ['.NET namespace', { dotnet: { namespace: 'a-x', packageId: 'asdf' } }],
+    ['Java package', { java: { package: 'as-df', maven: { artifactId: 'asdf', groupId: 'asdf' } } }],
+    ['Python module', { python: { module: 'as-df', distName: 'as-df' } }],
+  ])('rejects a %s that is not an identifier', (_name, targets) => {
+    expect(() => compileWith({ jsii: { targets } })).toThrow(/contains non-identifier characters/);
+  });
+
+  test.each(['com.amazonaws.class', 'com.amazonaws.1abc'])(
+    'rejects a Java package with a component that is not a Java identifier (%s)',
+    (pkg) => {
+      expect(() =>
+        compileWith({ jsii: { targets: { java: { package: pkg, maven: { artifactId: 'asdf', groupId: 'asdf' } } } } }),
+      ).toThrow(/not a valid Java identifier/);
+    },
+  );
+});
+
+describe('jsii.validateTsconfig', () => {
+  test.each(['', ' ', 'definitely-invalid1234'])('rejects the rule set "%s"', (ruleSet) => {
+    expect(() => compileWith({ jsii: { validateTsconfig: ruleSet } })).toThrow(/Invalid validateTsconfig/);
   });
 });

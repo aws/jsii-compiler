@@ -249,7 +249,7 @@ function addToEmittedJs(
       }
     }
     if (prepend.length > 0) {
-      edits.push(...prependStatements(jsText, jsSource, tsSource, ts.SyntaxKind, prepend));
+      edits.push(...prependStatements(jsText, jsSource, ts.SyntaxKind, prepend));
     }
     return insertIntoEmittedJs(jsFile, jsText, edits);
   } finally {

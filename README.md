@@ -31,7 +31,34 @@ The current status of `jsii` compiler releases is:
 
 ### :arrow_up: Upgrading to jsii 7.2
 
-tbd
+`jsii` 7.2 compiles your library with TypeScript 7.2, the native port of the TypeScript compiler (see the
+[TypeScript 7.1 announcement][ts-7.1-announcement] for its background). For a library that builds with `jsii` 6.0,
+you will get mostly the same `.jsii` assembly and JavaScript output, only faster.
+
+`jsii` 7.2 reads doc comments with a new parser. It follows the [TSDoc](https://tsdoc.org) standard, plus the tags
+`jsii` adds, such as `@jsii`, `@default` and `@stability`. Check that your doc comments follow it too.
+
+A type that you export under another name (`export { X as Z }`) is now named after the export, `pkg.Z`. `jsii` 6.0 named
+it after the declaration, `pkg.X`, which other languages could not load.
+
+`jsii --watch` works differently. The TypeScript 7 API has no watch mode and no incremental builds, so `jsii` now
+watches your files itself and runs a full build after every change. On large projects, rebuilds are slower than with
+`jsii` 6.0, which only checked and emitted what a change affected. We hope to make rebuilds faster again once the
+TypeScript 7 API supports it.
+
+`jsii` 7.2 needs Node.js 22.13.0 or later.
+
+`jsii` brings its own TypeScript 7 compiler and does not use the `typescript` package of your project. You can keep
+TypeScript 6 there for tools that need it, such as `typescript-eslint`.
+
+TypeScript 7 no longer accepts the options that TypeScript 6.0 deprecates, and no longer infers `rootDir`. The
+`tsconfig.json` that `jsii` generates already handles both. If you provide your own, see the
+[TypeScript 7.0 announcement][ts-7.0-announcement] for what to change.
+
+We maintain `jsii` 6.0 until 2027-12-31. Stay on it if something in your build is not ready for TypeScript 7 yet.
+
+[ts-7.0-announcement]: https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/
+[ts-7.1-announcement]: https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/
 
 ## :question: Documentation
 

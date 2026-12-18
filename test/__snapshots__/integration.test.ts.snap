@@ -292,8 +292,8 @@ exports[`integration test: @scope/jsii-calc-base-of-base 1`] = `
         "strict": true,
       },
     },
-    "tscOutDir": "./build",
-    "tscRootDir": ".",
+    "tscOutDir": "build",
+    "tscRootDir": "",
   },
   "name": "@scope/jsii-calc-base-of-base",
   "repository": {
