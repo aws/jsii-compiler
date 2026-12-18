@@ -86,6 +86,16 @@ export type ValidationFunction = (
   useFeatures: FeatureTracker,
 ) => void;
 
+/**
+ * Set what a member overrides. A member that has it already is not written to: in watch mode, the types taken from an
+ * earlier build are frozen (see `AssemblyFiles`).
+ */
+export function setOverrides(member: spec.Method | spec.Property, fqn: string): void {
+  if (member.overrides !== fqn) {
+    member.overrides = fqn;
+  }
+}
+
 function _defaultValidations(): ValidationFunction[] {
   // The same order as on main, which decides the order of the diagnostics.
   return [
@@ -369,7 +379,7 @@ function _defaultValidations(): ValidationFunction[] {
       _assertSignaturesMatch(overridden, method, `${type.fqn}#${method.name}`, `overriding ${baseType.fqn}`, {
         allowReturnTypeCovariance: true,
       });
-      method.overrides = baseType.fqn;
+      setOverrides(method, baseType.fqn);
       return true;
     }
 
@@ -388,7 +398,7 @@ function _defaultValidations(): ValidationFunction[] {
       _assertPropertiesMatch(overridden, property, `${type.fqn}#${property.name}`, `overriding ${baseType.fqn}`, {
         allowCovariance: true,
       });
-      property.overrides = baseType.fqn;
+      setOverrides(property, baseType.fqn);
       return true;
     }
 
@@ -409,7 +419,7 @@ function _defaultValidations(): ValidationFunction[] {
           });
           // We won't replace a previous overrides declaration from a method override, as those have
           // higher precedence than an initial implementation.
-          method.overrides = method.overrides ?? iface;
+          setOverrides(method, method.overrides ?? iface);
           return true;
         }
         if (_validateMethodImplementation(method, ifaceType)) {
@@ -443,7 +453,7 @@ function _defaultValidations(): ValidationFunction[] {
           );
           // We won't replace a previous overrides declaration from a property override, as those
           // have higher precedence than an initial implementation.
-          property.overrides = property.overrides ?? ifaceType.fqn;
+          setOverrides(property, property.overrides ?? ifaceType.fqn);
           return true;
         }
         if (_validatePropertyImplementation(property, ifaceType)) {

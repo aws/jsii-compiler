@@ -35,8 +35,6 @@ export interface BackgroundCheckOptions {
   readonly categories: readonly number[];
   /** Whether errors skip the emit. */
   readonly noEmitOnError: boolean;
-  /** Whether to emit the whole program (default: yes). When it is `false`, the worker only type-checks. */
-  readonly emit?: boolean;
 }
 
 export interface BackgroundCheckResult {
@@ -115,7 +113,7 @@ function runWorker(data: BackgroundCheckOptions & WorkerData): void {
       (x) => x.category === data.errorCategory || !data.categories.includes(x.category),
     );
     let emit;
-    if (data.emit !== false && !(hasErrors && data.noEmitOnError)) {
+    if (!(hasErrors && data.noEmitOnError)) {
       const result = program.emit();
       emit = {
         emitSkipped: result?.emitSkipped,
