@@ -23,7 +23,7 @@ export const SUPPORT_POLICY: ReleasesDocument = {
  * Release lines integrated on a `preview/vX.Y` branch ahead of becoming
  * current. They only get `dev` pre-releases, never full releases.
  */
-export const PREVIEW_RELEASES: readonly string[] = [];
+export const PREVIEW_RELEASES: readonly string[] = ['7.2'];
 
 export class SupportPolicy {
   /**
