@@ -1,20 +1,18 @@
 import { compileJsiiForTest, JsiiDiagnostic } from '../../src';
-import { silencedWarnings } from '../../src/warnings';
-
-afterEach(() => {
-  silencedWarnings.clear();
-});
 
 describe('@jsii suppress', () => {
   test('ignores an unknown identifier and does not suppress anything', () => {
-    silencedWarnings.add(3);
     const result = compileJsiiForTest(
-      `
+      {
+        'index.ts': `
       export class Foo {
         /** @jsii suppress not-a-diagnostic */
         public foo(): void { /* noop */ }
       }
     `,
+        // So that JSII0003 (no README.md) is not one of the warnings.
+        'README.md': '# Test package',
+      },
       { captureDiagnostics: true },
       { failOnWarnings: true },
     );
