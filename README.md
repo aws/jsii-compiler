@@ -187,6 +187,39 @@ directive on a class will suppress matching warnings on all methods and properti
 Only warnings that reference a source code location can be suppressed inline. Warnings not tied to a specific node
 (e.g. `JSII0003` for a missing README) are not affected.
 
+## :pencil2: Editor Support (Language Server)
+
+`jsii` ships a language server that shows jsii warnings and errors in your editor while you type, with quick fixes. It
+wraps the TypeScript language server, so everything TypeScript does keeps working.
+
+### Visual Studio Code
+
+Add these settings to `.vscode/settings.json` to use it with the TypeScript 7 support of VS Code:
+
+```json
+{
+  "js/ts.experimental.useTsgo": true,
+  "js/ts.tsdk.path": "./node_modules/jsii/tsdk"
+}
+```
+
+Or these ones to use it with the built-in TypeScript 6 support:
+
+```json
+{
+  "js/ts.tsdk.path": "./node_modules/jsii/tsdk/ts6/lib"
+}
+```
+
+Then restart the TypeScript server.
+
+### Other editors
+
+Start `jsii --lsp --stdio` as the language server for TypeScript files.
+
+The server caches its results in `node_modules/.cache/jsii/language-server`. Run the `Clear jsii cache and check all`
+code action, or delete that directory, to clear it.
+
 ## :balance_scale: License
 
 **jsii** is distributed under the [Apache License, Version 2.0][apache-2.0].
