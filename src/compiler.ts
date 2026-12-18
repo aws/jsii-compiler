@@ -892,10 +892,11 @@ export function buildProject(options: BuildProjectOptions): BuildProjectResult {
 /**
  * Open the TypeScript 7 project of the tsconfig.
  *
- * TypeScript 7 no longer infers `rootDir` from the common directory of the sources when `outDir` is set (TS5011).
- * jsii on TypeScript 6 relied on that inference for the output layout, and recorded the inferred directory as
- * `metadata.tscRootDir`. For a generated tsconfig, this infers it from the root files, writes it into the tsconfig and
- * opens the project again.
+ * TypeScript 7 no longer infers `rootDir` from the common directory of the sources when `outDir` is set. jsii on
+ * TypeScript 6 relied on that inference for the output layout, and recorded the inferred directory as
+ * `metadata.tscRootDir`. For a generated tsconfig with an `outDir` and no `rootDir`, this infers it from the root files,
+ * writes it into the tsconfig and opens the project again. TypeScript does not always report this case (TS5011), for
+ * example not for a composite project, so it is checked on the options.
  */
 function openProject(options: BuildProjectOptions): { host: CompilerHost; project: TypeScriptProject } {
   const { projectRoot, projectInfo, tsconfigFileName } = options;
@@ -904,12 +905,12 @@ function openProject(options: BuildProjectOptions): { host: CompilerHost; projec
   if (!options.generatedTsconfig || projectInfo.tsc?.rootDir != null) {
     return { host, project };
   }
-  // Only the diagnostics of the options and of the tsconfig. The full type check is slow, and the build runs it later.
-  const configDiagnostics = collectTsDiagnostics(project.program, CONFIG_DIAGNOSTICS);
-  const inferred = configDiagnostics.some((d) => d.code === 5011)
-    ? inferRootDir(project.rootFileNames, projectRoot)
-    : undefined;
-  if (inferred == null) {
+  const compilerOptions = project.program.getCompilerOptions();
+  const inferred =
+    compilerOptions.outDir != null && compilerOptions.rootDir == null
+      ? inferRootDir(project.rootFileNames, projectRoot)
+      : undefined;
+  if (!inferred) {
     return { host, project };
   }
   const tsconfigPath = path.join(projectRoot, tsconfigFileName ?? 'tsconfig.json');
@@ -1301,15 +1302,6 @@ const ALL_DIAGNOSTICS = [
   'getSyntacticDiagnostics',
   'getSemanticDiagnostics',
 ];
-
-/**
- * Collect the program's pre-emit diagnostics (options, global, syntactic and
- * semantic) from the program and map them to jsii's `Diagnostic` for the
- * standard reporting pipeline.
- */
-function collectTsDiagnostics(program: any, names = ALL_DIAGNOSTICS): Diagnostic[] {
-  return toDiagnostics(tsDiagnosticsOf(program, names));
-}
 
 /** The program's pre-emit diagnostics, in the shape of the API. */
 function tsDiagnosticsOf(program: any, names = ALL_DIAGNOSTICS): any[] {
