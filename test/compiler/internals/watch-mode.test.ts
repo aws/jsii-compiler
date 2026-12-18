@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadAssemblyFromPath } from '@jsii/spec';
@@ -43,6 +43,78 @@ describe('a generated tsconfig', () => {
       rmSync(sourceDir, { force: true, recursive: true });
     }
   }, 100_000);
+
+  describe('an incremental rebuild', () => {
+    const files = {
+      'index.ts': "export * from './a';\nexport * from './b';\n",
+      'a.ts': 'export class MarkerA {\n  public readonly name = "a";\n}\n',
+      'b.ts': 'export class MarkerB {}\n',
+      'readme.md': '# Test Package',
+    };
+    let sourceDir: string;
+    let watch: WatchedCompiler | undefined;
+    beforeEach(() => {
+      sourceDir = mkdtempSync(join(tmpdir(), 'jsii-compiler-watch-incremental-'));
+      for (const [name, text] of Object.entries(files)) {
+        writeFileSync(join(sourceDir, name), text);
+      }
+    });
+    afterEach(() => {
+      watch?.close();
+      rmSync(sourceDir, { force: true, recursive: true });
+    });
+
+    const outputs = (dir: string) =>
+      ['a.js', 'a.d.ts', 'b.js', 'b.d.ts', 'index.js', '.jsii'].map((name) => readFileSync(join(dir, name), 'utf8'));
+
+    test.each([
+      { description: 'a comment', text: `${files['a.ts']}// a comment\n`, marker: 'a comment', rewritesOthers: false },
+      {
+        description: 'a new property',
+        text: 'export class MarkerA {\n  public readonly name = "a";\n  public readonly other = 1;\n}\n',
+        marker: 'other',
+        rewritesOthers: true,
+      },
+    ])(
+      'after $description writes the same files as a new build',
+      async ({ text, marker, rewritesOthers }) => {
+        const compiler = new Compiler({
+          projectInfo: makeProjectInfo(sourceDir, 'index.d.ts'),
+          failOnWarnings: true,
+          projectReferences: false,
+        });
+        watch = await watchCompiler(compiler);
+        await watch.nextBuild();
+        const untouched = statSync(join(sourceDir, 'b.js')).mtimeMs;
+
+        await watch.nextBuild(
+          () => readFileSync(join(sourceDir, 'a.js'), 'utf8').includes(marker),
+          () => writeFileSync(join(sourceDir, 'a.ts'), text),
+        );
+        watch.close();
+
+        // Only the changed file is written, unless its declarations changed.
+        expect(statSync(join(sourceDir, 'b.js')).mtimeMs !== untouched).toBe(rewritesOthers);
+
+        const fresh = mkdtempSync(join(tmpdir(), 'jsii-compiler-watch-incremental-fresh-'));
+        try {
+          for (const [name, content] of Object.entries({ ...files, 'a.ts': text })) {
+            writeFileSync(join(fresh, name), content);
+          }
+          const build = new Compiler({
+            projectInfo: makeProjectInfo(fresh, 'index.d.ts'),
+            failOnWarnings: true,
+            projectReferences: false,
+          }).emit();
+          expect(build.emitSkipped).toBeFalsy();
+          expect(outputs(sourceDir)).toEqual(outputs(fresh));
+        } finally {
+          rmSync(fresh, { force: true, recursive: true });
+        }
+      },
+      100_000,
+    );
+  });
 });
 
 describe('a user-provided tsconfig', () => {

@@ -186,6 +186,40 @@ function isWatchedChange(state: WatchState, event: string, file: string): boolea
   );
 }
 
+/**
+ * The changes since the last build in watch mode. The next build can update its program with the changed files only
+ * when each change is a new text of a source file of the project. A file that is created, deleted or outside of the
+ * project, or a change of the configuration, makes the next build open the project again.
+ */
+class PendingChanges {
+  private readonly files = new Set<string>();
+  private other = false;
+
+  public constructor(private readonly root: string) {}
+
+  public add(state: WatchState, file: string): void {
+    const isProjectSource =
+      state.files.has(file) && isUnder(file, this.root) && !file.split(path.sep).includes('node_modules');
+    if (isProjectSource && /\.tsx?$/.test(file) && !/\.d\.ts$/.test(file) && fs.existsSync(file)) {
+      this.files.add(file);
+    } else {
+      this.other = true;
+    }
+  }
+
+  public addOtherChange(): void {
+    this.other = true;
+  }
+
+  /** The changed source files, or `undefined` when something else changed. This forgets the changes. */
+  public take(): string[] | undefined {
+    const files = this.other || this.files.size === 0 ? undefined : [...this.files];
+    this.files.clear();
+    this.other = false;
+    return files;
+  }
+}
+
 /** Whether `file` is inside `dir`, and not `dir` itself. */
 function isUnder(file: string, dir: string): boolean {
   const rel = path.relative(dir, file);
@@ -303,8 +337,10 @@ export class Compiler {
   private readonly configDiagnostics: Diagnostic[] = [];
   private readonly configPath: string;
   private readonly projectRoot: string;
-  /** Set by {@link watch}: builds then list their {@link WatchInputs}. */
-  private watching = false;
+  /** Set by {@link watch}: builds then list their {@link WatchInputs}, and keep their TypeScript 7 process. */
+  private watchSession: WatchSession | undefined;
+  /** Set by {@link watch} for a build after a change of source files alone: the files that changed. */
+  private changedFiles: readonly string[] | undefined;
   private watchInputs: WatchInputs | undefined;
 
   public constructor(private readonly options: CompilerOptions) {
@@ -354,7 +390,9 @@ export class Compiler {
       compressAssembly: this.options.compressAssembly,
       failOnWarnings: this.options.failOnWarnings,
       configFailsBuild: diagsHaveAbortableErrors(preDiagnostics, this.options.failOnWarnings),
-      listWatchInputs: this.watching,
+      listWatchInputs: this.watchSession != null,
+      session: this.watchSession,
+      changedFiles: this.changedFiles,
     });
     this.watchInputs = result.watchInputs;
 
@@ -406,9 +444,12 @@ export class Compiler {
     const generatedTsconfig = this.userProvidedTypeScriptConfig ? undefined : path.resolve(this.configPath);
 
     let timer: NodeJS.Timeout | undefined;
+    const pending = new PendingChanges(root);
     const rebuild = () => rebuildAfterChange(root, status, compile);
     const onEvent = (dir: string) => (event: string, name: string | Buffer | null) => {
-      if (name != null && isWatchedChange(state, event, path.resolve(dir, name.toString()))) {
+      const file = name != null ? path.resolve(dir, name.toString()) : undefined;
+      if (file != null && isWatchedChange(state, event, file)) {
+        pending.add(state, file);
         // Coalesce bursts of changes, like TypeScript does.
         clearTimeout(timer);
         timer = setTimeout(rebuild, 250);
@@ -419,6 +460,7 @@ export class Compiler {
     const polledConfigFiles = new Set<string>();
     const onConfigFileChange = (curr: fs.Stats, prev: fs.Stats) => {
       if (curr.mtimeMs !== prev.mtimeMs) {
+        pending.addOtherChange();
         clearTimeout(timer);
         timer = setTimeout(rebuild, 250);
       }
@@ -427,9 +469,14 @@ export class Compiler {
     let firstBuild = true;
     const compile = () => {
       const startTime = Date.now();
-      this.watching = true;
+      this.watchSession ??= {};
+      this.changedFiles = firstBuild ? undefined : pending.take();
       // The constructor validated the tsconfig before the first build.
       const invalid = firstBuild ? undefined : this.revalidateUserTsconfig();
+      if (invalid != null) {
+        // This build reads no file, so the next one must not rely on the changes it took.
+        pending.addOtherChange();
+      }
       firstBuild = false;
       const emitResult: EmitResult = invalid != null ? { emitSkipped: true, diagnostics: [invalid] } : this.emit();
       if (this.watchInputs != null) {
@@ -449,6 +496,8 @@ export class Compiler {
         }
         watchers.clear();
         updatePolledConfigFiles(polledConfigFiles, new Set(), onConfigFileChange);
+        this.watchSession?.host?.close();
+        this.watchSession = undefined;
       },
     };
 
@@ -760,6 +809,18 @@ export interface BuildProjectOptions {
   readonly configFailsBuild?: boolean;
   /** Whether to return the {@link WatchInputs} of the program (for watch mode). */
   readonly listWatchInputs?: boolean;
+  /** In watch mode: keeps the TypeScript 7 process of this build for the next one. */
+  readonly session?: WatchSession;
+  /**
+   * In watch mode: the source files whose text changed since the last build, when nothing else did. The build then
+   * updates the program it kept instead of opening a new one, and writes only the output files that can change.
+   */
+  readonly changedFiles?: readonly string[];
+}
+
+/** What watch mode keeps from one build to the next: the TypeScript 7 process, with the program of the last build. */
+export interface WatchSession {
+  host?: CompilerHost;
 }
 
 /**
@@ -885,16 +946,73 @@ function isOutsideOfDirectory(relativePath: string): boolean {
  * Run the ts backend for a package: produce and write the `.jsii` assembly.
  */
 export function buildProject(options: BuildProjectOptions): BuildProjectResult {
-  const { host, project } = openProject(options);
+  const { host, project, emitOnlyFiles } = openProject(options);
   const layout = outputLayout(options, project);
-  const check = startBackgroundCheck(host, project, options.projectRoot);
+  const check = startBackgroundCheck(host, project, options.projectRoot, emitOnlyFiles == null);
   try {
-    return new ProjectBuild(options, host, project, layout, check).run();
+    return new ProjectBuild(options, host, project, layout, check, emitOnlyFiles).run();
+  } catch (error) {
+    // The kept process may be in a state that the next build cannot use.
+    options.session?.host?.close();
+    if (options.session != null) {
+      options.session.host = undefined;
+    }
+    throw error;
   } finally {
     logTimingInfo(host);
     check?.wait();
-    host.close();
+    if (options.session == null) {
+      host.close();
+    }
   }
+}
+
+/** What opening the project gives: the host and its project, and the files to emit alone when only they can change. */
+interface OpenedProject {
+  readonly host: CompilerHost;
+  readonly project: TypeScriptProject;
+  readonly emitOnlyFiles?: readonly string[];
+}
+
+/**
+ * The project of the build. In watch mode, the TypeScript 7 process of the last build is kept and updated with the
+ * changed files, which gives it the chance to reuse its program. Else the project is opened new.
+ */
+function openProject(options: BuildProjectOptions): OpenedProject {
+  const { session, changedFiles } = options;
+  const kept = session?.host;
+  if (kept != null && changedFiles != null) {
+    try {
+      const emitOnlyFiles = updateKeptProject(kept, changedFiles);
+      return { host: kept, project: kept.getProject(), emitOnlyFiles };
+    } catch (error) {
+      LOG.debug(`the kept program could not be updated, opening a new one: ${String((error as Error)?.message)}`);
+    }
+  }
+  kept?.close();
+  const opened = openNewProject(options);
+  if (session != null) {
+    session.host = opened.host;
+  }
+  return opened;
+}
+
+/**
+ * Update the project of `host` with the source files that changed. Gives the files whose output can change alone, which
+ * are the changed ones, when the declarations they emit stay the same: the other files then see the same types. Else
+ * gives `undefined`, and all output files are written.
+ */
+function updateKeptProject(host: CompilerHost, changedFiles: readonly string[]): readonly string[] | undefined {
+  const declarationsBefore = declarationTexts(host, changedFiles);
+  host.update({}, changedFiles);
+  const declarationsAfter = declarationTexts(host, changedFiles);
+  return declarationsBefore != null && declarationsBefore === declarationsAfter ? changedFiles : undefined;
+}
+
+/** The declaration files TypeScript emits for `files`, as one text to compare. Gives `undefined` when it emits none. */
+function declarationTexts(host: CompilerHost, files: readonly string[]): string | undefined {
+  const output = host.getProject().program.getDeclarationEmit(files);
+  return output.emitSkipped || output.outputFiles.size === 0 ? undefined : JSON.stringify([...output.outputFiles]);
 }
 
 /**
@@ -906,7 +1024,7 @@ export function buildProject(options: BuildProjectOptions): BuildProjectResult {
  * writes it into the tsconfig and opens the project again. TypeScript does not always report this case (TS5011), for
  * example not for a composite project, so it is checked on the options.
  */
-function openProject(options: BuildProjectOptions): { host: CompilerHost; project: TypeScriptProject } {
+function openNewProject(options: BuildProjectOptions): OpenedProject {
   const { projectRoot, projectInfo, tsconfigFileName } = options;
   const host = CompilerHost.open(projectRoot, tsconfigFileName);
   const project = host.getProject();
@@ -967,6 +1085,7 @@ function startBackgroundCheck(
   host: CompilerHost,
   project: TypeScriptProject,
   projectRoot: string,
+  emitAll: boolean,
 ): BackgroundCheck | undefined {
   if (project.rootFileNames.length < MIN_FILES_FOR_BACKGROUND_CHECK) {
     return undefined;
@@ -974,6 +1093,7 @@ function startBackgroundCheck(
   return BackgroundCheck.start({
     packageDir: host.ts.packageDir,
     projectRoot,
+    emit: emitAll,
     tsconfigPath: host.tsconfigPath,
     errorCategory: DiagnosticCategory.Error,
     categories: Object.values(DiagnosticCategory).filter((c): c is number => typeof c === 'number'),
@@ -1031,6 +1151,8 @@ class ProjectBuild {
     private readonly project: TypeScriptProject,
     private readonly layout: OutputLayout,
     private readonly check: BackgroundCheck | undefined,
+    /** The source files to write the output of alone, when the output of the others cannot have changed. */
+    private readonly emitOnlyFiles?: readonly string[],
   ) {}
 
   public run(): BuildProjectResult {
@@ -1267,6 +1389,7 @@ class ProjectBuild {
         deprecationWarnings: assembled.deprecationWarnings,
         strippedClasses: assembled.strippedClasses,
         emitResult: this.checkedEmit,
+        onlyFiles: this.emitOnlyFiles,
         declarationsStripping: assembled.declarationsStripping,
       });
       return { ...result, failed: false };
