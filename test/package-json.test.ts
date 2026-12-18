@@ -205,3 +205,69 @@ describe('dependencies', () => {
     });
   });
 });
+
+describe('license', () => {
+  test.each(['LicenseRef-Proprietary', 'LicenseRef-acme.license-1.0'])('accepts the license %s', (license) => {
+    expect(compileWith({ license }).assembly.license).toBe(license);
+  });
+
+  test.each([
+    'Not an SPDX licence ID',
+    'SEE LICENSE IN LICENSE',
+    'UNLICENCED',
+    'unlicensed',
+    'LicenseRef-',
+    'LicenseRef-not valid',
+    'licenseref-Proprietary',
+    'DocumentRef-spdx:LicenseRef-Proprietary',
+  ])('rejects the license %j', (license) => {
+    expect(() => compileWith({ license })).toThrow(/invalid license identifier/i);
+  });
+});
+
+describe('versions of dependencies', () => {
+  test('rejects a dependency whose installed version is not in the declared range', () => {
+    expect(() =>
+      compileWith(
+        { dependencies: { dependency: '^1.2.5' }, peerDependencies: { dependency: '^1.2.5' } },
+        installDependency,
+      ),
+    ).toThrow(/Declared dependency on version \^1\.2\.5 of dependency, but version 0\.0\.1 was found/);
+  });
+
+  test('a dependency whose assembly is compressed is found', () => {
+    const { assembly } = compileWith(DEPENDS_ON_IT, (ws) =>
+      ws.addDependency(
+        compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'dependency' }, compressAssembly: true }),
+      ),
+    );
+
+    expect(assembly.dependencies).toEqual({ dependency: '*' });
+  });
+});
+
+describe('jsii.targets', () => {
+  test.each([
+    ['Go packageName', { go: { moduleName: 'asdf', packageName: 'as-df' } }],
+    ['.NET namespace', { dotnet: { namespace: 'a-x', packageId: 'asdf' } }],
+    ['Java package', { java: { package: 'as-df', maven: { artifactId: 'asdf', groupId: 'asdf' } } }],
+    ['Python module', { python: { module: 'as-df', distName: 'as-df' } }],
+  ])('rejects a %s that is not an identifier', (_name, targets) => {
+    expect(() => compileWith({ jsii: { targets } })).toThrow(/contains non-identifier characters/);
+  });
+
+  test.each(['com.example.class', 'com.example.1abc'])(
+    'rejects a Java package with a component that is not a Java identifier (%s)',
+    (pkg) => {
+      expect(() =>
+        compileWith({ jsii: { targets: { java: { package: pkg, maven: { artifactId: 'asdf', groupId: 'asdf' } } } } }),
+      ).toThrow(/not a valid Java identifier/);
+    },
+  );
+});
+
+describe('jsii.validateTsconfig', () => {
+  test.each(['', ' ', 'definitely-invalid1234'])('rejects the rule set "%s"', (ruleSet) => {
+    expect(() => compileWith({ jsii: { validateTsconfig: ruleSet } })).toThrow(/Invalid validateTsconfig/);
+  });
+});
