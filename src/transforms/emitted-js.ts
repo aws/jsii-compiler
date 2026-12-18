@@ -2,8 +2,7 @@
  * ---------------------------------------------------------------------------
  * Code jsii adds to the emitted `.js` after emit (TypeScript 7 has no
  * transformer hook): pairing the classes of a `.ts` file with the classes
- * emitted for it, and placing new code where the TypeScript 6 printer put the
- * nodes a transformer added, so the output stays the same as before.
+ * emitted for it, and placing new code in the emitted text.
  * ---------------------------------------------------------------------------
  */
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return */
@@ -139,8 +138,7 @@ function classDeclarations(sourceFile: any, k: any, qualify: boolean): Array<{ n
 /**
  * Where the printed statement goes in the body of an emitted member: before
  * the statement at `index`, laid out like the TypeScript printer lays out a
- * block, on one line (`{ a; b; }`) or one statement per line. (The comments
- * the TypeScript 6 printer lost in that body are removed by `rewrittenBodyEdits`.)
+ * block, on one line (`{ a; b; }`) or one statement per line.
  */
 export function statementInsertion(
   jsText: string,
@@ -175,140 +173,27 @@ export function statementInsertion(
 }
 
 /**
- * With --add-deprecation-warnings, main replaces the body of each method,
- * accessor and constructor it adds a warning call to, and the TypeScript 6
- * printer then loses the comments before the closing `}` of such a body. The
- * edits that remove the same comments from the body of `member`.
+ * The edit that adds `added` statements after the preamble at the top of an
+ * emitted file: the directives, "use strict", helpers, the `__esModule` marker,
+ * `exports.x = void 0` and hoisted `exports.f = f`.
  */
-// @TODO(NEXT): this deletes user comments only because TS6's printer lost them; TS7's emit keeps them. After 7.1's
-// first release: delete this function and its call.
-export function rewrittenBodyEdits(jsText: string, jsSource: any, member: any): Insertion[] {
-  const body = member.body;
-  const open = body.getStart(jsSource);
-  const multiLine = jsText.slice(open, body.end).includes('\n');
-  const replacement = multiLine ? `\n${indentationAt(jsText, member.getStart(jsSource))}` : ' ';
-  return dropCommentsBeforeClose(jsText, body.statements, open + 1, body.end - 1, replacement);
-}
-
-/**
- * The edit that removes the comments between the last element of a list the
- * TypeScript 6 printer rewrote (block statements, class members) and the
- * closing `}`: they belong to the `}` token, whose position is lost with the
- * new list. A comment on the line of the last element is its trailing comment
- * and is kept.
- */
-// @TODO(NEXT): TypeScript 6 lost these comments only as a side effect of a transformer replacing the list
-// (https://github.com/aws/jsii-compiler/issues/3001); nothing needs it. After 7.1's first release, keep the
-// comments: delete this function and its calls.
-export function dropCommentsBeforeClose(
-  jsText: string,
-  elements: readonly any[],
-  listStart: number,
-  close: number,
-  replacement: string,
-): Insertion[] {
-  const last = elements[elements.length - 1];
-  let tailStart = listStart;
-  if (last != null) {
-    const lineEnd = jsText.indexOf('\n', last.end);
-    tailStart = lineEnd >= 0 && lineEnd < close ? lineEnd : close;
-  }
-  if (jsText.slice(tailStart, close).trim() === '') {
-    return [];
-  }
-  return [{ offset: tailStart, length: close - tailStart, text: replacement }];
-}
-
-/**
- * The edits that add `added` statements at the top of an emitted file, laid
- * out like the TypeScript 6 printer did when a transformer made them the first
- * statements of the file:
- *
- * - they come after the CommonJS preamble ("use strict", helpers, the
- *   `__esModule` marker, `exports.x = void 0` and hoisted `exports.f = f`);
- * - the prologue directives of the `.ts` file are no longer a prologue, so they
- *   move after them (and a "use strict" is added back at the top);
- * - comments that the emit put between preamble lines (detached comments at the
- *   top of the file) move after them too, and comments at the end of the file are
- *   dropped (their positions are lost with the new statement list).
- */
-// @TODO(NEXT): the moved directives and header comments, and the dropped comments at the end of the file, are side
-// effects of TypeScript 6 printing a new statement list. After 7.1's first release, insert the added statements after
-// the preamble, and leave directives and comments where the emit put them.
-export function prependStatements(
-  jsText: string,
-  jsSource: any,
-  tsSource: any,
-  k: any,
-  added: readonly string[],
-): Insertion[] {
+export function prependStatements(jsText: string, jsSource: any, k: any, added: readonly string[]): Insertion[] {
   const statements: any[] = jsSource.statements;
-  const tsDirectives = prologueDirectives(tsSource, k);
-  const edits: Insertion[] = [];
-  const moved: string[] = [];
-  // The comments before the first `.ts` statement were its leading comments; they are lost with it when that
-  // statement emits no code (a type, for example).
-  const keepComments = tsDirectives.length > 0 || emitsCode(tsSource.statements[0], jsText, k);
-  const move = (from: number, to: number) => {
-    if (from < to) {
-      if (keepComments) {
-        moved.push(jsText.slice(from, to).trim());
-      }
-      edits.push({ offset: from, length: to - from, text: '' });
-    }
-  };
-  // Comments before the first statement (after a shebang).
-  const fileStart = jsText.startsWith('#!') ? jsText.indexOf('\n') + 1 : 0;
-  move(skipWhitespace(jsText, fileStart), statements[0].getStart(jsSource));
-
   let last = -1;
-  let directive = 0;
-  let keptUseStrict = false;
   while (last + 1 < statements.length) {
     const s = statements[last + 1];
-    const fromSource = isDirective(s, k) && s.getText(jsSource) === tsDirectives[directive];
-    if (!fromSource && !isPreamble(s.getText(jsSource))) {
+    if (!isDirective(s, k) && !isPreamble(s.getText(jsSource))) {
       break;
     }
     last++;
-    if (last > 0) {
-      move(skipWhitespace(jsText, statements[last - 1].end), s.getStart(jsSource));
-    }
-    if (fromSource) {
-      directive++;
-      const start = s.getStart(jsSource);
-      moved.push(s.getText(jsSource));
-      edits.push({ offset: start, length: skipWhitespace(jsText, s.end) - start, text: '' });
-    } else {
-      keptUseStrict ||= s.getText(jsSource) === '"use strict";';
-    }
   }
-  // shortcut: a file with nothing but its preamble has no class to inject into, so `last` is never the last statement.
-  if (!keptUseStrict) {
-    edits.push({ offset: statements[0].getStart(jsSource), text: '"use strict";\n' });
-  }
-
   const at = last >= 0 ? skipWhitespace(jsText, statements[last].end) : statements[0].getStart(jsSource);
-  edits.push({ offset: at, text: [...added, ...moved].map((line) => `${line}\n`).join('') });
-  edits.push(...trailingCommentsEdits(jsText, statements));
-  return edits;
+  return [{ offset: at, text: added.map((line) => `${line}\n`).join('') }];
 }
 
 /** Whether a statement is a directive, such as `"use strict";`. */
 function isDirective(statement: any, k: any): boolean {
   return statement?.kind === k.ExpressionStatement && statement.expression.kind === k.StringLiteral;
-}
-
-/** The text of the prologue directives of a `.ts` file: the directives it starts with. */
-function prologueDirectives(tsSource: any, k: any): string[] {
-  const directives: string[] = [];
-  for (const s of tsSource.statements) {
-    if (!isDirective(s, k)) {
-      break;
-    }
-    directives.push(s.getText(tsSource));
-  }
-  return directives;
 }
 
 /** Whether the text of an emitted statement is part of the CommonJS preamble the emit puts at the top of the file. */
@@ -321,58 +206,6 @@ function isPreamble(text: string): boolean {
     /^exports\.[\w$]+ = (exports\.[\w$]+ = )*void 0;$/.test(text) ||
     /^exports\.[\w$]+ = [A-Za-z_$][\w$]*;$/.test(text)
   );
-}
-
-/** The edit that drops the comments after the last statement, up to the `//# sourceMappingURL=` comment. */
-function trailingCommentsEdits(jsText: string, statements: readonly any[]): Insertion[] {
-  const end = statements[statements.length - 1].end;
-  const lineEnd = jsText.indexOf('\n', end);
-  const mapComment = jsText.lastIndexOf('\n//# sourceMappingURL=');
-  const tailEnd = mapComment >= lineEnd ? mapComment : jsText.length;
-  if (lineEnd >= 0 && jsText.slice(lineEnd, tailEnd).trim() !== '') {
-    return [{ offset: lineEnd, length: tailEnd - lineEnd, text: mapComment >= lineEnd ? '' : '\n' }];
-  }
-  return [];
-}
-
-/**
- * Whether a top-level `.ts` statement emits code (as opposed to a type, an
- * ambient declaration or an import that is only used for types).
- */
-function emitsCode(statement: any, jsText: string, k: any): boolean {
-  if (statement == null) {
-    return false;
-  }
-  const modifiers: any[] = statement.modifiers ?? [];
-  switch (statement.kind) {
-    case k.InterfaceDeclaration:
-    case k.TypeAliasDeclaration:
-      return false;
-    case k.EnumDeclaration:
-      return !modifiers.some((m) => m.kind === k.ConstKeyword || m.kind === k.DeclareKeyword);
-    case k.ModuleDeclaration:
-      return (
-        !modifiers.some((m) => m.kind === k.DeclareKeyword) &&
-        (statement.body?.kind === k.ModuleDeclaration
-          ? emitsCode(statement.body, jsText, k)
-          : (statement.body?.statements ?? []).some((s: any) => emitsCode(s, jsText, k)))
-      );
-    case k.ImportDeclaration: {
-      if (statement.importClause == null) {
-        return true;
-      }
-      // shortcut: an import is kept when the emitted file binds its module (`const x_1 = require("x")`).
-      const specifier = JSON.stringify(statement.moduleSpecifier.text);
-      return (
-        !statement.importClause.isTypeOnly &&
-        [`= require(${specifier})`, `(require(${specifier}))`].some((form) => jsText.includes(form))
-      );
-    }
-    case k.ExportDeclaration:
-      return !statement.isTypeOnly;
-    default:
-      return !modifiers.some((m) => m.kind === k.DeclareKeyword);
-  }
 }
 
 export function indentationAt(text: string, offset: number): string {
