@@ -1215,8 +1215,8 @@ describe('thrown exceptions have the expected stack trace', () => {
 
         DeprecationError: testpkg.DeprecatedConstructor#deprecated is deprecated, and will be removed in the next major release.
          for testing
-            at test (index.js:24:13)
-            at index.js:26:1"
+            at test (index.js:25:13)
+            at index.js:27:1"
       `);
     }
   });

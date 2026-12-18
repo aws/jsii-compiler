@@ -111,6 +111,15 @@ describe.each(FORMS)('rtti for the %s form', (_form, options) => {
     expect(new exports.Foo().label).toBe('label');
   });
 
+  test('a header comment and a directive stay where the emit put them', () => {
+    const files = compile(['// header', '"use strict";', '', 'export class Foo {}'].join('\n'), options);
+    const js = files['index.js'].split('\n');
+
+    expect(js.slice(0, 2)).toEqual(['// header', '"use strict";']);
+    expect(js.findIndex((line) => line.includes('jsii.rtti'))).toBeGreaterThan(1);
+    expect(load(files).Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
+  });
+
   test('a class that extends another and is exported with a default export', () => {
     const exports = load(
       compile('export class Base {}\nexport class Derived extends Base {\n  static readonly x = 1;\n}', options),

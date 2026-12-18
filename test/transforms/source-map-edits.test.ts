@@ -99,10 +99,10 @@ test('a file without a source map is edited as it is', () => {
 test.each([
   ['assignments', { target: 'es2020' }],
   ['static blocks', { target: 'es2022', useDefineForClassFields: false }],
-])('the comments before the closing brace are dropped and the map follows (%s form)', (_form, options) => {
+])('the comments before the closing brace are kept and the map follows (%s form)', (_form, options) => {
   const files = compile(SOURCE, { sourceMap: true, ...options });
 
   expect(files['index.js']).toContain('jsii.rtti');
-  expect(files['index.js']).not.toContain('// the end');
+  expect(files['index.js']).toContain('// the end');
   expect(pointsTo(files['index.js'], JSON.parse(files['index.js.map']).mappings, 'class Foo')).toBe(0);
 });
