@@ -37,6 +37,9 @@ output, only faster.
 `jsii` 7.1 reads doc comments with a new parser. It follows the [TSDoc](https://tsdoc.org) standard, plus the tags
 `jsii` adds, such as `@jsii`, `@default` and `@stability`. Check that your doc comments follow it too.
 
+A type that you export under another name (`export { X as Z }`) is now named after the export, `pkg.Z`. `jsii` 6.0 named
+it after the declaration, `pkg.X`, which other languages could not load.
+
 `jsii --watch` works differently. The TypeScript 7 API has no watch mode and no incremental builds, so `jsii` now
 watches your files itself and runs a full build after every change. On large projects, rebuilds are slower than with
 `jsii` 6.0, which only checked and emitted what a change affected. We hope to make rebuilds faster again once the
