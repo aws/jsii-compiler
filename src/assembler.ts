@@ -1623,7 +1623,15 @@ export class Assembler {
     const unions = [...new Map(types.filter((t) => (t?.flags ?? 0) & TypeFlags.Union).map((t) => [t.id, t])).values()];
     for (let i = 0; i < unions.length; i += PREFETCH_CHUNK) {
       try {
-        this.project.api.batch(...unions.slice(i, i + PREFETCH_CHUNK).map((t) => t.getTypes.gen()));
+        const members: any[][] = this.project.api.batch(
+          ...unions.slice(i, i + PREFETCH_CHUNK).map((t) => t.getTypes.gen()),
+        );
+        // An array in a union is converted with its element type, and a union element type with its members.
+        const references = members.flat().filter((m) => m?.isTypeReference?.());
+        this.checker.getTypeArguments.readAhead(references.map((r) => [r]));
+        const elements = references.flatMap((r) => this.checker.getTypeArguments(r) ?? []);
+        const elementUnions = elements.filter((e: any) => (e?.flags ?? 0) & TypeFlags.Union);
+        this.project.api.batch(...elementUnions.map((u: any) => u.getTypes.gen()));
       } catch {
         // shortcut: a failed batch reads nothing ahead; each union is then read when it is met, as before.
         return;
@@ -1715,16 +1723,23 @@ export class Assembler {
     this._prefetchSetterValueTypes(decls);
     const signatureKinds = [SyntaxKind.Constructor, SyntaxKind.MethodDeclaration, SyntaxKind.MethodSignature];
     const withSignatures = decls.flatMap((d) => (d.members ?? []).filter((m: any) => signatureKinds.includes(m.kind)));
+    const parameters: Array<[any, any]> = [];
     for (let i = 0; i < withSignatures.length; i += PREFETCH_CHUNK) {
-      this._prefetchSignatures(withSignatures.slice(i, i + PREFETCH_CHUNK));
+      this._prefetchSignatures(withSignatures.slice(i, i + PREFETCH_CHUNK), parameters);
     }
     this._prefetchUnionTypes([
       ...propertyTypes,
       ...this._returnTypeCache.values(),
       ...this._typeOfSymbolAtCache.values(),
     ]);
+    this._prefetchUnionNameSymbols(
+      parameters,
+      parameters.map(([p, node]) => this._typeOfSymbolAt(p, node)),
+    );
+    // A constructor parameter without docs takes those of a same-named property of a super type.
+    const constructorParameters = parameters.filter(([, node]) => node.parent?.kind === SyntaxKind.Constructor);
     try {
-      this._prefetchInheritedDocs(all);
+      this._prefetchInheritedDocs([...all, ...constructorParameters.map(([p]) => p)]);
     } catch {
       // shortcut: a failed request reads nothing more ahead; each member's super types are then read when it is visited.
     }
@@ -1741,7 +1756,7 @@ export class Assembler {
    * batch, instead of several round trips per declaration. `_signatureOf` and `_typeOfSymbolAt` then return them; the
    * values are the ones the single calls return.
    */
-  private _prefetchSignatures(decls: readonly any[]): void {
+  private _prefetchSignatures(decls: readonly any[], parameters: Array<[any, any]>): void {
     const { checker, project } = this;
     const signatures = this._signatureCache;
     const returnTypes = this._returnTypeCache;
@@ -1757,6 +1772,7 @@ export class Assembler {
         const node = prm.declarations?.[0] != null ? yield* prm.declarations[0].resolve.gen(project) : undefined;
         if (node != null) {
           types.set(`${prm.id}|${node.id}`, yield* checker.getTypeOfSymbolAtLocation.gen(prm, node));
+          parameters.push([prm, node]);
         }
       }
     }
