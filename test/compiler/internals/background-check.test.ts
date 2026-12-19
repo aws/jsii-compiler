@@ -36,6 +36,7 @@ test('gives no result when the worker fails, so the build checks and emits in it
     errorCategory: DiagnosticCategory.Error,
     categories: [DiagnosticCategory.Error],
     noEmitOnError: true,
+    sourceFiles: [],
   });
 
   expect(failing?.wait()).toBeUndefined();

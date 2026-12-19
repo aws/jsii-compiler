@@ -169,15 +169,59 @@ export function leadingDocComment(node: any, isParameter = false): DocComment | 
   const source = sourceTextOf(sourceFile);
   const leading = source.slice(node.pos, node.getStart(sourceFile));
   const ownLines = isParameter || node.pos === 0 ? 0 : leading.indexOf('\n') + 1 || leading.length;
-  const last = [...leading.slice(ownLines).matchAll(/\/\*\*[\s\S]*?\*\//g)].pop();
+  const last = [...leading.slice(ownLines).matchAll(DOC_BLOCK)].pop();
   const pos = node.pos + ownLines + (last?.index ?? 0);
-  const comment = last == null ? undefined : parseDocComment(source, pos, pos + last[0].length);
+  const end = pos + (last?.[0].length ?? 0);
+  const comment =
+    last == null ? undefined : preparsedComment(sourceFile, source, pos, end) ?? parseDocComment(source, pos, end);
   inFile.set(key, comment);
   return comment;
 }
 
 /** The doc comments read so far, by source file and then by the position of the declaration. */
 const LEADING = new WeakMap<object, Map<number, DocComment | undefined>>();
+
+/** A `/** ... *\/` block. */
+const DOC_BLOCK = /\/\*\*[\s\S]*?\*\//g;
+
+/** The doc comments of one source file, parsed ahead of time, by the position where each starts. */
+export type PreparsedDocComments = Map<number, { readonly end: number; readonly comment: DocComment }>;
+
+/** Parses every doc comment block in `source`, for `leadingDocComment` to find later. */
+export function parseAllDocComments(source: string): PreparsedDocComments {
+  const all: PreparsedDocComments = new Map();
+  for (const block of source.matchAll(DOC_BLOCK)) {
+    const pos = block.index!;
+    const end = pos + block[0].length;
+    all.set(pos, { end, comment: parseDocComment(source, pos, end) });
+  }
+  return all;
+}
+
+/**
+ * Where doc comments parsed ahead of time come from (the background check parses them on its own thread). It is given
+ * a file name and the length of the text it is to match, and returns `undefined` when it has nothing for that file.
+ */
+let preparsedSource: ((fileName: string, textLength: number) => PreparsedDocComments | undefined) | undefined;
+
+export function setPreparsedDocCommentsSource(source: typeof preparsedSource): void {
+  preparsedSource = source;
+}
+
+/** The comment parsed ahead of time at `pos` to `end`. Until the source has a file's comments, it asks again each time. */
+function preparsedComment(sourceFile: any, source: string, pos: number, end: number): DocComment | undefined {
+  let inFile = PREPARSED.get(sourceFile);
+  if (inFile === undefined) {
+    inFile = preparsedSource?.(sourceFile.fileName, source.length);
+    if (inFile !== undefined) {
+      PREPARSED.set(sourceFile, inFile);
+    }
+  }
+  const found = inFile?.get(pos);
+  return found?.end === end ? found.comment : undefined;
+}
+
+const PREPARSED = new WeakMap<object, PreparsedDocComments>();
 
 /** The text of a source file: the one the compiler holds, or else the one on disk. Read once per file. */
 export function sourceTextOf(sourceFile: any): string {

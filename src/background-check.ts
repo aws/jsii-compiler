@@ -18,6 +18,7 @@ import { isMainThread, MessageChannel, receiveMessageOnPort, Worker, workerData 
 import type * as spec from '@jsii/spec';
 import * as log4js from 'log4js';
 import { loadTypeScriptApi } from './compiler-host';
+import { parseAllDocComments, PreparsedDocComments, setPreparsedDocCommentsSource } from './doc-comments';
 import { AssemblyFile, assemblyFiles, fingerprint } from './fingerprint';
 import { jsClassIndices, withoutSourceMapComment } from './transforms/emitted-js';
 
@@ -35,6 +36,8 @@ export interface BackgroundCheckOptions {
   readonly categories: readonly number[];
   /** Whether errors skip the emit. */
   readonly noEmitOnError: boolean;
+  /** The source files of the project. The worker parses their doc comments for the build. */
+  readonly sourceFiles: readonly string[];
 }
 
 export interface BackgroundCheckResult {
@@ -81,6 +84,7 @@ const WORKER_KIND = 'jsii-background-check';
  */
 function runWorker(data: BackgroundCheckOptions & WorkerData): void {
   Atomics.store(data.done, 1, 1);
+  parseDocComments(data);
   const plain = (diagnostic: any) => {
     const out: any = {};
     for (const key of ['category', 'fileName', 'pos', 'end', 'code', 'text', 'messageText', 'message']) {
@@ -144,6 +148,24 @@ function runWorker(data: BackgroundCheckOptions & WorkerData): void {
   // After it parsed the emitted `.js` files, the worker takes the assembly when the build sends it, until the build
   // stops it. On a big project, the parsing ends long before the assembly is ready.
   data.port.on('message', (job) => makeAssemblyFiles(data, job));
+}
+
+/**
+ * Parse the doc comments of the project's source files, which the build needs while it assembles, and send each file's
+ * comments over as they are ready. This runs before the type check, which blocks this thread until it is done.
+ */
+function parseDocComments(data: BackgroundCheckOptions & WorkerData): void {
+  for (const fileName of data.sourceFiles) {
+    if (Atomics.load(data.done, 2) !== 0) {
+      return;
+    }
+    try {
+      const text = fs.readFileSync(fileName, 'utf8');
+      data.docs.postMessage({ fileName, textLength: text.length, comments: parseAllDocComments(text) });
+    } catch {
+      /* the build parses this file's comments itself */
+    }
+  }
 }
 
 /**
@@ -211,6 +233,8 @@ interface WorkerData {
   readonly kind: typeof WORKER_KIND;
   readonly done: Int32Array;
   readonly port: MessagePort;
+  /** Where the worker sends the doc comments it parsed. */
+  readonly docs: MessagePort;
 }
 
 if (!isMainThread && workerData?.kind === WORKER_KIND) {
@@ -225,12 +249,14 @@ export class BackgroundCheck {
       // [finished, started, stop parsing, assembly files sent]
       const done = new Int32Array(new SharedArrayBuffer(16));
       const { port1, port2 } = new MessageChannel();
+      const { port1: docs1, port2: docs2 } = new MessageChannel();
       const data: BackgroundCheckOptions & WorkerData = {
         ...options,
         tsconfigPath: path.resolve(options.tsconfigPath),
         kind: WORKER_KIND,
         done,
         port: port2,
+        docs: docs2,
       };
       // This file is also the worker's code. When the tests run it from the sources, it is TypeScript, which a worker
       // cannot load. The worker then uses the compiled file in `lib/`, which is built before the tests run. When that
@@ -242,10 +268,10 @@ export class BackgroundCheck {
         LOG.debug(`no worker to start: ${file} does not exist`);
         return undefined;
       }
-      const worker = new Worker(file, { workerData: data, transferList: [port2] });
+      const worker = new Worker(file, { workerData: data, transferList: [port2, docs2] });
       // The worker does not keep the process alive; the build waits for it.
       worker.unref();
-      return new BackgroundCheck(worker, done, port1);
+      return new BackgroundCheck(worker, done, port1, docs1);
     } catch (error: any) {
       LOG.debug(`the worker did not start: ${String(error?.message ?? error)}`);
       return undefined;
@@ -257,13 +283,35 @@ export class BackgroundCheck {
   private readonly parsed = new Map<string, ParsedJs & { text: string }>();
   /** The answer of the worker to `startAssemblyFiles`, once it came. */
   private assemblyFilesMessage?: { assemblyFiles?: AssemblyFile[] };
+  /** The doc comments the worker parsed, until `leadingDocComment` takes those of a file. */
+  private readonly docComments = new Map<string, { textLength: number; comments: PreparsedDocComments }>();
   private stopped = false;
 
   private constructor(
     private readonly worker: Worker,
     private readonly done: Int32Array,
     private readonly port: MessagePort,
-  ) {}
+    private readonly docsPort: MessagePort,
+  ) {
+    setPreparsedDocCommentsSource((fileName, textLength) => this.takeDocComments(fileName, textLength));
+  }
+
+  /** The comments the worker parsed of a file, if it has them yet and for a text of this length. */
+  private takeDocComments(fileName: string, textLength: number): PreparsedDocComments | undefined {
+    if (this.stopped) {
+      return undefined;
+    }
+    for (
+      let next = receiveMessageOnPort(this.docsPort as any);
+      next != null;
+      next = receiveMessageOnPort(this.docsPort as any)
+    ) {
+      this.docComments.set(next.message.fileName, next.message);
+    }
+    const found = this.docComments.get(fileName);
+    this.docComments.delete(fileName);
+    return found?.textLength === textLength ? found.comments : undefined;
+  }
 
   /**
    * Waits for the results. By the time this is called, this thread has nothing else
@@ -358,7 +406,10 @@ export class BackgroundCheck {
       Atomics.store(this.done, 2, 1);
       void this.worker.terminate();
       this.port.close();
+      this.docsPort.close();
       this.parsed.clear();
+      this.docComments.clear();
+      setPreparsedDocCommentsSource(undefined);
     }
   }
 }
