@@ -1,8 +1,8 @@
 import { compileJsiiForDiagnostics } from '../compiler-helpers';
 
 describe('JSII7000 documentation/non-existent-parameter', () => {
-  test('is reported when @param refers to a parameter the method does not have', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported when @param refers to a parameter the method does not have', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Klass {
         /**
          * Does a thing.
@@ -23,8 +23,8 @@ describe('JSII7000 documentation/non-existent-parameter', () => {
     );
   });
 
-  test('is not reported when every @param exists', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is not reported when every @param exists', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Klass {
         /**
          * @param actual the parameter
@@ -40,8 +40,8 @@ describe('JSII7000 documentation/non-existent-parameter', () => {
 });
 
 describe('JSII7999 documentation/documentation-error', () => {
-  test('is reported when a doc tag is malformed', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported when a doc tag is malformed', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       /** @deprecated */
       export class Klass {}
     `);
@@ -54,8 +54,8 @@ describe('JSII7999 documentation/documentation-error', () => {
     );
   });
 
-  test('is reported at the declaration of an interface with a malformed doc tag', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported at the declaration of an interface with a malformed doc tag', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       /** @stability unknown */
       export interface IKlass {}
     `);

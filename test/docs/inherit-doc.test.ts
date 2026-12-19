@@ -2,8 +2,8 @@ import { compileJsiiForTest } from '../../src/helpers';
 
 // How a declaration takes the docs of another one with the inline `{@inheritDoc X}` tag.
 describe('{@inheritDoc X}', () => {
-  const compile = (source: string) => {
-    const result = compileJsiiForTest(source, { captureDiagnostics: true });
+  const compile = async (source: string) => {
+    const result = await compileJsiiForTest(source, { captureDiagnostics: true });
     const warnings = result.diagnostics
       .filter((d) => (d as { jsiiCode?: number }).jsiiCode === 7002)
       .map((d) => `${d.messageText}`);
@@ -38,8 +38,8 @@ describe('{@inheritDoc X}', () => {
     return [...(t.methods ?? []), ...(t.properties ?? [])].find((m: any) => m.name === member)?.docs;
   };
 
-  test('an override takes the docs of the member it names, with its params and returns', () => {
-    const { assembly, warnings } = compile(`${BASE}
+  test('an override takes the docs of the member it names, with its params and returns', async () => {
+    const { assembly, warnings } = await compile(`${BASE}
       export class Sub extends Base {
         /** {@inheritDoc Base.foo} */
         public foo(x: number): number { return x; }
@@ -56,8 +56,8 @@ describe('{@inheritDoc X}', () => {
     expect(warnings).toEqual([]);
   });
 
-  test('a member that overrides nothing takes the docs of the member it names', () => {
-    const { assembly } = compile(`${BASE}
+  test('a member that overrides nothing takes the docs of the member it names', async () => {
+    const { assembly } = await compile(`${BASE}
       export class Other {
         /** {@inheritDoc Base.bar} */
         public bar(): void {}
@@ -76,8 +76,8 @@ describe('{@inheritDoc X}', () => {
     expect(docsOf(assembly, 'Other', 'qux')).toMatchObject({ summary: 'Base summary.', default: '1' });
   });
 
-  test('a type takes the docs of the type it names, and keeps its own tags', () => {
-    const { assembly } = compile(`${BASE}
+  test('a type takes the docs of the type it names, and keeps its own tags', async () => {
+    const { assembly } = await compile(`${BASE}
       /** {@inheritDoc Documented} */
       export class Copy {}
     `);
@@ -85,8 +85,8 @@ describe('{@inheritDoc X}', () => {
     expect((assembly.types as any)['testpkg.Copy'].docs).toEqual({ summary: 'Documented type.' });
   });
 
-  test('the docs of the name come before the own text', () => {
-    const { assembly } = compile(`${BASE}
+  test('the docs of the name come before the own text', async () => {
+    const { assembly } = await compile(`${BASE}
       export class Sub extends Base {
         /**
          * Own text.
@@ -99,8 +99,8 @@ describe('{@inheritDoc X}', () => {
     expect(docsOf(assembly, 'Sub', 'bar')).toEqual({ summary: 'Base bar.', remarks: 'Own text.' });
   });
 
-  test('a chain is followed to its end', () => {
-    const { assembly } = compile(`${BASE}
+  test('a chain is followed to its end', async () => {
+    const { assembly } = await compile(`${BASE}
       export class Mid {
         /** {@inheritDoc Base.bar} */
         public bar(): void {}
@@ -114,8 +114,8 @@ describe('{@inheritDoc X}', () => {
     expect(docsOf(assembly, 'Last', 'bar')).toEqual({ summary: 'Base bar.' });
   });
 
-  test('a cycle ends, and the members keep the docs they have', () => {
-    const { assembly, warnings } = compile(`
+  test('a cycle ends, and the members keep the docs they have', async () => {
+    const { assembly, warnings } = await compile(`
       export class Cycle {
         /** Alpha. {@inheritDoc Cycle.b} */
         public a(): void {}
@@ -132,8 +132,8 @@ describe('{@inheritDoc X}', () => {
     expect(warnings).toEqual([]);
   });
 
-  test('a name that is not found is a warning, and the member keeps its own docs', () => {
-    const { assembly, warnings } = compile(`${BASE}
+  test('a name that is not found is a warning, and the member keeps its own docs', async () => {
+    const { assembly, warnings } = await compile(`${BASE}
       export class Sub extends Base {
         /** Own. {@inheritDoc Nothing.here} */
         public foo(x: number): number { return x; }
@@ -161,8 +161,8 @@ describe('{@inheritDoc X}', () => {
       ['the inline tag', '/** {@inheritDoc} */', undefined],
       ['the inline tag after own text', '/** Own text. {@inheritDoc} */', 'Own text.'],
       ['the block tag after own text', '/** Own text.\n * @inheritDoc */', 'Own text.'],
-    ])('%s', (_, comment, ownText) => {
-      const { assembly, warnings } = compile(`${BASE}
+    ])('%s', async (_, comment, ownText) => {
+      const { assembly, warnings } = await compile(`${BASE}
         export class Sub extends Base {
           ${comment}
           public bar(): void {}

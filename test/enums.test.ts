@@ -5,8 +5,8 @@ import { compileJsiiForTest, sourceToAssemblyHelper } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
 
 // ----------------------------------------------------------------------
-test('test parsing enum with two members and no values', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('test parsing enum with two members and no values', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export enum Foo {
       BAR,
       BAZ
@@ -25,8 +25,8 @@ test('test parsing enum with two members and no values', () => {
 });
 
 // ----------------------------------------------------------------------
-test('test parsing enum with two members and assigned values', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('test parsing enum with two members and assigned values', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export enum Foo {
       BAR = 'Bar',
       BAZ = 'Baz'
@@ -46,8 +46,8 @@ test('test parsing enum with two members and assigned values', () => {
 
 // ----------------------------------------------------------------------
 
-test('enums can have a mix of letters and number', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('enums can have a mix of letters and number', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export enum Foo {
       Q5X,
       IB3M,
@@ -57,9 +57,9 @@ test('enums can have a mix of letters and number', () => {
   expect((assembly.types!['testpkg.Foo'] as EnumType).members).toEqual([{ name: 'Q5X' }, { name: 'IB3M' }]);
 });
 
-test('enums with the same assigned value should fail', () => {
+test('enums with the same assigned value should fail', async () => {
   expect(
-    compileJsiiForErrors(`
+    await compileJsiiForErrors(`
     export enum Foo {
       BAR = 'Bar',
       BAR_DUPE = 'Bar',
@@ -77,8 +77,8 @@ test.each([
   ['implicit after explicit', 'A = 1, B, C = 2', '2', ['B', 'C']],
   ['an alias', 'ON = 1, LEGACY_ON = ON, OFF = 2', '1', ['ON', 'LEGACY_ON']],
   ['string with other quotes', 'ON = "on", LEGACY_ON = \'on\'', "'on'", ['ON', 'LEGACY_ON']],
-])('warn about enum values that are the same as another (%s)', (_, members, value, names) => {
-  const result = compileJsiiForTest(`export enum State { ${members} }`);
+])('warn about enum values that are the same as another (%s)', async (_, members, value, names) => {
+  const result = await compileJsiiForTest(`export enum State { ${members} }`);
   const message = `Value ${value} is used for multiple enum values: ${names.join(', ')}. Only ${
     names[0]
   } is included in the assembly`;
@@ -91,8 +91,8 @@ test.each([
 });
 
 // ----------------------------------------------------------------------
-test('accept a number and a string with the same text as enum values', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('accept a number and a string with the same text as enum values', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export enum State {
       ONE = 1,
       ONE_STRING = '1',

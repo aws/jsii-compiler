@@ -2,8 +2,8 @@ import { PrimitiveType, Type, TypeKind } from '@jsii/spec';
 import { sourceToAssemblyHelper } from '../src';
 
 // ----------------------------------------------------------------------
-test('auto accessors', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('auto accessors', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export class Automatic {
       public accessor property: boolean = true;
 

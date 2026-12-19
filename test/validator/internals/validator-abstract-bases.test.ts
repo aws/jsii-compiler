@@ -6,7 +6,7 @@ import { Validator } from '../../../src/validator';
 // The assembler never lists a class among the interfaces of a type, so these tests hand the validator an assembly
 // that does, to exercise the abstract-class branch of the "implements" checks.
 describe('a class listed as an implemented interface', () => {
-  test('members are matched against the interfaces of its base, through abstract classes', () => {
+  test('members are matched against the interfaces of its base, through abstract classes', async () => {
     const assembly = makeAssembly({
       'testpkg.IFace': {
         kind: spec.TypeKind.Interface,
@@ -28,7 +28,7 @@ describe('a class listed as an implemented interface', () => {
       },
     });
 
-    const result = new Validator(PROJECT_INFO, assembly).emit();
+    const result = await new Validator(PROJECT_INFO, assembly).emit();
 
     expect(result.diagnostics).toEqual([]);
     const impl = assembly.types!['testpkg.Impl'] as spec.ClassType;
@@ -36,7 +36,7 @@ describe('a class listed as an implemented interface', () => {
     expect(impl.properties).toEqual([{ name: 'prop', type: STRING, overrides: 'testpkg.IFace' }]);
   });
 
-  test('members are not matched when the class is not abstract', () => {
+  test('members are not matched when the class is not abstract', async () => {
     const assembly = makeAssembly({
       'testpkg.IFace': {
         kind: spec.TypeKind.Interface,
@@ -53,7 +53,7 @@ describe('a class listed as an implemented interface', () => {
       },
     });
 
-    const result = new Validator(PROJECT_INFO, assembly).emit();
+    const result = await new Validator(PROJECT_INFO, assembly).emit();
 
     expect(result.diagnostics).toEqual([]);
     const impl = assembly.types!['testpkg.Impl'] as spec.ClassType;

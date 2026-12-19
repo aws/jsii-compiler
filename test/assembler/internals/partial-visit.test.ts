@@ -43,8 +43,8 @@ beforeEach(() => {
   fs.writeFileSync(path.join(projectRoot, 'b.ts'), 'export class B {\n  public readonly y = 1;\n}\n');
 });
 
-afterEach(() => {
-  for (const host of hosts.splice(0)) host.close();
+afterEach(async () => {
+  for (const host of hosts.splice(0)) await host.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 });
 
@@ -67,8 +67,8 @@ function assemblerOf(host: CompilerHost, reuse?: AssemblerOptions['reuse']): Ass
   });
 }
 
-function openHost(): CompilerHost {
-  const host = CompilerHost.open(projectRoot);
+async function openHost(): Promise<CompilerHost> {
+  const host = await CompilerHost.open(projectRoot);
   hosts.push(host);
   return host;
 }
@@ -82,18 +82,18 @@ const EDITED_B = 'export class B {\n  public readonly y = 1;\n  public readonly 
 test.each([
   ['walking the exports again', false],
   ['taking the walk over the exports of the earlier run', true],
-])('visiting again only the edited type, %s, gives the assembly of a full run', (_, keepWalk) => {
-  const host = openHost();
+])('visiting again only the edited type, %s, gives the assembly of a full run', async (_, keepWalk) => {
+  const host = await openHost();
   const first = assemblerOf(host);
-  const before = first.assemble();
+  const before = await first.assemble();
   expect([...first.typeDeclarations().keys()]).toEqual(['partial.A', 'partial.B']);
 
   const bFile = path.join(projectRoot, 'b.ts');
-  host.update({ [bFile]: EDITED_B }, [bFile]);
+  await host.update({ [bFile]: EDITED_B }, [bFile]);
   const selected: Array<ReadonlyMap<string, any>> = [];
-  const partial = assemblerOf(host, {
+  const partial = await assemblerOf(host, {
     types: before.types ?? {},
-    select: (declarations) => {
+    select: async (declarations) => {
       selected.push(declarations);
       return { revisit: new Set(['partial.B']), errorsElsewhere: false };
     },
@@ -101,45 +101,45 @@ test.each([
   }).assemble();
 
   fs.writeFileSync(bFile, EDITED_B);
-  const full = assemblerOf(openHost()).assemble();
+  const full = await assemblerOf(await openHost()).assemble();
   expect(typesOf(partial)).toEqual(typesOf(full));
   expect(Object.keys(partial.types!['partial.B'] as spec.ClassType)).toContain('properties');
   expect((partial.types!['partial.B'] as spec.ClassType).properties!.map((p) => p.name)).toEqual(['y', 'z']);
   expect([...selected[0].keys()]).toEqual(['partial.A', 'partial.B']);
 });
 
-test('a type that is not visited again is taken as the earlier run gave it', () => {
-  const host = openHost();
-  const before = assemblerOf(host).assemble();
+test('a type that is not visited again is taken as the earlier run gave it', async () => {
+  const host = await openHost();
+  const before = await assemblerOf(host).assemble();
   const marked = { ...before.types!['partial.A'], docs: { summary: 'from the earlier run' } };
-  const again = assemblerOf(host, {
+  const again = await assemblerOf(host, {
     types: { ...before.types, 'partial.A': marked },
-    select: () => ({ revisit: new Set(['partial.B']), errorsElsewhere: false }),
+    select: async () => ({ revisit: new Set(['partial.B']), errorsElsewhere: false }),
   }).assemble();
   expect(again.types!['partial.A'].docs).toEqual({ summary: 'from the earlier run' });
 });
 
-test('a selection that gives nothing visits every type', () => {
-  const host = openHost();
-  const before = assemblerOf(host).assemble();
-  const again = assemblerOf(host, {
+test('a selection that gives nothing visits every type', async () => {
+  const host = await openHost();
+  const before = await assemblerOf(host).assemble();
+  const again = await assemblerOf(host, {
     types: { 'partial.A': { ...before.types!['partial.A'], docs: { summary: 'old' } } },
-    select: () => undefined,
+    select: async () => undefined,
   }).assemble();
   expect(typesOf(again)).toEqual(typesOf(before));
 });
 
-test('an error in a type taken from the earlier run keeps the validator from running', () => {
+test('an error in a type taken from the earlier run keeps the validator from running', async () => {
   fs.writeFileSync(path.join(projectRoot, 'a.ts'), 'export class A {\n  public readonly Bad = 1;\n}\n');
-  const host = openHost();
+  const host = await openHost();
   const full = assemblerOf(host);
-  full.assemble();
+  await full.assemble();
   expect(full.diagnostics.map((d) => (d as any).jsiiCode)).toContain(8002);
 
   const partial = assemblerOf(host, {
     types: {},
-    select: () => ({ revisit: new Set(['partial.A', 'partial.B']), errorsElsewhere: true }),
+    select: async () => ({ revisit: new Set(['partial.A', 'partial.B']), errorsElsewhere: true }),
   });
-  partial.assemble();
+  await partial.assemble();
   expect(partial.diagnostics.map((d) => (d as any).jsiiCode)).not.toContain(8002);
 });

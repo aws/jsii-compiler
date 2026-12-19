@@ -43,11 +43,11 @@ afterEach(() => {
 
 // Compiles a project (public input); only the throw of the emit is injected: no project makes the emit pipeline fail
 // with a plain error, so the mock of `emitProject` is how this path is reached.
-test('reports an error when the emit pipeline throws', () => {
+test('reports an error when the emit pipeline throws', async () => {
   failEmit = true;
   const lines = record();
 
-  const result = compileJsiiForTest('export class A {}', { captureDiagnostics: true });
+  const result = await compileJsiiForTest('export class A {}', { captureDiagnostics: true });
 
   expect(result.type).toBe('failure');
   expect(result.diagnostics).toContainEqual(
@@ -61,11 +61,11 @@ test('reports an error when the emit pipeline throws', () => {
   expect(lines()).toContainEqual('[ERROR] Compilation errors prevented the JSII assembly from being created');
 });
 
-test('logs the requests to the TypeScript process when asked to', () => {
+test('logs the requests to the TypeScript process when asked to', async () => {
   process.env.JSII_TS7_TIMING = '1';
   const lines = record();
 
-  compileJsiiForTest('export class A {}');
+  await compileJsiiForTest('export class A {}');
 
   expect(lines()).toContainEqual(
     expect.stringMatching(/^\[INFO\] ts timing: requests=\d+ roundTripMs=\d+ serverTimeMs=/),

@@ -4,9 +4,9 @@ import { compileForDiagnostics } from './helpers';
 import { compileJsiiForTest } from '../../src/helpers';
 
 describe('JSII9998 miscellaneous/unsupported-node', () => {
-  test('is reported for a static initialization block', () => {
+  test('is reported for a static initialization block', async () => {
     expect(
-      compileForDiagnostics(`
+      await compileForDiagnostics(`
         export class Klass {
           public static value = 0;
           static {
@@ -21,36 +21,36 @@ describe('JSII9998 miscellaneous/unsupported-node', () => {
 });
 
 describe('JSII5016 language-compatibility/prohibited-member-name', () => {
-  test('is reported for a class property', () => {
-    expect(compileForDiagnostics("export class Klass { public readonly equals: string = 'value'; }")).toEqual([
+  test('is reported for a class property', async () => {
+    expect(await compileForDiagnostics("export class Klass { public readonly equals: string = 'value'; }")).toEqual([
       'JSII5016: Members cannot be named "equals" as it conflicts with synthetic declarations in some languages.',
     ]);
   });
 
-  test('is reported for an interface property, regardless of case', () => {
-    expect(compileForDiagnostics('export interface IInterface { readonly hashCode: string }')).toEqual([
+  test('is reported for an interface property, regardless of case', async () => {
+    expect(await compileForDiagnostics('export interface IInterface { readonly hashCode: string }')).toEqual([
       'JSII5016: Members cannot be named "hashCode" as it conflicts with synthetic declarations in some languages.',
     ]);
   });
 });
 
 describe('JSII8000 code-style/type-names-must-use-pascal-case', () => {
-  test('is reported for a struct', () => {
-    expect(compileForDiagnostics('export interface struct_name { readonly prop: string }')).toEqual([
+  test('is reported for a struct', async () => {
+    expect(await compileForDiagnostics('export interface struct_name { readonly prop: string }')).toEqual([
       'JSII8000: Type names must be PascalCased. Rename "struct_name" to "StructName"',
     ]);
   });
 
-  test('keeps the "I" prefix of a behavioral interface', () => {
-    expect(compileForDiagnostics('export interface IBehavior_name { method(): void }')).toEqual([
+  test('keeps the "I" prefix of a behavioral interface', async () => {
+    expect(await compileForDiagnostics('export interface IBehavior_name { method(): void }')).toEqual([
       'JSII8000: Type names must be PascalCased. Rename "IBehavior_name" to "IBehaviorName"',
     ]);
   });
 });
 
 describe('accessors', () => {
-  test('a setter without a type annotation takes the type of its getter', () => {
-    const result = compileJsiiForTest(`
+  test('a setter without a type annotation takes the type of its getter', async () => {
+    const result = await compileJsiiForTest(`
       export class Klass {
         private _value = '';
         public get value(): string {
@@ -74,9 +74,9 @@ describe('accessors', () => {
 
 describe('JSII5010 / JSII5015 re-declaration of interface members', () => {
   // See https://github.com/aws/jsii-compiler/issues/2970
-  test('a property that changes its shape is reported as JSII5015', () => {
+  test('a property that changes its shape is reported as JSII5015', async () => {
     expect(
-      compileForDiagnostics(`
+      await compileForDiagnostics(`
         export interface IA {
           readonly foo: string;
         }

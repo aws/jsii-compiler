@@ -71,7 +71,7 @@ export interface CacheContents {
   /** The hash of the text of each source file, as the run read it. */
   readonly fileHashes: ReadonlyMap<string, string>;
   /** The shape of a file in the run. */
-  readonly shapeOf: (file: string) => FileShape;
+  readonly shapeOf: (file: string) => Promise<FileShape>;
 }
 
 /** A cache read from disk. */
@@ -202,7 +202,7 @@ export async function writeCache(
     files.push({
       file,
       hash: contents.fileHashes.get(file) ?? '',
-      ...contents.shapeOf(file),
+      ...(await contents.shapeOf(file)),
       typeNames: [...(run.typeNames.get(file) ?? [])],
       types: typesByFile.get(file) ?? [],
       suppressions: run.suppressions.get(file) ?? [],

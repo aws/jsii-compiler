@@ -5,8 +5,8 @@ import { compileJsiiForTest } from '../../src';
 
 // --strip-deprecated removes what the assembly lists as deprecated, after visiting it (as the classic compiler did).
 
-test('a type without a stability tag inherits the stability of the package', () => {
-  const result = compileJsiiForTest(
+test('a type without a stability tag inherits the stability of the package', async () => {
+  const result = await compileJsiiForTest(
     `
       export class Inherited {}
       /** @stable */
@@ -25,8 +25,8 @@ test('a type without a stability tag inherits the stability of the package', () 
   ]);
 });
 
-test('the nested types of a stripped type stay', () => {
-  const result = compileJsiiForTest(
+test('the nested types of a stripped type stay', async () => {
+  const result = await compileJsiiForTest(
     `
       /** @deprecated gone */
       export class Old {}
@@ -40,8 +40,8 @@ test('the nested types of a stripped type stay', () => {
   expect(Object.keys(result.assembly.types ?? {})).toEqual(['testpkg.Old.Props']);
 });
 
-test('a stripped struct is still checked as a keyword argument', () => {
-  const result = compileJsiiForTest(
+test('a stripped struct is still checked as a keyword argument', async () => {
+  const result = await compileJsiiForTest(
     `
       /** @deprecated gone */
       export interface Old { readonly x: string }
@@ -55,8 +55,8 @@ test('a stripped struct is still checked as a keyword argument', () => {
   expect(result.diagnostics.map((d) => (d as { jsiiCode?: number }).jsiiCode)).toContain(5017);
 });
 
-test('a use of a stripped type of a submodule names its fqn', () => {
-  const result = compileJsiiForTest(
+test('a use of a stripped type of a submodule names its fqn', async () => {
+  const result = await compileJsiiForTest(
     {
       'index.ts': `
         export * as sub from './sub';

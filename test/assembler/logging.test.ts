@@ -19,8 +19,8 @@ describe('assembler logging', () => {
     });
   });
 
-  test('traces each declaration it processes, and logs each registered type', () => {
-    compileJsiiForTest({
+  test('traces each declaration it processes, and logs each registered type', async () => {
+    await compileJsiiForTest({
       'index.ts': `
         export * as sub from './sub';
 

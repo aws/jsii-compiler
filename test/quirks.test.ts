@@ -1,8 +1,8 @@
 import { sourceToAssemblyHelper } from '../src';
 
 // ----------------------------------------------------------------------
-test('trailing semicolon after method is correctly ignored', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('trailing semicolon after method is correctly ignored', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export class Foo {
       private readonly initialized: boolean;
 

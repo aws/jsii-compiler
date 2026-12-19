@@ -23,11 +23,11 @@ const USES_FOREIGN = `
 `;
 
 describe('dependencyClosure', () => {
-  test('lists the dependencies that have targets', () =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
+  test('lists the dependencies that have targets', async () =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
 
-      const result = compileJsiiForTest(USES_FOREIGN, {
+      const result = await compileJsiiForTest(USES_FOREIGN, {
         compilationDirectory: ws.rootDirectory,
         packageJson: DEPENDS_ON_IT,
       });
@@ -36,12 +36,12 @@ describe('dependencyClosure', () => {
       expect(result.assembly.dependencyClosure).toEqual({ dependency: { targets: { js: { npm: 'dependency' } } } });
     }));
 
-  test('leaves out a dependency that has no targets', () =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
+  test('leaves out a dependency that has no targets', async () =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
       updateAssembly(ws.dependencyDir('dependency'), (assembly) => delete assembly.targets);
 
-      const result = compileJsiiForTest(USES_FOREIGN, {
+      const result = await compileJsiiForTest(USES_FOREIGN, {
         compilationDirectory: ws.rootDirectory,
         packageJson: DEPENDS_ON_IT,
       });
@@ -56,11 +56,11 @@ describe('re-exporting a dependency', () => {
   test.each([
     { statement: "export * from 'dependency';", copiedFqn: 'testpkg.Foreign' },
     { statement: "export * as dep from 'dependency';", copiedFqn: 'testpkg.dep.Foreign' },
-  ])('"$statement" copies the dependency types into the assembly', ({ statement, copiedFqn }) =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
+  ])('"$statement" copies the dependency types into the assembly', async ({ statement, copiedFqn }) =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
 
-      const result = compileJsiiForTest(`${statement}\n${USES_FOREIGN}`, {
+      const result = await compileJsiiForTest(`${statement}\n${USES_FOREIGN}`, {
         compilationDirectory: ws.rootDirectory,
         packageJson: DEPENDS_ON_IT,
       });
@@ -84,9 +84,9 @@ describe('re-exporting a dependency', () => {
 });
 
 describe('dependency without typings', () => {
-  test('a dependency that TypeScript cannot resolve is ignored', () =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'dependency' } }));
+  test('a dependency that TypeScript cannot resolve is ignored', async () =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'dependency' } }));
       // Leave the dependency with an entry point that Node.js finds, but TypeScript does not understand, and no typings.
       const depDir = ws.dependencyDir('dependency');
       const packageJson = JSON.parse(fs.readFileSync(path.join(depDir, 'package.json'), 'utf-8'));
@@ -97,7 +97,7 @@ describe('dependency without typings', () => {
       fs.rmSync(path.join(depDir, 'index.d.ts'));
       fs.rmSync(path.join(depDir, 'index.js'));
 
-      const result = compileJsiiForTest('export class Klass {}', {
+      const result = await compileJsiiForTest('export class Klass {}', {
         compilationDirectory: ws.rootDirectory,
         packageJson: DEPENDS_ON_IT,
       });
@@ -108,13 +108,13 @@ describe('dependency without typings', () => {
 });
 
 describe('a dependency assembly without types', () => {
-  test('using a class that its declarations still have is reported as a type that is not exported', () =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
+  test('using a class that its declarations still have is reported as a type that is not exported', async () =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
       // The "types" of an assembly are optional in the schema.
       updateAssembly(ws.dependencyDir('dependency'), (assembly) => delete assembly.types);
 
-      const diagnostics = compileJsiiForDiagnostics(USES_FOREIGN, {
+      const diagnostics = await compileJsiiForDiagnostics(USES_FOREIGN, {
         compilationDirectory: ws.rootDirectory,
         packageJson: DEPENDS_ON_IT,
       });
@@ -131,10 +131,10 @@ describe('an intersection of dependency interfaces', () => {
   test.each([
     { reason: 'is not in the assembly', base: 'dependency.Gone' },
     { reason: 'is not an interface', base: 'dependency.Klass' },
-  ])('compiles when a base interface $reason', ({ base }) =>
-    TestWorkspace.withWorkspace((ws) => {
+  ])('compiles when a base interface $reason', async ({ base }) =>
+    TestWorkspace.withWorkspace(async (ws) => {
       ws.addDependency(
-        compileJsiiForTest(
+        await compileJsiiForTest(
           `
           export interface IBase {}
           export interface IFirst extends IBase {}
@@ -148,7 +148,7 @@ describe('an intersection of dependency interfaces', () => {
         (assembly.types!['dependency.IFirst'] as spec.InterfaceType).interfaces = [base];
       });
 
-      const diagnostics = compileJsiiForDiagnostics(
+      const diagnostics = await compileJsiiForDiagnostics(
         `
         import { IFirst, ISecond } from 'dependency';
         export class Klass {
@@ -167,7 +167,7 @@ describe('an intersection of dependency interfaces', () => {
 // https://github.com/aws/jsii-compiler/issues/3157
 describe('a dependency type exported with "export { X }", without an export modifier', () => {
   // tsc emits these as `declare class X {} export { X };` into the dependency's .d.ts files
-  const dependency = () =>
+  const dependency = async () =>
     compileJsiiForTest(
       {
         'index.ts': 'export * as sub from "./sub";\nclass X { public hello(): number { return 1; } }\nexport { X };',
@@ -176,11 +176,11 @@ describe('a dependency type exported with "export { X }", without an export modi
       { packageJson: { name: 'dependency' } },
     );
 
-  test('can be used by the consuming package', () =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(dependency());
+  test('can be used by the consuming package', async () =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await dependency());
 
-      const result = compileJsiiForTest(
+      const result = await compileJsiiForTest(
         `
           import { X, sub } from 'dependency';
           export class Klass {

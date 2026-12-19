@@ -42,14 +42,14 @@ export interface ValidatorBindings {
     ...args: Parameters<T>
   ): JsiiDiagnostic;
   /** The location of `node`, for related information. */
-  location(node: any | undefined): DiagnosticLocation | undefined;
+  location(node: any | undefined): Promise<DiagnosticLocation | undefined>;
 }
 
 const UNBOUND: ValidatorBindings = {
   nodeOf: () => undefined,
   syntaxKind: {},
   create: (code, _node, ...args) => code.create(undefined, ...args),
-  location: () => undefined,
+  location: async () => undefined,
 };
 
 export class Validator {
@@ -61,12 +61,12 @@ export class Validator {
     public readonly bindings: ValidatorBindings = UNBOUND,
   ) {}
 
-  public emit(): ValidationResult {
+  public async emit(): Promise<ValidationResult> {
     const diagnostics = new Array<JsiiDiagnostic>();
     const usedFeatures = new Array<spec.JsiiFeature>();
 
     for (const validation of Validator.VALIDATIONS) {
-      validation(this, this.assembly, diagnostics.push.bind(diagnostics), usedFeatures.push.bind(usedFeatures));
+      await validation(this, this.assembly, diagnostics.push.bind(diagnostics), usedFeatures.push.bind(usedFeatures));
     }
 
     return {
@@ -84,7 +84,7 @@ export type ValidationFunction = (
   assembly: spec.Assembly,
   diagnostic: DiagnosticEmitter,
   useFeatures: FeatureTracker,
-) => void;
+) => void | Promise<void>;
 
 function _defaultValidations(): ValidationFunction[] {
   // The same order as on main, which decides the order of the diagnostics.
@@ -257,7 +257,7 @@ function _defaultValidations(): ValidationFunction[] {
     }
   }
 
-  function _inheritanceDoesNotChangeContracts(
+  async function _inheritanceDoesNotChangeContracts(
     validator: Validator,
     assembly: spec.Assembly,
     diagnostic: DiagnosticEmitter,
@@ -279,24 +279,24 @@ function _defaultValidations(): ValidationFunction[] {
     // The `?` of a property signature is its `postfixToken` in the TypeScript 7 AST.
     const questionToken = (node: any) =>
       node?.questionToken ?? (node?.postfixToken?.kind === SyntaxKind.QuestionToken ? node.postfixToken : undefined);
-    const related = (diag: JsiiDiagnostic, node: any) =>
-      diag.maybeAddRelatedInformation(bindings.location(node), 'The implemented declaration is here.');
+    const related = async (diag: JsiiDiagnostic, node: any) =>
+      diag.maybeAddRelatedInformation(await bindings.location(node), 'The implemented declaration is here.');
 
     for (const type of _allTypes(assembly)) {
       if (spec.isClassType(type)) {
         for (const method of type.methods ?? []) {
-          _validateMethodOverride(method, type);
+          await _validateMethodOverride(method, type);
         }
         for (const property of type.properties ?? []) {
-          _validatePropertyOverride(property, type);
+          await _validatePropertyOverride(property, type);
         }
       }
       if (spec.isClassOrInterfaceType(type) && (type.interfaces?.length ?? 0) > 0) {
         for (const method of _allImplementations(type, (t) => t.methods)) {
-          _validateMethodImplementation(method, type);
+          await _validateMethodImplementation(method, type);
         }
         for (const property of _allImplementations(type, (t) => t.properties)) {
-          _validatePropertyImplementation(property, type);
+          await _validatePropertyImplementation(property, type);
         }
       }
     }
@@ -354,7 +354,7 @@ function _defaultValidations(): ValidationFunction[] {
       return result;
     }
 
-    function _validateMethodOverride(method: spec.Method, type: spec.ClassType): boolean {
+    async function _validateMethodOverride(method: spec.Method, type: spec.ClassType): Promise<boolean> {
       if (!type.base) {
         return false;
       }
@@ -366,14 +366,14 @@ function _defaultValidations(): ValidationFunction[] {
       if (!overridden) {
         return _validateMethodOverride(method, baseType);
       }
-      _assertSignaturesMatch(overridden, method, `${type.fqn}#${method.name}`, `overriding ${baseType.fqn}`, {
+      await _assertSignaturesMatch(overridden, method, `${type.fqn}#${method.name}`, `overriding ${baseType.fqn}`, {
         allowReturnTypeCovariance: true,
       });
       method.overrides = baseType.fqn;
       return true;
     }
 
-    function _validatePropertyOverride(property: spec.Property, type: spec.ClassType): boolean {
+    async function _validatePropertyOverride(property: spec.Property, type: spec.ClassType): Promise<boolean> {
       if (!type.base) {
         return false;
       }
@@ -385,14 +385,17 @@ function _defaultValidations(): ValidationFunction[] {
       if (!overridden) {
         return _validatePropertyOverride(property, baseType);
       }
-      _assertPropertiesMatch(overridden, property, `${type.fqn}#${property.name}`, `overriding ${baseType.fqn}`, {
+      await _assertPropertiesMatch(overridden, property, `${type.fqn}#${property.name}`, `overriding ${baseType.fqn}`, {
         allowCovariance: true,
       });
       property.overrides = baseType.fqn;
       return true;
     }
 
-    function _validateMethodImplementation(method: spec.Method, type: spec.ClassType | spec.InterfaceType): boolean {
+    async function _validateMethodImplementation(
+      method: spec.Method,
+      type: spec.ClassType | spec.InterfaceType,
+    ): Promise<boolean> {
       if (!type.interfaces) {
         // Abstract classes may not directly implement all members, need to check their supertypes...
         if (spec.isClassType(type) && type.base && type.abstract) {
@@ -404,25 +407,31 @@ function _defaultValidations(): ValidationFunction[] {
         const ifaceType = _dereference(iface) as spec.InterfaceType;
         const implemented = (ifaceType.methods ?? []).find((m) => m.name === method.name);
         if (implemented) {
-          _assertSignaturesMatch(implemented, method, `${type.fqn}#${method.name}`, `implementing ${ifaceType.fqn}`, {
-            allowReturnTypeCovariance: false,
-          });
+          await _assertSignaturesMatch(
+            implemented,
+            method,
+            `${type.fqn}#${method.name}`,
+            `implementing ${ifaceType.fqn}`,
+            {
+              allowReturnTypeCovariance: false,
+            },
+          );
           // We won't replace a previous overrides declaration from a method override, as those have
           // higher precedence than an initial implementation.
           method.overrides = method.overrides ?? iface;
           return true;
         }
-        if (_validateMethodImplementation(method, ifaceType)) {
+        if (await _validateMethodImplementation(method, ifaceType)) {
           return true;
         }
       }
       return false;
     }
 
-    function _validatePropertyImplementation(
+    async function _validatePropertyImplementation(
       property: spec.Property,
       type: spec.ClassType | spec.InterfaceType,
-    ): boolean {
+    ): Promise<boolean> {
       if (!type.interfaces) {
         // Abstract classes may not directly implement all members, need to check their supertypes...
         if (spec.isClassType(type) && type.base && type.abstract) {
@@ -434,7 +443,7 @@ function _defaultValidations(): ValidationFunction[] {
         const ifaceType = _dereference(iface) as spec.InterfaceType;
         const implemented = (ifaceType.properties ?? []).find((p) => p.name === property.name);
         if (implemented) {
-          _assertPropertiesMatch(
+          await _assertPropertiesMatch(
             implemented,
             property,
             `${type.fqn}#${property.name}`,
@@ -446,14 +455,14 @@ function _defaultValidations(): ValidationFunction[] {
           property.overrides = property.overrides ?? ifaceType.fqn;
           return true;
         }
-        if (_validatePropertyImplementation(property, ifaceType)) {
+        if (await _validatePropertyImplementation(property, ifaceType)) {
           return true;
         }
       }
       return false;
     }
 
-    function _assertSignaturesMatch(
+    async function _assertSignaturesMatch(
       expected: spec.Method,
       actual: spec.Method,
       label: string,
@@ -468,7 +477,7 @@ function _defaultValidations(): ValidationFunction[] {
       if (!!expected.protected !== !!actual.protected) {
         const expVisibility = expected.protected ? 'protected' : 'public';
         const actVisibility = actual.protected ? 'protected' : 'public';
-        related(
+        await related(
           report(
             validator,
             diagnostic,
@@ -500,7 +509,7 @@ function _defaultValidations(): ValidationFunction[] {
         } else {
           const expType = spec.describeTypeReference(expectedReturnType);
           const actType = spec.describeTypeReference(actualReturnType);
-          related(
+          await related(
             report(
               validator,
               diagnostic,
@@ -518,7 +527,7 @@ function _defaultValidations(): ValidationFunction[] {
       const expectedParams = expected.parameters ?? [];
       const actualParams = actual.parameters ?? [];
       if (expectedParams.length !== actualParams.length) {
-        related(
+        await related(
           report(
             validator,
             diagnostic,
@@ -539,7 +548,7 @@ function _defaultValidations(): ValidationFunction[] {
         const actParamNode = paramNodeOf(actual, i);
         const expParamNode = paramNodeOf(expected, i);
         if (!deepEqual(expParam.type, actParam.type)) {
-          related(
+          await related(
             report(
               validator,
               diagnostic,
@@ -555,7 +564,7 @@ function _defaultValidations(): ValidationFunction[] {
         }
         // Not-ing those to force the values to a strictly boolean context (they're optional, undefined means false)
         if (expParam.variadic !== actParam.variadic) {
-          related(
+          await related(
             report(
               validator,
               diagnostic,
@@ -570,7 +579,7 @@ function _defaultValidations(): ValidationFunction[] {
           );
         }
         if (expParam.optional !== actParam.optional) {
-          related(
+          await related(
             report(
               validator,
               diagnostic,
@@ -587,7 +596,7 @@ function _defaultValidations(): ValidationFunction[] {
       }
     }
 
-    function _assertPropertiesMatch(
+    async function _assertPropertiesMatch(
       expected: spec.Property,
       actual: spec.Property,
       label: string,
@@ -601,7 +610,7 @@ function _defaultValidations(): ValidationFunction[] {
       if (!!expected.protected !== !!actual.protected) {
         const expVisibility = expected.protected ? 'protected' : 'public';
         const actVisibility = actual.protected ? 'protected' : 'public';
-        related(
+        await related(
           report(
             validator,
             diagnostic,
@@ -629,7 +638,7 @@ function _defaultValidations(): ValidationFunction[] {
         ) {
           useFeature('class-covariant-overrides');
         } else {
-          related(
+          await related(
             report(
               validator,
               diagnostic,
@@ -647,7 +656,7 @@ function _defaultValidations(): ValidationFunction[] {
       if (expected.immutable !== actual.immutable) {
         const readonlyModifier = (node: any) =>
           (node?.modifiers ?? []).find((mod: any) => mod.kind === SyntaxKind.ReadonlyKeyword);
-        related(
+        await related(
           report(
             validator,
             diagnostic,
@@ -662,7 +671,7 @@ function _defaultValidations(): ValidationFunction[] {
         );
       }
       if (expected.optional !== actual.optional) {
-        related(
+        await related(
           report(
             validator,
             diagnostic,
@@ -683,7 +692,7 @@ function _defaultValidations(): ValidationFunction[] {
    * A static member and a nested type of a type may not have the same PascalCased name (JSII5020), as Go uses that
    * name for both. Moved here from the assembler (#3089).
    */
-  function _staticMembersAndNestedTypesMustNotSharePascalCaseName(
+  async function _staticMembersAndNestedTypesMustNotSharePascalCaseName(
     validator: Validator,
     assembly: spec.Assembly,
     diagnostic: DiagnosticEmitter,
@@ -721,7 +730,7 @@ function _defaultValidations(): ValidationFunction[] {
           member,
           nestedType,
         ).addRelatedInformationIf(
-          bindings.location(bindings.nodeOf(nestedType)),
+          await bindings.location(bindings.nodeOf(nestedType)),
           'This is the conflicting nested type declaration',
         );
       }
@@ -732,7 +741,7 @@ function _defaultValidations(): ValidationFunction[] {
    * An abstract class declares every optional property of the interfaces it implements, at least as `abstract`
    * (JSII5021); TypeScript already requires the others. Moved here from the assembler (#3089).
    */
-  function _abstractClassesMustImplementAllProperties(
+  async function _abstractClassesMustImplementAllProperties(
     validator: Validator,
     assembly: spec.Assembly,
     diagnostic: DiagnosticEmitter,
@@ -750,7 +759,7 @@ function _defaultValidations(): ValidationFunction[] {
         }
         t = t.base != null ? _dereference(t.base) : undefined;
       }
-      const check = (interfaceFqn: string) => {
+      const check = async (interfaceFqn: string) => {
         const intf = _dereference(interfaceFqn);
         if (intf == null || !spec.isInterfaceType(intf)) {
           return;
@@ -765,15 +774,18 @@ function _defaultValidations(): ValidationFunction[] {
               intf,
               type,
               prop.name,
-            ).addRelatedInformationIf(bindings.location(bindings.nodeOf(prop)), 'The implemented declaration is here.');
+            ).addRelatedInformationIf(
+              await bindings.location(bindings.nodeOf(prop)),
+              'The implemented declaration is here.',
+            );
           }
         }
         for (const extFqn of intf.interfaces ?? []) {
-          check(extFqn);
+          await check(extFqn);
         }
       };
       for (const implFqn of type.interfaces ?? []) {
-        check(implFqn);
+        await check(implFqn);
       }
     }
   }
@@ -799,7 +811,7 @@ function _defaultValidations(): ValidationFunction[] {
    *
    * Go names a nested type after its nesting types, joined with `_` (`Outer_Inner`).
    */
-  function _typeNamesMustNotConflictWithGoConstructors(
+  async function _typeNamesMustNotConflictWithGoConstructors(
     validator: Validator,
     assembly: spec.Assembly,
     diagnostic: DiagnosticEmitter,
@@ -832,7 +844,7 @@ function _defaultValidations(): ValidationFunction[] {
           constructorName,
           cls,
         ).addRelatedInformationIf(
-          validator.bindings.location(validator.bindings.nodeOf(cls)),
+          await validator.bindings.location(validator.bindings.nodeOf(cls)),
           'This is the class that the Go function constructs',
         );
       }

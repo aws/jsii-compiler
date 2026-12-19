@@ -13,9 +13,9 @@ const FORMS: Array<[string, Record<string, unknown>]> = [
 ];
 
 describe.each(FORMS)('static private members with the %s form', (_form, options) => {
-  test('a class that uses a static private member in a method', () => {
+  test('a class that uses a static private member in a method', async () => {
     const { Foo } = load(
-      compile(
+      await compile(
         [
           'export class Foo {',
           '  #secret = 1;',
@@ -33,9 +33,9 @@ describe.each(FORMS)('static private members with the %s form', (_form, options)
     expect(new Foo().peek()).toBe(1);
   });
 
-  test('two classes with static private members, methods and accessors', () => {
+  test('two classes with static private members, methods and accessors', async () => {
     const { A, B } = load(
-      compile(
+      await compile(
         [
           'export class A {',
           '  static #a = 1;',
@@ -62,28 +62,30 @@ describe.each(FORMS)('static private members with the %s form', (_form, options)
   });
 });
 
-function compile(source: string, options: Record<string, unknown>): Record<string, string> {
-  return compileJsiiForTest(
-    {
-      'index.ts': source,
-      'tsconfig.json': JSON.stringify({
-        compilerOptions: {
-          alwaysStrict: true,
-          declaration: true,
-          lib: ['es2020'],
-          module: 'commonjs',
-          newLine: 'lf',
-          noEmitOnError: true,
-          strict: true,
-          outDir: '.',
-          ...options,
-        },
-        include: ['**/*.ts'],
-        exclude: ['node_modules'],
-      }),
-    },
-    undefined,
-    { typeScriptConfig: 'tsconfig.json', validateTypeScriptConfig: 'off' as any },
+async function compile(source: string, options: Record<string, unknown>): Promise<Record<string, string>> {
+  return (
+    await compileJsiiForTest(
+      {
+        'index.ts': source,
+        'tsconfig.json': JSON.stringify({
+          compilerOptions: {
+            alwaysStrict: true,
+            declaration: true,
+            lib: ['es2020'],
+            module: 'commonjs',
+            newLine: 'lf',
+            noEmitOnError: true,
+            strict: true,
+            outDir: '.',
+            ...options,
+          },
+          include: ['**/*.ts'],
+          exclude: ['node_modules'],
+        }),
+      },
+      undefined,
+      { typeScriptConfig: 'tsconfig.json', validateTypeScriptConfig: 'off' as any },
+    )
   ).files;
 }
 

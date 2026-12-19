@@ -187,7 +187,7 @@ enum OPTION_GROUP {
           });
 
           const startTime = Date.now();
-          const emitResult = argv.watch ? await compiler.watch() : compiler.emit();
+          const emitResult = argv.watch ? await compiler.watch() : await compiler.emit();
 
           for (const diagnostic of emitResult.diagnostics) {
             utils.logDiagnostic(diagnostic, projectRoot);

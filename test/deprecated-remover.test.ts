@@ -6,8 +6,8 @@ import { compileJsiiForTest, HelperCompilationResult } from '../src';
 
 const DEPRECATED = '/** @deprecated stripped */';
 
-test('keeps renamed re-exports of non-deprecated declarations', () => {
-  const result = compileJsiiForTest(
+test('keeps renamed re-exports of non-deprecated declarations', async () => {
+  const result = await compileJsiiForTest(
     {
       'index.ts': "export { Keep as Renamed, Remove as Removed, Other } from './types';",
       'types.ts': `
@@ -24,8 +24,8 @@ test('keeps renamed re-exports of non-deprecated declarations', () => {
   expect(result.files['index.d.ts']).toContain("export { Keep as Renamed, Other } from './types';");
 });
 
-test('produces correct output', () => {
-  const result = compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, { stripDeprecated: true });
+test('produces correct output', async () => {
+  const result = await compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, { stripDeprecated: true });
   expect(result.assembly.types).toMatchInlineSnapshot(`
     {
       "testpkg.GrandChild": {
@@ -167,8 +167,8 @@ test('produces correct output', () => {
   `);
 });
 
-test('cross-file deprecated heritage', () => {
-  const result = compileJsiiForTest(
+test('cross-file deprecated heritage', async () => {
+  const result = await compileJsiiForTest(
     {
       'index.ts': `
         import { IDeprecated } from './deprecated';
@@ -202,7 +202,7 @@ test('cross-file deprecated heritage', () => {
 });
 
 describe('stripDeprecatedAllowList', () => {
-  test('strips all if all FQNs are present in the allowList', () => {
+  test('strips all if all FQNs are present in the allowList', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsiideprecatedremover'));
     const stripDeprecatedAllowListFile = path.join(tmpDir, 'allowList');
     fs.writeFileSync(
@@ -219,10 +219,10 @@ describe('stripDeprecatedAllowList', () => {
       'utf8',
     );
 
-    const resultWithoutAllowList = compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, {
+    const resultWithoutAllowList = await compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, {
       stripDeprecated: true,
     });
-    const resultWithAllowList = compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, {
+    const resultWithAllowList = await compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, {
       stripDeprecated: true,
       stripDeprecatedAllowListFile,
     });
@@ -231,14 +231,16 @@ describe('stripDeprecatedAllowList', () => {
     expect(declFilesSnapshot(resultWithAllowList)).toEqual(declFilesSnapshot(resultWithoutAllowList));
   });
 
-  test('strips none if the allowList is empty', () => {
+  test('strips none if the allowList is empty', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsiideprecatedremover'));
     const stripDeprecatedAllowListFile = path.join(tmpDir, 'allowList');
     // Valid but empty file
     fs.writeFileSync(stripDeprecatedAllowListFile, '', 'utf8');
 
-    const resultNoStrip = compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, { stripDeprecated: false });
-    const resultStripEmpty = compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, {
+    const resultNoStrip = await compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, {
+      stripDeprecated: false,
+    });
+    const resultStripEmpty = await compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, {
       stripDeprecated: true,
       stripDeprecatedAllowListFile,
     });
@@ -247,7 +249,7 @@ describe('stripDeprecatedAllowList', () => {
     expect(declFilesSnapshot(resultStripEmpty)).toEqual(declFilesSnapshot(resultNoStrip));
   });
 
-  test('strips only allowlisted items if subset is present', () => {
+  test('strips only allowlisted items if subset is present', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsiideprecatedremover'));
     const stripDeprecatedAllowListFile = path.join(tmpDir, 'allowList');
     fs.writeFileSync(
@@ -258,7 +260,7 @@ describe('stripDeprecatedAllowList', () => {
       'utf8',
     );
 
-    const result = compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, {
+    const result = await compileJsiiForTest(MULTI_FILE_EXAMPLE, undefined /* callback */, {
       stripDeprecated: true,
       stripDeprecatedAllowListFile,
     });

@@ -167,6 +167,7 @@ project.tryFindObjectFile('projenrc/tsconfig.json')?.patch(
   JsonPatch.add('/include/-', '../src/tsconfig/validator.ts'),
   JsonPatch.add('/include/-', '../src/tsconfig/rulesets/*.ts'),
   JsonPatch.add('/include/-', '../src/compiler-host.ts'),
+  JsonPatch.add('/include/-', '../src/pipe-transport.ts'),
   JsonPatch.add('/include/-', '../src/tsconfig/index.ts'),
   // projenrc/jest-global-setup.ts runs the code generator
   JsonPatch.add('/include/-', '../build-tools/code-gen.ts'),

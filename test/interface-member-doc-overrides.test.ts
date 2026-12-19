@@ -3,8 +3,8 @@ import { compileJsiiForTest } from '../src';
 
 // See: https://github.com/projen/projen/issues/1172
 describe('Interfaces may re-declare inherited members with an identical shape', () => {
-  test('struct property, to change its documented default', () => {
-    const result = compileJsiiForTest(`
+  test('struct property, to change its documented default', async () => {
+    const result = await compileJsiiForTest(`
       export interface BaseOptions {
         /** @default "base" */
         readonly name?: string;
@@ -28,8 +28,8 @@ describe('Interfaces may re-declare inherited members with an identical shape', 
     ]);
   });
 
-  test('behavioral interface property', () => {
-    const result = compileJsiiForTest(`
+  test('behavioral interface property', async () => {
+    const result = await compileJsiiForTest(`
       export interface IA {
         readonly foo: number;
       }
@@ -43,8 +43,8 @@ describe('Interfaces may re-declare inherited members with an identical shape', 
     expect(ib.properties).toEqual([expect.objectContaining({ name: 'foo', overrides: 'testpkg.IA' })]);
   });
 
-  test('mutable property', () => {
-    const result = compileJsiiForTest(`
+  test('mutable property', async () => {
+    const result = await compileJsiiForTest(`
       export interface IA {
         foo: number;
       }
@@ -58,8 +58,8 @@ describe('Interfaces may re-declare inherited members with an identical shape', 
     expect(ib.properties).toEqual([expect.objectContaining({ name: 'foo', overrides: 'testpkg.IA' })]);
   });
 
-  test('method', () => {
-    const result = compileJsiiForTest(`
+  test('method', async () => {
+    const result = await compileJsiiForTest(`
       export interface IA {
         foo(x: string): void;
       }
@@ -73,8 +73,8 @@ describe('Interfaces may re-declare inherited members with an identical shape', 
     expect(ib.methods).toEqual([expect.objectContaining({ name: 'foo', overrides: 'testpkg.IA' })]);
   });
 
-  test('deeper in the hierarchy, overrides points at the nearest declaration', () => {
-    const result = compileJsiiForTest(`
+  test('deeper in the hierarchy, overrides points at the nearest declaration', async () => {
+    const result = await compileJsiiForTest(`
       export interface IA {
         foo(): void;
       }
@@ -95,8 +95,8 @@ describe('Interfaces may re-declare inherited members with an identical shape', 
     expect(id.methods).toEqual([expect.objectContaining({ name: 'foo', overrides: 'testpkg.IC' })]);
   });
 
-  test('assemblies without re-declarations do not use the feature', () => {
-    const result = compileJsiiForTest(`
+  test('assemblies without re-declarations do not use the feature', async () => {
+    const result = await compileJsiiForTest(`
       export interface IA {
         readonly foo: number;
       }

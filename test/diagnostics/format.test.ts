@@ -53,11 +53,11 @@ test('an error shows its code, the line it is on and a squiggle under the range'
   );
 });
 
-test('an error is shown in red by compileJsiiForTest', () => {
+test('an error is shown in red by compileJsiiForTest', async () => {
   const printed = new Array<string>();
   jest.spyOn(console, 'error').mockImplementation((text) => printed.push(String(text)));
 
-  expect(() => compileJsiiForTest('export class A {}\nexport const x: number = "text";\n')).toThrow(
+  await expect(async () => compileJsiiForTest('export class A {}\nexport const x: number = "text";\n')).rejects.toThrow(
     'There were compiler errors',
   );
   expect(printed).toEqual([expect.stringContaining('\u001b[91merror\u001b[0m')]);

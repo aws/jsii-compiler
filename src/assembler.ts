@@ -27,6 +27,14 @@ import chalk from 'chalk';
 import deepEqual from 'fast-deep-equal';
 import * as log4js from 'log4js';
 
+import {
+  everyInOrder,
+  filterInOrder,
+  flatMapInOrder,
+  mapInOrder,
+  ReadAheadPipeline,
+  someInOrder,
+} from './async-iteration';
 import * as Case from './case';
 import { findDependencyDirectory } from './common/find-utils';
 import { SymbolIdChecker, symbolIdentifier } from './common/symbol-id';
@@ -98,7 +106,7 @@ export interface AssemblerOptions {
   /** Whether the assembly is compressed (only for the log line; the file is written by the compiler). */
   readonly compressAssembly?: boolean;
   /** Whether TypeScript reports an error anywhere in the program. It waits for the type check when that is still running. */
-  readonly hasTypeScriptErrors: () => boolean;
+  readonly hasTypeScriptErrors: () => boolean | Promise<boolean>;
   /**
    * Types of an earlier run to keep instead of visiting them again.
    *
@@ -119,7 +127,7 @@ export interface ReusedTypes {
    * Called once the exports are walked, with the declaration of each type by fqn. Gives the types to visit again, or
    * `undefined` to visit all of them.
    */
-  readonly select: (declarations: ReadonlyMap<string, any>) => ReuseSelection | undefined;
+  readonly select: (declarations: ReadonlyMap<string, any>) => Promise<ReuseSelection | undefined>;
   /** The walk over the exports of the earlier run, to take instead of walking them again, when the edit keeps it. */
   readonly exportWalk?: WalkedExports;
 }
@@ -162,6 +170,12 @@ export interface ReuseSelection {
  *
  * @internal for the jsii language server, which keeps the walk of one run for the next.
  */
+/** What `_prefetchSignatures` read: the return types, and each parameter with its declaration and type. */
+interface ReadSignatures {
+  readonly returnTypes: any[];
+  readonly parameters: Array<{ readonly symbol: any; readonly node: any; readonly type: any }>;
+}
+
 export interface RegisteredType {
   readonly name: string;
   readonly sym: any;
@@ -289,8 +303,8 @@ interface MemberWalk {
 }
 
 /** The symbol of a type. */
-function typeSymbol(type: any): any {
-  return type?.getSymbol?.() ?? type?.symbol;
+async function typeSymbol(type: any): Promise<any> {
+  return (await type?.getSymbol?.()) ?? type?.symbol;
 }
 
 /**
@@ -303,8 +317,10 @@ function isPrivateName(sym: any): boolean {
 }
 
 /** The declarations of a symbol (its overloads and merged declarations), resolved, or `[primary]` when none resolve. */
-function declarationsOf(sym: any, primary: any, project: any): any[] {
-  const decls: any[] = (sym.declarations ?? []).map((h: any) => h.resolve(project)).filter((d: any) => d != null);
+async function declarationsOf(sym: any, primary: any, project: any): Promise<any[]> {
+  const decls: any[] = (await mapInOrder(sym.declarations ?? [], async (h: any) => await h.resolve(project))).filter(
+    (d: any) => d != null,
+  );
   return decls.length > 0 ? decls : [primary];
 }
 
@@ -735,6 +751,8 @@ export class Assembler {
   private readonly exportedSymIds = new Set<unknown>();
   /** The checker `symbolIdentifier` reads names from: TypeScript's, with `_fullyQualifiedName`. */
   private readonly symbolIdChecker: SymbolIdChecker<any>;
+  /** What `_symbolIdOf` asked for before it calls `symbolIdentifier`, which reads them through `symbolIdChecker`. */
+  private readonly symbolIdAnswers = { aliases: new Map<any, any>(), names: new Map<any, string>() };
   /** The declaration of each type dropped by --strip-deprecated, by fqn (for the JSII3999 of a leftover use). */
   private readonly strippedTypeDecls = new Map<string, any>();
   /**
@@ -782,7 +800,7 @@ export class Assembler {
    * diagnostics can come out in another order when deferred checks depend on
    * types that are visited later. Upgrade if the order of diagnostics matters.
    */
-  private readonly deferred = new Array<{ readonly owner?: string; readonly check: () => void }>();
+  private readonly deferred = new Array<{ readonly owner?: string; readonly check: () => void | Promise<void> }>();
   /** The diagnostics of the walk over the exports. */
   private walkDiagnostics: JsiiDiagnostic[] = [];
   /** The types this run takes from an earlier one (`options.reuse`), once the exports are walked. */
@@ -807,9 +825,10 @@ export class Assembler {
     this.project = project;
     this.program = project.program;
     this.checker = project.checker;
+    const answers = this.symbolIdAnswers;
     this.symbolIdChecker = {
-      getAliasedSymbol: this.checker.getAliasedSymbol.bind(this.checker),
-      getFullyQualifiedName: this._fullyQualifiedName.bind(this),
+      getAliasedSymbol: (s) => answers.aliases.get(s),
+      getFullyQualifiedName: (s) => answers.names.get(s)!,
     };
     this.root = options.projectRoot;
     this.assemblyName = options.assemblyName;
@@ -837,7 +856,7 @@ export class Assembler {
    * Build the assembly, in the steps of main's `Assembler.emit()`: check the package, load the dependency assemblies,
    * walk the exports of the entry module, visit each type, and validate the finished assembly.
    */
-  public assemble(): spec.Assembly {
+  public async assemble(): Promise<spec.Assembly> {
     this._diagnostics.push(...packageDiagnostics(this.assemblyName, this.options.projectInfo, this.options.readme));
     this._loadDependencyAssemblies();
     const earlierWalk = this.options.reuse?.exportWalk;
@@ -845,16 +864,16 @@ export class Assembler {
       this._takeExportWalk(earlierWalk);
     } else {
       const before = this._diagnostics.length;
-      this._registerEntryModuleExports();
+      await this._registerEntryModuleExports();
       this.walkDiagnostics = this._diagnostics.slice(before);
     }
-    this._visitRegisteredTypes();
+    await this._visitRegisteredTypes();
     this._propagateDatatype();
     for (const { owner, check } of this.deferred) {
-      this._owning(owner, check);
+      await this._owning(owner, check);
     }
     this._resolveInheritedInitializers();
-    this._validateTypesAgainstPositions();
+    await this._validateTypesAgainstPositions();
 
     for (const fqn of this.strippedTypeDecls.keys()) {
       delete this.types[fqn];
@@ -871,7 +890,7 @@ export class Assembler {
       LOG.debug('Skipping emit due to errors.');
     } else {
       const before = this._diagnostics.length;
-      this._validateAssembly(assembly);
+      await this._validateAssembly(assembly);
       for (const diagnostic of this._diagnostics.slice(before)) {
         this.validationDiagnostics.add(diagnostic);
       }
@@ -928,17 +947,17 @@ export class Assembler {
    * and of the types declared in several files. Symbols of the earlier run whose file did not change keep their
    * ids, but not those of the edited files, nor those that merge declarations of several files.
    */
-  private _readSymbolsAgain(fqns: ReadonlySet<string> | undefined): void {
+  private async _readSymbolsAgain(fqns: ReadonlySet<string> | undefined): Promise<void> {
     const declaredInSeveralFiles = (sym: any) => new Set((sym.declarations ?? []).map((d: any) => d.path)).size > 1;
     const stale = this.exported
       .map((entry, index) => ({ entry, index }))
       .filter(({ entry }) => fqns == null || fqns.has(entry.fqn) || declaredInSeveralFiles(entry.sym));
-    const decls = stale.map(({ entry }) => this._declarationInThisProgram(entry.decl));
-    this.checker.getSymbolAtLocation.readAhead(decls.map((d) => [d?.name ?? d]));
+    const decls = await mapInOrder(stale, async ({ entry }) => this._declarationInThisProgram(entry.decl));
+    await this.checker.getSymbolAtLocation.readAhead(decls.map((d) => [d?.name ?? d]));
     const newIds = new Map<unknown, unknown>();
     for (const [i, { entry, index }] of stale.entries()) {
       const decl = decls[i];
-      const sym = decl != null ? this.checker.getSymbolAtLocation(decl.name ?? decl) : undefined;
+      const sym = decl != null ? await this.checker.getSymbolAtLocation(decl.name ?? decl) : undefined;
       if (sym == null) {
         throw new Error(`The declaration of ${entry.fqn} is not found again`);
       }
@@ -968,7 +987,7 @@ export class Assembler {
    * The declaration in this run's program at the place of `decl`, a declaration of the earlier run: the same kinds
    * and names from the top of its file. The edit did not change them, else the walk would run again.
    */
-  private _declarationInThisProgram(decl: any): any {
+  private async _declarationInThisProgram(decl: any): Promise<any> {
     const { SyntaxKind } = this.ts;
     const steps: Array<{ kind: number; name: string | undefined }> = [];
     for (let node = decl; node != null && node.kind !== SyntaxKind.SourceFile; node = node.parent) {
@@ -976,7 +995,7 @@ export class Assembler {
         steps.unshift({ kind: node.kind, name: node.name?.text });
       }
     }
-    let found: any = this.program.getSourceFile(decl.getSourceFile().fileName);
+    let found: any = await this.program.getSourceFile(decl.getSourceFile().fileName);
     for (const step of steps) {
       const children: any[] =
         found?.kind === SyntaxKind.SourceFile
@@ -990,38 +1009,35 @@ export class Assembler {
   }
 
   /** Walk the exports of the entry module, and register the types they export. */
-  private _registerEntryModuleExports(): void {
-    const entrySf = this.program.getSourceFile(this.entry);
+  private async _registerEntryModuleExports(): Promise<void> {
+    const entrySf = await this.program.getSourceFile(this.entry);
     if (!entrySf) {
       throw new Error(`ts: entrypoint not found: ${this.entry}`);
     }
-    const moduleSymbol = this.checker.getSymbolAtLocation(entrySf);
-    const moduleExports = this._exportsOfModule(moduleSymbol);
+    const moduleSymbol = await this.checker.getSymbolAtLocation(entrySf);
+    const moduleExports = await this._exportsOfModule(moduleSymbol);
     if (LOG.isTraceEnabled()) {
       LOG.trace(
         `Processing source file: ${chalk.blue(path.relative(this.options.projectInfo.projectRoot, this.entry))}`,
       );
     }
-    this._registerModuleExports(moduleExports, moduleSymbol.declarations?.[0]?.path);
+    await this._registerModuleExports(moduleExports, moduleSymbol.declarations?.[0]?.path);
   }
 
   /**
    * Visit the registered types, in the order their exports were seen. The trace lines of the walk over the exports
    * that were made at a position come before the type visited at that position.
    */
-  private _visitRegisteredTypes(): void {
+  private async _visitRegisteredTypes(): Promise<void> {
     const reuse = this.options.reuse;
-    const selection = (this.reuseSelection = reuse?.select(this.typeDeclarations()));
+    const selection = (this.reuseSelection = await reuse?.select(this.typeDeclarations()));
     if (reuse?.exportWalk != null) {
-      this._readSymbolsAgain(selection?.revisit);
+      await this._readSymbolsAgain(selection?.revisit);
     }
     const reusedType = (entry: RegisteredType) =>
       selection != null && !selection.revisit.has(entry.fqn) ? reuse!.types[entry.fqn] : undefined;
     const visited = selection == null ? this.exported : this.exported.filter((e) => reusedType(e) == null);
-    this._prefetchMembersOfTypes(visited);
-    this._prefetchEnumMembers(visited);
-    // Each type's symbolId starts from TypeScript's fully qualified name of its symbol.
-    this.checker.getFullyQualifiedName.readAhead(visited.map((e) => [e.sym]));
+    const readAhead = new ReadAheadPipeline(visited, async (entries) => this._readAheadForVisits(entries));
     let walked = 0;
     const logWalkUpTo = (pos: number) => {
       for (; walked < this.walkTrace.length && this.walkTrace[walked].pos <= pos; walked++) {
@@ -1035,19 +1051,30 @@ export class Assembler {
         this.types[entry.fqn] = reused;
         this.relatedNodes.set(reused, entry.decl);
       } else {
-        this._owning(entry.fqn, () => this._visitNode(entry.name, entry.sym, entry.decl, entry.fqn));
+        await readAhead.readyFor(entry);
+        await this._owning(entry.fqn, async () => this._visitNode(entry.name, entry.sym, entry.decl, entry.fqn));
       }
     }
     logWalkUpTo(Infinity);
   }
 
+  /** Read ahead what visiting the types asks for, in a few large requests instead of a few requests per type. */
+  private async _readAheadForVisits(entries: readonly RegisteredType[]): Promise<void> {
+    await Promise.all([
+      this._prefetchMembersOfTypes(entries),
+      this._prefetchEnumMembers(entries),
+      // Each type's symbolId starts from TypeScript's fully qualified name of its symbol.
+      this.checker.getFullyQualifiedName.readAhead(entries.map((e) => [e.sym])),
+    ]);
+  }
+
   /** Run `work` with `owner` as the type that owns the diagnostics and deferred checks it makes. */
-  private _owning(owner: string | undefined, work: () => void): void {
+  private async _owning(owner: string | undefined, work: () => void | Promise<void>): Promise<void> {
     const before = this._diagnostics.length;
     const outer = this.visitingFqn;
     this.visitingFqn = owner;
     try {
-      work();
+      await work();
     } finally {
       this.visitingFqn = outer;
       if (owner != null) {
@@ -1059,7 +1086,7 @@ export class Assembler {
   }
 
   /** Run `check` once all types are visited, as a check of the type being visited now. */
-  private _defer(check: () => void): void {
+  private _defer(check: () => void | Promise<void>): void {
     this.deferred.push({ owner: this.visitingFqn, check });
   }
 
@@ -1104,23 +1131,23 @@ export class Assembler {
    * Check the assembly of a type model without errors: report the leftover uses of stripped types, plan the stripping
    * of the `.d.ts` files, and run the validator. The validator's features are added to the assembly's.
    */
-  private _validateAssembly(assembly: spec.Assembly): void {
+  private async _validateAssembly(assembly: spec.Assembly): Promise<void> {
     const before = this._diagnostics.length;
-    this._reportLeftoverUsesOfStrippedTypes(assembly);
+    await this._reportLeftoverUsesOfStrippedTypes(assembly);
     this.strippedTypeInUse = this._diagnostics.slice(before).some((d) => d.category === DiagnosticCategory.Error);
     if (this.stripDeprecated) {
       this.declarationsStripping = {
         declarations: this.strippedDeclarations.filter((d) => d != null),
-        transformations: this._heritageTransformations(assembly),
+        transformations: await this._heritageTransformations(assembly),
       };
     }
     const validator = new Validator(this.options.projectInfo, assembly, {
       nodeOf: (element) => this.relatedNodes.get(element),
       syntaxKind: this.ts.SyntaxKind,
       create: (code, node, ...args) => this._createDiagnostic(code, node, ...args),
-      location: (node) => this._diagnosticLocation(node),
+      location: async (node) => this._relatedLocation(node),
     });
-    const validation = validator.emit();
+    const validation = await validator.emit();
     this._diagnostics.push(...validation.diagnostics);
     for (const feature of validation.usedFeatures ?? []) {
       this.usedFeatures.add(feature);
@@ -1140,7 +1167,7 @@ export class Assembler {
    * How the heritage clauses of the `.d.ts` files change when a base class or interface is stripped, in the order the
    * changes are applied.
    */
-  private _heritageTransformations(assembly: spec.Assembly): HeritageTransformation[] {
+  private async _heritageTransformations(assembly: spec.Assembly): Promise<HeritageTransformation[]> {
     const result: HeritageTransformation[] = [];
     if (this.strippedTypeDecls.size === 0) {
       return result;
@@ -1153,9 +1180,11 @@ export class Assembler {
       }
       const inheritedInterfaces = new Set<string>();
       if (spec.isClassType(type) && this._isStripped(unstripped.base)) {
-        result.push(this._replaceStrippedBase(assembly, target, unstripped.base, inheritedInterfaces));
+        result.push(await this._replaceStrippedBase(assembly, target, unstripped.base, inheritedInterfaces));
       }
-      result.push(...this._replaceStrippedInterfaces(assembly, target, unstripped.interfaces, inheritedInterfaces));
+      result.push(
+        ...(await this._replaceStrippedInterfaces(assembly, target, unstripped.interfaces, inheritedInterfaces)),
+      );
     }
     return result;
   }
@@ -1176,12 +1205,12 @@ export class Assembler {
    * A class's stripped base class is erased, and replaced by the first of its own base classes that is kept. The
    * interfaces of the erased base classes are added to `inheritedInterfaces`.
    */
-  private _replaceStrippedBase(
+  private async _replaceStrippedBase(
     assembly: spec.Assembly,
     target: any,
     strippedBase: string,
     inheritedInterfaces: Set<string>,
-  ): HeritageTransformation {
+  ): Promise<HeritageTransformation> {
     const { SyntaxKind } = this.ts;
     let base: string | undefined = strippedBase;
     while (this._isStripped(base)) {
@@ -1196,7 +1225,9 @@ export class Assembler {
         [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration].includes(n.kind) &&
         n.name?.text === target.name?.text,
     );
-    const types = merged.flatMap((decl: any) => this._heritageTypesOf(decl, strippedBase, SyntaxKind.ExtendsKeyword));
+    const types = await flatMapInOrder(merged, async (decl: any) =>
+      this._heritageTypesOf(decl, strippedBase, SyntaxKind.ExtendsKeyword),
+    );
     return {
       kind: 'replaceBase',
       target,
@@ -1209,12 +1240,12 @@ export class Assembler {
    * Stripped interfaces are erased, and replaced by their own interfaces, until only kept ones are left. The
    * `inheritedInterfaces` of erased base classes are added the same way.
    */
-  private _replaceStrippedInterfaces(
+  private async _replaceStrippedInterfaces(
     assembly: spec.Assembly,
     target: any,
     interfaces: readonly string[],
     inheritedInterfaces: ReadonlySet<string>,
-  ): HeritageTransformation[] {
+  ): Promise<HeritageTransformation[]> {
     const result: HeritageTransformation[] = [];
     if (!interfaces.some((i) => this._isStripped(i)) && inheritedInterfaces.size === 0) {
       return result;
@@ -1230,7 +1261,7 @@ export class Assembler {
         continue;
       }
       if (original.has(candidate)) {
-        result.push({ kind: 'removeInterface', target, types: this._heritageTypesOf(target, candidate) });
+        result.push({ kind: 'removeInterface', target, types: await this._heritageTypesOf(target, candidate) });
       }
       candidates.push(...(this.unstrippedHeritage.get(candidate)?.interfaces ?? []));
     }
@@ -1238,21 +1269,23 @@ export class Assembler {
   }
 
   /** The types in the heritage clauses (those of `token` only, when given) of `decl` that are the stripped type `fqn`. */
-  private _heritageTypesOf(decl: any, fqn: string, token?: number): any[] {
-    return (decl.heritageClauses ?? [])
-      .filter((clause: any) => token == null || clause.token === token)
-      .flatMap((clause: any) => clause.types)
-      .filter((t: any) => {
-        const s = this._heritageBaseSymbol(t);
+  private async _heritageTypesOf(decl: any, fqn: string, token?: number): Promise<any[]> {
+    return filterInOrder(
+      (decl.heritageClauses ?? [])
+        .filter((clause: any) => token == null || clause.token === token)
+        .flatMap((clause: any) => clause.types),
+      async (t: any) => {
+        const s = await this._heritageBaseSymbol(t);
         return s != null && s.id === this.strippedSymbolIdByFqn.get(fqn);
-      });
+      },
+    );
   }
 
   /**
    * Report a JSII3999 for each initializer, method, parameter
    * and property of the assembly whose type uses a type dropped by --strip-deprecated.
    */
-  private _reportLeftoverUsesOfStrippedTypes(assembly: spec.Assembly): void {
+  private async _reportLeftoverUsesOfStrippedTypes(assembly: spec.Assembly): Promise<void> {
     if (this.strippedTypeDecls.size === 0) {
       return;
     }
@@ -1271,7 +1304,7 @@ export class Assembler {
         : (type as spec.IntersectionTypeReference).intersection.types;
       return members.map(strippedFqn).find((fqn) => fqn != null);
     };
-    const report = (fqn: string | undefined, prefix: 'Method' | 'Parameter' | 'Property', element: object) => {
+    const report = async (fqn: string | undefined, prefix: 'Method' | 'Parameter' | 'Property', element: object) => {
       if (fqn == null) {
         return;
       }
@@ -1281,14 +1314,14 @@ export class Assembler {
         node?.type ?? node,
         `${prefix} has @deprecated type ${fqn}, and it is erased by --strip-deprecated.`,
       ).addRelatedInformationIf(
-        this._diagnosticLocation(this._nameOrDeclaration(this.strippedTypeDecls.get(fqn))),
+        await this._relatedLocation(this._nameOrDeclaration(this.strippedTypeDecls.get(fqn))),
         'The @deprecated type is declared here',
       );
     };
-    const callable = (method: spec.Method | spec.Initializer) => {
-      report(strippedFqn((method as spec.Method).returns?.type), 'Method', method);
+    const callable = async (method: spec.Method | spec.Initializer) => {
+      await report(strippedFqn((method as spec.Method).returns?.type), 'Method', method);
       for (const param of method.parameters ?? []) {
-        report(strippedFqn(param.type), 'Parameter', param);
+        await report(strippedFqn(param.type), 'Parameter', param);
       }
     };
     for (const type of Object.values(assembly.types ?? {})) {
@@ -1296,13 +1329,13 @@ export class Assembler {
         continue;
       }
       if (spec.isClassType(type) && type.initializer != null) {
-        callable(type.initializer);
+        await callable(type.initializer);
       }
       for (const method of type.methods ?? []) {
-        callable(method);
+        await callable(method);
       }
       for (const prop of type.properties ?? []) {
-        report(strippedFqn(prop.type), 'Property', prop);
+        await report(strippedFqn(prop.type), 'Property', prop);
       }
     }
   }
@@ -1311,11 +1344,11 @@ export class Assembler {
   // symbol / alias helpers
   // -------------------------------------------------------------------------
 
-  private _resolveAlias(sym: any): any {
+  private async _resolveAlias(sym: any): Promise<any> {
     const { SymbolFlags } = this.ts;
     let s = sym;
     while ((s.flags & SymbolFlags.Alias) !== 0) {
-      s = this.aliasedSymbols.get(s.id) ?? this.checker.getAliasedSymbol(s);
+      s = this.aliasedSymbols.get(s.id) ?? (await this.checker.getAliasedSymbol(s));
     }
     return s;
   }
@@ -1327,17 +1360,18 @@ export class Assembler {
    * `@internal` tag and name, and not at all for a private member, since
    * reading directives can report JSII2000 and JSII2999.
    */
-  private _isInternal(sym: any): boolean {
-    const ignored = this._hasDocTag(sym, 'jsii') && !this._isPrivate(sym) && this._isIgnored(sym);
-    return ignored || this._hasDocTag(sym, 'internal') || sym.name.startsWith('_');
+  private async _isInternal(sym: any): Promise<boolean> {
+    const ignored =
+      (await this._hasDocTag(sym, 'jsii')) && !(await this._isPrivate(sym)) && (await this._isIgnored(sym));
+    return ignored || (await this._hasDocTag(sym, 'internal')) || sym.name.startsWith('_');
   }
 
   /** Whether a member symbol is `private`, or is named with `#`. */
-  private _isPrivate(sym: any): boolean {
+  private async _isPrivate(sym: any): Promise<boolean> {
     if (sym.name.startsWith('#')) {
       return true;
     }
-    return this._hasPrivateModifier(sym.declarations?.[0]?.resolve(this.project));
+    return this._hasPrivateModifier(await sym.declarations?.[0]?.resolve(this.project));
   }
 
   /** Whether a declaration has the `private` modifier. */
@@ -1351,12 +1385,12 @@ export class Assembler {
    * declaration stays a visible part of the public API. Parsing the directives of a declaration reports JSII2000 and
    * JSII2999.
    */
-  private _isIgnored(sym: any): boolean {
+  private async _isIgnored(sym: any): Promise<boolean> {
     const decls: any[] = sym.declarations ?? [];
-    if (decls.length === 0 || !this._hasDocTag(sym, 'jsii')) {
+    if (decls.length === 0 || !(await this._hasDocTag(sym, 'jsii'))) {
       return false;
     }
-    return decls.every((handle) => this._directivesOf(handle.resolve(this.project)).ignore != null);
+    return everyInOrder(decls, async (handle) => this._directivesOf(await handle.resolve(this.project)).ignore != null);
   }
 
   private _directivesOf(node: any): Directives {
@@ -1387,27 +1421,25 @@ export class Assembler {
   }
 
   /** The stability the tags of a symbol give it, with the precedence of `_visitDocumentation`. */
-  private _tagStability(sym: any): string | undefined {
+  private async _tagStability(sym: any): Promise<string | undefined> {
     for (const name of ['deprecated', 'stable', 'experimental']) {
-      if (this._hasDocTag(sym, name)) {
+      if (await this._hasDocTag(sym, name)) {
         return name;
       }
     }
-    return this._docTags(sym)
-      .filter((t) => t.name === 'stability')
-      .pop()?.text;
+    return (await this._docTags(sym)).filter((t) => t.name === 'stability').pop()?.text;
   }
 
   /** The doc comments written before the declarations of a symbol. */
-  private _docComments(sym: any): DocComment[] {
-    return (sym.declarations ?? []).flatMap((handle: any) => this._docCommentOf(handle) ?? []);
+  private async _docComments(sym: any): Promise<DocComment[]> {
+    return flatMapInOrder(sym.declarations ?? [], async (handle: any) => (await this._docCommentOf(handle)) ?? []);
   }
 
   /**
    * The doc comment before a declaration, if it has one. A symbol is asked for its docs several times, so the comment
    * is kept by the file and the index of the declaration, which are known without resolving it.
    */
-  private _docCommentOf(handle: any): DocComment | undefined {
+  private async _docCommentOf(handle: any): Promise<DocComment | undefined> {
     let inFile = this._docCommentCache.get(handle.path);
     if (inFile === undefined) {
       inFile = new Map();
@@ -1415,7 +1447,7 @@ export class Assembler {
     }
     let comment = inFile.get(handle.index);
     if (comment === undefined && !inFile.has(handle.index)) {
-      comment = this._leadingDoc(handle.resolve(this.project));
+      comment = this._leadingDoc(await handle.resolve(this.project));
       inFile.set(handle.index, comment);
     }
     return comment;
@@ -1427,13 +1459,13 @@ export class Assembler {
   }
 
   /** The tags of the doc comments of a symbol, comment after comment. */
-  private _docTags(sym: any): DocTag[] {
-    return this._docComments(sym).flatMap((comment) => [...comment.tags]);
+  private async _docTags(sym: any): Promise<DocTag[]> {
+    return (await this._docComments(sym)).flatMap((comment) => [...comment.tags]);
   }
 
-  private _hasDocTag(sym: any, name: string): boolean {
+  private async _hasDocTag(sym: any, name: string): Promise<boolean> {
     for (const handle of sym.declarations ?? []) {
-      if (this._docCommentOf(handle)?.tags.some((t) => t.name === name)) {
+      if ((await this._docCommentOf(handle))?.tags.some((t) => t.name === name)) {
         return true;
       }
     }
@@ -1444,15 +1476,15 @@ export class Assembler {
    * The text of the doc comments of a symbol, before their first tag. The comment of a parameter ends with the text of
    * its `@param` tag. A getter and its setter, or overloads, with the same text give it once.
    */
-  private _docText(sym: any): string {
-    const texts = (sym.declarations ?? []).map((handle: any) => this._declarationDocText(handle));
+  private async _docText(sym: any): Promise<string> {
+    const texts = await mapInOrder(sym.declarations ?? [], async (handle: any) => this._declarationDocText(handle));
     return [...new Set<string>(texts.filter((text: string) => text !== ''))].join('\n');
   }
 
-  private _declarationDocText(handle: any): string {
-    const own = this._docCommentOf(handle)?.text;
+  private async _declarationDocText(handle: any): Promise<string> {
+    const own = (await this._docCommentOf(handle))?.text;
     const param =
-      handle.kind === this.ts.SyntaxKind.Parameter ? this._paramTagText(handle.resolve(this.project)) : undefined;
+      handle.kind === this.ts.SyntaxKind.Parameter ? this._paramTagText(await handle.resolve(this.project)) : undefined;
     return [own, param].filter((text) => text).join('\n');
   }
 
@@ -1467,11 +1499,11 @@ export class Assembler {
   }
 
   /** The first inline `{@inheritDoc}` tag in the doc comments of a symbol, and the declaration it is written on. */
-  private _inheritDocTagOf(sym: any): { tag: InheritDocTag; decl: any } | undefined {
+  private async _inheritDocTagOf(sym: any): Promise<{ tag: InheritDocTag; decl: any } | undefined> {
     for (const handle of sym.declarations ?? []) {
-      const tag = this._docCommentOf(handle)?.inheritDoc;
+      const tag = (await this._docCommentOf(handle))?.inheritDoc;
       if (tag != null) {
-        return { tag, decl: handle.resolve(this.project) };
+        return { tag, decl: await handle.resolve(this.project) };
       }
     }
     return undefined;
@@ -1481,15 +1513,15 @@ export class Assembler {
    * The symbols a symbol takes its docs from with `{@inheritDoc X}`: X, then what the docs of X name, and so on. The
    * chain ends at a reference that does not resolve (JSII7002, when `diagnose`) and before it comes back to a symbol.
    */
-  private _inheritDocChain(sym: any, diagnose: boolean): any[] {
+  private async _inheritDocChain(sym: any, diagnose: boolean): Promise<any[]> {
     const chain: any[] = [];
     const seen = new Set<number>([sym.id]);
     for (let current = sym; ; ) {
-      const found = this._inheritDocTagOf(current);
+      const found = await this._inheritDocTagOf(current);
       if (found == null || found.tag.reference === '') {
         return chain;
       }
-      const target = this._resolveDocReference(found.tag, found.decl);
+      const target = await this._resolveDocReference(found.tag, found.decl);
       if (target == null) {
         if (diagnose && current === sym) {
           const node = this._sourceRangeNode(found.decl.getSourceFile(), found.tag);
@@ -1511,51 +1543,53 @@ export class Assembler {
    * in scope, then its exports or members, like `Base.foo`.
    * shortcut: a reference with a package (`package#Base.foo`) is not resolved, nothing else in jsii resolves those yet.
    */
-  private _resolveDocReference(tag: InheritDocTag, decl: any): any | undefined {
+  private async _resolveDocReference(tag: InheritDocTag, decl: any): Promise<any | undefined> {
     const { SymbolFlags } = this.ts;
     const [head, ...members] = tag.path;
     if (head == null || tag.packageName != null || decl == null) {
       return undefined;
     }
-    let found = this.checker.resolveName(
+    let found = await this.checker.resolveName(
       head,
       SymbolFlags.Type | SymbolFlags.Value | SymbolFlags.Namespace,
       decl,
       false,
     );
     for (const name of members) {
-      found = found == null ? undefined : this._memberNamed(found, name);
+      found = found == null ? undefined : await this._memberNamed(found, name);
     }
     return found;
   }
 
   /** The export of a module or namespace, or the instance or static member of a class, interface or enum. */
-  private _memberNamed(sym: any, name: string): any | undefined {
+  private async _memberNamed(sym: any, name: string): Promise<any | undefined> {
     const { SymbolFlags } = this.ts;
-    const target = (sym.flags & SymbolFlags.Alias) !== 0 ? this.checker.getAliasedSymbol(sym) : sym;
+    const target = (sym.flags & SymbolFlags.Alias) !== 0 ? await this.checker.getAliasedSymbol(sym) : sym;
     if ((target.flags & SymbolFlags.Module) !== 0) {
-      return this.checker.getExportsOfModule(target).find((s: any) => s.name === name);
+      return (await this.checker.getExportsOfModule(target)).find((s: any) => s.name === name);
     }
     if ((target.flags & (SymbolFlags.Class | SymbolFlags.Interface | SymbolFlags.Enum)) === 0) {
       return undefined;
     }
-    const types = [this.checker.getDeclaredTypeOfSymbol(target), this.checker.getTypeOfSymbol(target)];
-    return types.map((type) => this.checker.getPropertyOfType(type, name)).find((member) => member != null);
+    const types = [await this.checker.getDeclaredTypeOfSymbol(target), await this.checker.getTypeOfSymbol(target)];
+    return (await mapInOrder(types, async (type) => await this.checker.getPropertyOfType(type, name))).find(
+      (member) => member != null,
+    );
   }
 
   /** The text of the `@returns` tag of a symbol. */
-  private _returnsTag(sym: any): string | undefined {
-    const tagValues = docTagValues(this._docTags(sym));
+  private async _returnsTag(sym: any): Promise<string | undefined> {
+    const tagValues = docTagValues(await this._docTags(sym));
     return tagValues.get('returns') ?? tagValues.get('return');
   }
 
   /** The `@param` text of a parameter in the docs its function takes with `{@inheritDoc X}`. */
-  private _inheritedParamTagText(paramDecl: any): string | undefined {
+  private async _inheritedParamTagText(paramDecl: any): Promise<string | undefined> {
     const fn = paramDecl.parent;
     const fnSym =
-      fn?.name != null && this._leadingDoc(fn)?.inheritDoc != null ? this._symbolAtNodeSafe(fn.name) : undefined;
-    for (const target of fnSym == null ? [] : this._inheritDocChain(fnSym, false)) {
-      const targetFn = target.declarations?.[0]?.resolve(this.project);
+      fn?.name != null && this._leadingDoc(fn)?.inheritDoc != null ? await this._symbolAtNodeSafe(fn.name) : undefined;
+    for (const target of fnSym == null ? [] : await this._inheritDocChain(fnSym, false)) {
+      const targetFn = await target.declarations?.[0]?.resolve(this.project);
       const targetParam = targetFn?.parameters?.find((p: any) => p.name?.text === paramDecl.name?.text);
       const text = targetParam && this._paramTagText(targetParam);
       if (text) {
@@ -1566,32 +1600,32 @@ export class Assembler {
   }
 
   /** `checker.getSignatureFromDeclaration`, from the values `_prefetchSignatures` read ahead when there is one. */
-  private _signatureOf(decl: any): any {
+  private async _signatureOf(decl: any): Promise<any> {
     return this._signatureCache.has(decl.id)
       ? this._signatureCache.get(decl.id)
-      : this.checker.getSignatureFromDeclaration(decl);
+      : await this.checker.getSignatureFromDeclaration(decl);
   }
 
   /** `checker.getTypeOfSymbolAtLocation`, from the values `_prefetchSignatures` read ahead when there is one. */
-  private _typeOfSymbolAt(sym: any, node: any): any {
+  private async _typeOfSymbolAt(sym: any, node: any): Promise<any> {
     const key = `${sym.id}|${node.id}`;
     return this._typeOfSymbolAtCache.has(key)
       ? this._typeOfSymbolAtCache.get(key)
-      : this.checker.getTypeOfSymbolAtLocation(sym, node);
+      : await this.checker.getTypeOfSymbolAtLocation(sym, node);
   }
 
   /**
    * Read ahead the type of each property declared by one of the types (as `_visitProperty` reads it), instead of a
    * round trip per property. Properties declared elsewhere are mostly not listed on these types, so they are left out.
    */
-  private _prefetchPropertyTypes(props: readonly any[], typeDecls: ReadonlySet<any>): Array<[any, any]> {
+  private async _prefetchPropertyTypes(props: readonly any[], typeDecls: ReadonlySet<any>): Promise<Array<[any, any]>> {
     const { SymbolFlags, SyntaxKind } = this.ts;
     const argLists: Array<[any, any]> = [];
     for (const p of props) {
       if ((p.flags & SymbolFlags.Method) !== 0) {
         continue;
       }
-      const node = p.declarations?.[0]?.resolve(this.project);
+      const node = await p.declarations?.[0]?.resolve(this.project);
       const owner = node?.kind === SyntaxKind.Parameter ? node.parent?.parent : node?.parent;
       // `_visitMembers` skips a private property before it reads its type (aws-cdk-lib: 12.6k of 111k read ahead).
       const isPrivate = (node?.modifiers ?? []).some((m: any) => m.kind === SyntaxKind.PrivateKeyword);
@@ -1599,31 +1633,36 @@ export class Assembler {
         argLists.push([p, node]);
       }
     }
-    this.checker.getTypeOfSymbolAtLocation.readAhead(argLists);
+    await this.checker.getTypeOfSymbolAtLocation.readAhead(argLists);
     return argLists;
   }
 
   /** Read ahead the type of each setter's value, which `_checkSeparateWriteType` compares with its getter's type. */
-  private _prefetchSetterValueTypes(typeDecls: readonly any[]): void {
+  private async _prefetchSetterValueTypes(typeDecls: readonly any[]): Promise<void> {
     const { SyntaxKind } = this.ts;
     const valueTypeNodes = typeDecls
       .flatMap((d) => d.members ?? [])
       .filter((m: any) => m.kind === SyntaxKind.SetAccessor)
       .map((m: any) => m.parameters?.[0]?.type)
       .filter((t: any) => t != null);
-    this.checker.getTypeFromTypeNode.readAhead(valueTypeNodes.map((t: any) => [t]));
+    await this.checker.getTypeFromTypeNode.readAhead(valueTypeNodes.map((t: any) => [t]));
   }
 
   /**
    * Read the member types of each union among `types` (`type.getTypes()`) in a few batches, instead of one request
    * per union when `_unionTypeReference` meets it. The client keeps them on the type object.
    */
-  private _prefetchUnionTypes(types: readonly any[]): void {
+  private async _prefetchUnionTypes(types: readonly any[]): Promise<void> {
     const { TypeFlags } = this.ts;
     const unions = [...new Map(types.filter((t) => (t?.flags ?? 0) & TypeFlags.Union).map((t) => [t.id, t])).values()];
     for (let i = 0; i < unions.length; i += PREFETCH_CHUNK) {
       try {
-        this.project.api.batch(...unions.slice(i, i + PREFETCH_CHUNK).map((t) => t.getTypes.gen()));
+        const members = await Promise.all(unions.slice(i, i + PREFETCH_CHUNK).map(async (t) => t.getTypes()));
+        // An array in a union is converted with its element type, and a union element type with its members.
+        const references = members.flat().filter((m) => m?.isTypeReference?.());
+        const elements = await Promise.all(references.map(async (r) => this.checker.getTypeArguments(r)));
+        const elementUnions = elements.flat().filter((e) => (e?.flags ?? 0) & TypeFlags.Union);
+        await Promise.all(elementUnions.map(async (u) => u.getTypes()));
       } catch {
         // shortcut: a failed batch reads nothing ahead; each union is then read when it is met, as before.
         return;
@@ -1635,39 +1674,44 @@ export class Assembler {
    * Read ahead the member types of each union written as the type of a member of the types, or of a parameter of a
    * member, instead of one request per union. `_unionTypeReference` asks for them.
    */
-  private _prefetchUnionMemberTypes(typeDecls: readonly any[]): void {
+  private async _prefetchUnionMemberTypes(typeDecls: readonly any[]): Promise<void> {
     const { SyntaxKind } = this.ts;
     const typeNodes = typeDecls
       .flatMap((d) => d.members ?? [])
       .flatMap((m: any) => [m.type, ...(m.parameters ?? []).map((p: any) => p.type)]);
-    this.checker.getTypeFromTypeNode.readAhead(
+    await this.checker.getTypeFromTypeNode.readAhead(
       typeNodes.filter((t) => t?.kind === SyntaxKind.UnionType).flatMap((t) => t.types.map((tn: any) => [tn])),
     );
   }
 
   /** Read ahead the symbol of each type a class extends or implements, instead of one request per heritage type. */
-  private _prefetchHeritageSymbols(typeDecls: readonly any[]): void {
+  private async _prefetchHeritageSymbols(typeDecls: readonly any[]): Promise<void> {
     const { SyntaxKind } = this.ts;
     const expressions = typeDecls
       .filter((d) => d.kind === SyntaxKind.ClassDeclaration)
       .flatMap((d) => (d.heritageClauses ?? []).flatMap((h: any) => h.types))
       .map((t: any) => t.expression);
-    this._prefetchSymbolsAt(expressions);
+    await this._prefetchSymbolsAt(expressions);
   }
 
   /** Read ahead the symbol at each node, and the symbol an import alias stands for, instead of a request for each. */
-  private _prefetchSymbolsAt(nodes: readonly any[]): void {
+  private async _prefetchSymbolsAt(nodes: readonly any[]): Promise<void> {
     const { SymbolFlags } = this.ts;
-    this.checker.getSymbolAtLocation.readAhead(nodes.map((n) => [n]));
-    const aliases = nodes.map((n) => this._symbolAtNodeSafe(n)).filter((s) => s != null && s.flags & SymbolFlags.Alias);
-    this.checker.getAliasedSymbol.readAhead(aliases.map((s) => [s]));
+    await this.checker.getSymbolAtLocation.readAhead(nodes.map((n) => [n]));
+    const aliases = (await mapInOrder(nodes, async (n) => this._symbolAtNodeSafe(n))).filter(
+      (s) => s != null && s.flags & SymbolFlags.Alias,
+    );
+    await this.checker.getAliasedSymbol.readAhead(aliases.map((s) => [s]));
   }
 
   /**
    * Read ahead the symbol of the type name of each property whose type is a union and that is written as a name (an
    * enum, an alias of a union, or an optional type), instead of one request per property. `_unionNodeOf` asks for them.
    */
-  private _prefetchUnionNameSymbols(propertyNodes: ReadonlyArray<[any, any]>, propertyTypes: readonly any[]): void {
+  private async _prefetchUnionNameSymbols(
+    propertyNodes: ReadonlyArray<[any, any]>,
+    propertyTypes: readonly any[],
+  ): Promise<void> {
     const { SyntaxKind, TypeFlags } = this.ts;
     const names = propertyNodes
       .filter(
@@ -1675,7 +1719,7 @@ export class Assembler {
           (propertyTypes[i]?.flags ?? 0) & TypeFlags.Union && node.type?.kind === SyntaxKind.TypeReference,
       )
       .map(([, node]) => node.type.typeName);
-    this._prefetchSymbolsAt(names);
+    await this._prefetchSymbolsAt(names);
   }
 
   /**
@@ -1683,7 +1727,7 @@ export class Assembler {
    * visited, instead of a few requests per type. `_visitMembers` then finds them in the caches it reads anyway (the
    * checker's type cache and the members cached on each type).
    */
-  private _prefetchMembersOfTypes(entries: readonly RegisteredType[]): void {
+  private async _prefetchMembersOfTypes(entries: readonly RegisteredType[]): Promise<void> {
     const { SyntaxKind } = this.ts;
     const decls = entries
       .map((e) => e.decl)
@@ -1691,48 +1735,56 @@ export class Assembler {
     const members = new Set<any>();
     try {
       for (let i = 0; i < decls.length; i += PREFETCH_CHUNK) {
-        const types: any[] = this.checker.getTypeAtLocation(decls.slice(i, i + PREFETCH_CHUNK));
-        this.checker.getBaseTypes.readAhead(types.filter((t) => t != null).map((t) => [t]));
-        for (const m of this._readPropertiesOfTypes(types)) members.add(m);
+        const types: any[] = await this.checker.getTypeAtLocation(decls.slice(i, i + PREFETCH_CHUNK));
+        await this.checker.getBaseTypes.readAhead(types.filter((t) => t != null).map((t) => [t]));
+        for (const m of await this._readPropertiesOfTypes(types)) members.add(m);
       }
       // The static side of each class: its type, its properties and its members (the constructor is one of them).
       const classSyms = entries.filter((e) => e.decl?.kind === SyntaxKind.ClassDeclaration).map((e) => e.sym);
-      this.checker.getTypeOfSymbol.readAhead(classSyms.map((s) => [s]));
-      const staticProps = this._readPropertiesOfTypes(classSyms.map((s) => this.checker.getTypeOfSymbol(s)));
+      const staticTypes = await Promise.all(classSyms.map(async (s) => this.checker.getTypeOfSymbol(s)));
+      const staticProps = await this._readPropertiesOfTypes(staticTypes);
       // `prototype` has no declaration, so it is not a member to read ahead.
       for (const m of staticProps.filter((p) => p.declarations?.length > 0)) members.add(m);
-      this.project.api.batch(...classSyms.map((s) => s.getMembers.gen()));
+      await Promise.all(classSyms.map(async (s) => s.getMembers()));
     } catch {
       // shortcut: a failed request reads nothing more ahead; each type is then read when it is visited, as before.
       return;
     }
     const all = [...members];
-    const propertyNodes = this._prefetchPropertyTypes(all, new Set(decls));
-    const propertyTypes = propertyNodes.map(([p, node]) => this._typeOfSymbolAt(p, node));
-    this._prefetchHeritageSymbols(decls);
-    this._prefetchUnionMemberTypes(decls);
-    this._prefetchUnionNameSymbols(propertyNodes, propertyTypes);
-    this._prefetchSetterValueTypes(decls);
+    const propertyNodes = await this._prefetchPropertyTypes(all, new Set(decls));
+    const propertyTypes = await mapInOrder(propertyNodes, async ([p, node]) => this._typeOfSymbolAt(p, node));
+    await this._prefetchHeritageSymbols(decls);
+    await this._prefetchUnionMemberTypes(decls);
+    await this._prefetchUnionNameSymbols(propertyNodes, propertyTypes);
+    await this._prefetchSetterValueTypes(decls);
     const signatureKinds = [SyntaxKind.Constructor, SyntaxKind.MethodDeclaration, SyntaxKind.MethodSignature];
     const withSignatures = decls.flatMap((d) => (d.members ?? []).filter((m: any) => signatureKinds.includes(m.kind)));
+    const read: ReadSignatures = { returnTypes: [], parameters: [] };
     for (let i = 0; i < withSignatures.length; i += PREFETCH_CHUNK) {
-      this._prefetchSignatures(withSignatures.slice(i, i + PREFETCH_CHUNK));
+      const chunk = await this._prefetchSignatures(withSignatures.slice(i, i + PREFETCH_CHUNK));
+      read.returnTypes.push(...chunk.returnTypes);
+      read.parameters.push(...chunk.parameters);
     }
-    this._prefetchUnionTypes([
-      ...propertyTypes,
-      ...this._returnTypeCache.values(),
-      ...this._typeOfSymbolAtCache.values(),
-    ]);
+    const parameterTypes = read.parameters.map((p) => p.type);
+    await this._prefetchUnionTypes([...propertyTypes, ...read.returnTypes, ...parameterTypes]);
+    await this._prefetchUnionNameSymbols(
+      read.parameters.map((p) => [p.symbol, p.node]),
+      parameterTypes,
+    );
+    // A constructor parameter without docs takes those of a same-named property of a super type.
+    const constructorParameters = read.parameters
+      .filter((p) => p.node.parent?.kind === SyntaxKind.Constructor)
+      .map((p) => p.symbol);
     try {
-      this._prefetchInheritedDocs(all);
+      await this._prefetchInheritedDocs([...all, ...constructorParameters]);
     } catch {
       // shortcut: a failed request reads nothing more ahead; each member's super types are then read when it is visited.
     }
   }
 
   /** The properties of each type, read in one request. The client keeps them on the type object. */
-  private _readPropertiesOfTypes(types: readonly any[]): any[] {
-    const lists: any[][] = this.project.api.batch(...types.map((t) => this.checker.getPropertiesOfType.gen(t)));
+  private async _readPropertiesOfTypes(types: readonly any[]): Promise<any[]> {
+    const lists: any[][] = await Promise.all(types.map(async (t) => this.checker.getPropertiesOfType(t)));
     return lists.flatMap((list) => list ?? []);
   }
 
@@ -1741,31 +1793,36 @@ export class Assembler {
    * batch, instead of several round trips per declaration. `_signatureOf` and `_typeOfSymbolAt` then return them; the
    * values are the ones the single calls return.
    */
-  private _prefetchSignatures(decls: readonly any[]): void {
+  private async _prefetchSignatures(decls: readonly any[]): Promise<ReadSignatures> {
     const { checker, project } = this;
     const signatures = this._signatureCache;
-    const returnTypes = this._returnTypeCache;
-    const types = this._typeOfSymbolAtCache;
-    function* readMethod(decl: any): Generator<any, void, any> {
-      const sig = yield* checker.getSignatureFromDeclaration.gen(decl);
+    const read: ReadSignatures = { returnTypes: [], parameters: [] };
+    const readMethod = async (decl: any): Promise<void> => {
+      const sig = await checker.getSignatureFromDeclaration(decl);
       signatures.set(decl.id, sig);
       if (sig == null) {
         return;
       }
-      returnTypes.set(sig.id, yield* checker.getReturnTypeOfSignature.gen(sig));
-      for (const prm of yield* sig.getParameters.gen()) {
-        const node = prm.declarations?.[0] != null ? yield* prm.declarations[0].resolve.gen(project) : undefined;
+      const returnType = await checker.getReturnTypeOfSignature(sig);
+      this._returnTypeCache.set(sig.id, returnType);
+      read.returnTypes.push(returnType);
+      const readParameter = async (prm: any) => {
+        const node = prm.declarations?.[0] != null ? await prm.declarations[0].resolve(project) : undefined;
         if (node != null) {
-          types.set(`${prm.id}|${node.id}`, yield* checker.getTypeOfSymbolAtLocation.gen(prm, node));
+          const type = await checker.getTypeOfSymbolAtLocation(prm, node);
+          this._typeOfSymbolAtCache.set(`${prm.id}|${node.id}`, type);
+          read.parameters.push({ symbol: prm, node, type });
         }
-      }
-    }
+      };
+      await Promise.all((await sig.getParameters()).map(readParameter));
+    };
     try {
-      project.api.batch(...decls.map(readMethod));
+      await Promise.all(decls.map(readMethod));
     } catch {
       // shortcut: what was read before the failure stays cached (it is what the single calls return); the rest is
       // read on its own, as before.
     }
+    return read;
   }
 
   /**
@@ -1773,8 +1830,8 @@ export class Assembler {
    * stability tag of its own has the stability it inherits (the package's for a type, the type's for a member). The
    * members of a stripped type are kept until the type is removed.
    */
-  private _shouldStrip(sym: any, fqn: string, inherited: string | undefined): boolean {
-    if (!this.stripDeprecated || (this._tagStability(sym) ?? inherited) !== 'deprecated') {
+  private async _shouldStrip(sym: any, fqn: string, inherited: string | undefined): Promise<boolean> {
+    if (!this.stripDeprecated || ((await this._tagStability(sym)) ?? inherited) !== 'deprecated') {
       return false;
     }
     if (fqn.includes('#') && this.strippedTypeDecls.has(fqn.slice(0, fqn.indexOf('#')))) {
@@ -1829,32 +1886,32 @@ export class Assembler {
    * objects that `getSymbolAtLocation` rejects, so prefer resolving the base
    * TYPE at the heritage node itself and taking its symbol.
    */
-  private _heritageBaseSymbol(t: any): any {
-    const viaExpression = this._symbolAtNodeSafe(t.expression);
+  private async _heritageBaseSymbol(t: any): Promise<any> {
+    const viaExpression = await this._symbolAtNodeSafe(t.expression);
     if (viaExpression) {
       return this._resolveAlias(viaExpression);
     }
-    const type = this.checker.getTypeAtLocation(t);
-    const s = type?.getSymbol?.() ?? type?.symbol;
+    const type = await this.checker.getTypeAtLocation(t);
+    const s = (await type?.getSymbol?.()) ?? type?.symbol;
     return s ? this._resolveAlias(s) : undefined;
   }
 
   /** `checker.getSymbolAtLocation` that tolerates local-only / missing nodes. */
-  private _symbolAtNodeSafe(node: any): any {
+  private async _symbolAtNodeSafe(node: any): Promise<any> {
     if (node == null) {
       return undefined;
     }
     try {
-      return this.checker.getSymbolAtLocation(node);
+      return await this.checker.getSymbolAtLocation(node);
     } catch {
       return undefined; // not a remote node handle in this API generation
     }
   }
 
   /** The alias symbol of the type at a node (e.g. a TypeReference to a type alias). */
-  private _aliasSymbolAt(node: any): any {
-    const type = this.checker.getTypeAtLocation(node);
-    return type?.getAliasSymbol?.() ?? type?.aliasSymbol;
+  private async _aliasSymbolAt(node: any): Promise<any> {
+    const type = await this.checker.getTypeAtLocation(node);
+    return (await type?.getAliasSymbol?.()) ?? type?.aliasSymbol;
   }
 
   /**
@@ -1878,7 +1935,7 @@ export class Assembler {
     return m && this.externalDeps.has(m[1]) ? m[1] : undefined;
   }
 
-  private _externalFqnOf(sym: any): string | undefined {
+  private async _externalFqnOf(sym: any): Promise<string | undefined> {
     const decl0 = sym.declarations?.[0];
     if (!decl0) {
       return undefined;
@@ -1889,7 +1946,7 @@ export class Assembler {
     }
     // First, look up the symbol's id in the symbolIds of the dependency's assembly. The declaration is in the
     // dependency's compiled output, so its path is mapped from tscOutDir back to tscRootDir.
-    const symbolId = this._symbolIdOf(sym, this.externalAssemblies.get(dep));
+    const symbolId = await this._symbolIdOf(sym, this.externalAssemblies.get(dep));
     if (symbolId != null) {
       const fqn = this.externalFqnBySymbolId.get(dep)?.get(symbolId);
       if (fqn != null) {
@@ -1899,7 +1956,7 @@ export class Assembler {
     // Else the submodule that exports the type, then a top-level type of that name. A type of a submodule is named
     // after the submodule even when the dependency's assembly does not list it; the validator reports JSII9001 then.
     // shortcut: main looks at the submodule before the symbolId, which differs only for an inconsistent assembly.
-    const submodule = this._dependencySubmodules(dep).get(sym.id);
+    const submodule = (await this._dependencySubmodules(dep)).get(sym.id);
     if (submodule != null) {
       return `${submodule}.${sym.name}`;
     }
@@ -1914,7 +1971,7 @@ export class Assembler {
    * by walking the dependency's entry point once. Only used for assemblies without symbolIds.
    * shortcut: types nested in classes are not mapped; upgrade if old assemblies with such types must be supported.
    */
-  private _dependencySubmodules(dep: string): Map<unknown, string> {
+  private async _dependencySubmodules(dep: string): Promise<Map<unknown, string>> {
     let result = this.dependencySubmodules.get(dep);
     if (result != null) {
       return result;
@@ -1926,24 +1983,25 @@ export class Assembler {
     const types: string | undefined =
       depDir && JSON.parse(fs.readFileSync(path.join(depDir, 'package.json'), 'utf-8')).types;
     // `types` may name the source (`index.ts`) rather than the declarations
-    const entry = types && this.program.getSourceFile(path.resolve(depDir!, types.replace(/(?<!\.d)\.ts$/, '.d.ts')));
-    const entrySym = entry && this.checker.getSymbolAtLocation(entry);
-    const visit = (moduleSym: any, prefix: string, seen: Set<unknown>) => {
+    const entry =
+      types && (await this.program.getSourceFile(path.resolve(depDir!, types.replace(/(?<!\.d)\.ts$/, '.d.ts'))));
+    const entrySym = entry && (await this.checker.getSymbolAtLocation(entry));
+    const visit = async (moduleSym: any, prefix: string, seen: Set<unknown>) => {
       if (moduleSym == null || seen.has(moduleSym.id)) {
         return;
       }
       seen.add(moduleSym.id);
-      for (const e of this.checker.getExportsOfModule(moduleSym)) {
-        const target = this._resolveAlias(e);
+      for (const e of await this.checker.getExportsOfModule(moduleSym)) {
+        const target = await this._resolveAlias(e);
         const kind = target.declarations?.[0]?.kind;
         if (kind === SyntaxKind.SourceFile || kind === SyntaxKind.ModuleDeclaration) {
-          visit(target, `${prefix}.${e.name}`, seen);
+          await visit(target, `${prefix}.${e.name}`, seen);
         } else if (prefix !== dep && !result!.has(target.id)) {
           result!.set(target.id, prefix);
         }
       }
     };
-    visit(entrySym, dep, new Set());
+    await visit(entrySym, dep, new Set());
     return result;
   }
 
@@ -1955,15 +2013,15 @@ export class Assembler {
    * The exports of a module in the order the checker lists them. jsii visits types (and so orders `assembly.types`
    * and the deprecation validators) in this order.
    */
-  private _exportsOfModule(moduleSym: any): any[] {
-    return this.exportsOfModules.get(moduleSym.id) ?? this.checker.getExportsOfModule(moduleSym);
+  private async _exportsOfModule(moduleSym: any): Promise<any[]> {
+    return this.exportsOfModules.get(moduleSym.id) ?? (await this.checker.getExportsOfModule(moduleSym));
   }
 
   /**
    * Record the submodule that exports a symbol. A symbol may be exported by only one submodule (by name); JSII3003
    * otherwise.
    */
-  private _registerSubmoduleSymbol(submoduleOfSymbol: Map<unknown, any>, symbol: any, ns: any): void {
+  private async _registerSubmoduleSymbol(submoduleOfSymbol: Map<unknown, any>, symbol: any, ns: any): Promise<void> {
     const current = submoduleOfSymbol.get(symbol.id);
     if (current == null) {
       submoduleOfSymbol.set(symbol.id, ns);
@@ -1972,24 +2030,24 @@ export class Assembler {
     if (current.name === ns.name) {
       return;
     }
-    const declOf = (s: any) => (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project);
+    const declOf = async (s: any) => await (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project);
     // The causes are listed in the same order every time.
     const refs = [
-      { decl: declOf(current), name: current.name as string },
-      { decl: declOf(ns), name: ns.name as string },
+      { decl: await declOf(current), name: current.name as string },
+      { decl: await declOf(ns), name: ns.name as string },
     ].sort(({ name: l }, { name: r }) => l.localeCompare(r));
     this._report(
       JsiiDiagnostic.JSII_3003_SYMBOL_IS_EXPORTED_TWICE,
-      this._nameOrDeclaration(declOf(symbol)),
+      this._nameOrDeclaration(await declOf(symbol)),
       refs[0].name,
       refs[1].name,
     )
       .addRelatedInformationIf(
-        this._diagnosticLocation(refs[0].decl),
+        await this._relatedLocation(refs[0].decl),
         `Symbol is exported under the "${refs[0].name}" submodule`,
       )
       .addRelatedInformationIf(
-        this._diagnosticLocation(refs[1].decl),
+        await this._relatedLocation(refs[1].decl),
         `Symbol is exported under the "${refs[1].name}" submodule`,
       );
   }
@@ -1998,7 +2056,7 @@ export class Assembler {
    * Walk the exports of the entry module and of its submodules, and register the types they export. The types are
    * visited in the order their exports are seen.
    */
-  private _registerModuleExports(moduleExports: any[], entryPath?: string): void {
+  private async _registerModuleExports(moduleExports: any[], entryPath?: string): Promise<void> {
     const walk: ExportWalk = {
       candidates: new Map(),
       foreignCandidates: [],
@@ -2006,9 +2064,9 @@ export class Assembler {
       submoduleOfSymbol: new Map(),
       seq: 0,
     };
-    this._collectExports(walk, moduleExports, this.assemblyName, path.dirname(this.entry), entryPath);
+    await this._collectExports(walk, moduleExports, this.assemblyName, path.dirname(this.entry), entryPath);
     this._validateSubmoduleConfigs();
-    this._registerTypes(this._typeRegistrations(walk));
+    await this._registerTypes(await this._typeRegistrations(walk));
     // The walk is logged by position. A stable sort keeps the order in which the lines were made.
     this.walkTrace.sort((x, y) => x.pos - y.pos);
   }
@@ -2017,21 +2075,21 @@ export class Assembler {
    * Record the exports of one module: its types, and the exports of its submodules and namespaces. `ns` is the export
    * symbol of the submodule being walked.
    */
-  private _collectExports(
+  private async _collectExports(
     walk: ExportWalk,
     moduleExports: any[],
     prefix: string,
     moduleDir: string,
     moduleFile?: string,
     ns?: any,
-  ): void {
+  ): Promise<void> {
     const { SyntaxKind, SymbolFlags } = this.ts;
-    this._prefetchWalk(moduleExports);
+    await this._prefetchWalk(moduleExports);
     for (const e of moduleExports) {
       if (ns != null) {
-        this._registerSubmoduleSymbol(walk.submoduleOfSymbol, e, ns);
+        await this._registerSubmoduleSymbol(walk.submoduleOfSymbol, e, ns);
       }
-      const sym = this._resolveAlias(e);
+      const sym = await this._resolveAlias(e);
       const declH = sym.declarations?.[0];
       if (!declH) {
         continue;
@@ -2048,9 +2106,9 @@ export class Assembler {
         (sym.flags & SymbolFlags.ValueModule) !== 0 ||
         (sym.flags & SymbolFlags.NamespaceModule) !== 0
       ) {
-        this._collectModuleExport(walk, e, sym, declH, prefix, moduleDir);
+        await this._collectModuleExport(walk, e, sym, declH, prefix, moduleDir);
       } else {
-        this._reportUnsupportedExport(sym, declH);
+        await this._reportUnsupportedExport(sym, declH);
       }
     }
   }
@@ -2082,17 +2140,17 @@ export class Assembler {
   }
 
   /** Record a submodule (a file exported as a module) or a namespace, and walk its exports. */
-  private _collectModuleExport(
+  private async _collectModuleExport(
     walk: ExportWalk,
     e: any,
     sym: any,
     declH: any,
     prefix: string,
     moduleDir: string,
-  ): void {
+  ): Promise<void> {
     const { SyntaxKind, SymbolFlags } = this.ts;
     const isSubmodule = declH.kind === SyntaxKind.SourceFile;
-    if (!isSubmodule && this._isIgnored(sym)) {
+    if (!isSubmodule && (await this._isIgnored(sym))) {
       return; // `@jsii ignore` on a namespace hides all of its nested declarations
     }
     const exportDeclH = e.declarations?.[0];
@@ -2102,7 +2160,7 @@ export class Assembler {
       return;
     }
     if (isSubmodule && exportDeclH?.kind === SyntaxKind.NamespaceExport) {
-      this._checkSubmoduleName(e, declH, exportDeclH);
+      await this._checkSubmoduleName(e, declH, exportDeclH);
     }
     const subFqn = `${prefix}.${e.name}`;
     const key = `${sym.id}:${subFqn}`;
@@ -2113,24 +2171,28 @@ export class Assembler {
     // A dependency re-exported as a namespace (`export * as ns from 'dependency'`) is not a submodule.
     if (!isSubmodule || this._dependencyOfPath(declH.path ?? '') == null) {
       this.submoduleSymbols.set(subFqn, e);
-      this.submodules[subFqn] = this._submoduleSpec(e, sym, isSubmodule);
+      this.submodules[subFqn] = await this._submoduleSpec(e, sym, isSubmodule);
     }
     const subDir = path.dirname(sym.declarations?.[0]?.path ?? moduleDir);
     const subFile = isSubmodule ? sym.declarations?.[0]?.path : undefined;
     const name = isSubmodule ? sym.name : e.name;
     this._traceWalk(walk.seq, isSubmodule ? 'Entering submodule: ' : 'Entering namespace: ', prefix, name);
-    this._collectExports(walk, this._exportsOfModule(sym), subFqn, subDir, subFile, e);
+    await this._collectExports(walk, await this._exportsOfModule(sym), subFqn, subDir, subFile, e);
     this._traceWalk(walk.seq, isSubmodule ? 'Leaving submodule: ' : 'Leaving namespace:  ', prefix, name);
   }
 
   /** JSII8004: a submodule of this assembly (`export * as name from './file'`) is named in camelCase or snake_case. */
-  private _checkSubmoduleName(e: any, declH: any, exportDeclH: any): void {
+  private async _checkSubmoduleName(e: any, declH: any, exportDeclH: any): Promise<void> {
     if (
       this._dependencyOfPath(declH.path ?? '') == null &&
       e.name !== Case.camel(e.name) &&
       e.name !== Case.snake(e.name)
     ) {
-      this._report(JsiiDiagnostic.JSII_8004_SUBMOULE_NAME_CASING, exportDeclH.resolve(this.project)?.name, e.name);
+      this._report(
+        JsiiDiagnostic.JSII_8004_SUBMOULE_NAME_CASING,
+        (await exportDeclH.resolve(this.project))?.name,
+        e.name,
+      );
     }
   }
 
@@ -2140,17 +2202,17 @@ export class Assembler {
    * 'dependency'`) is registered under that module's fqn. References to it point at the dependency, unless
    * `_submoduleOwnsForeignType` says they resolve to that entry.
    */
-  private _typeRegistrations(walk: ExportWalk): TypeRegistration[] {
+  private async _typeRegistrations(walk: ExportWalk): Promise<TypeRegistration[]> {
     const registrations: TypeRegistration[] = [];
     for (const exports of walk.candidates.values()) {
-      registrations.push(...this._registrationsOfType(exports));
+      registrations.push(...(await this._registrationsOfType(exports)));
     }
     // @TODO(NEXT): the assembly declares the dependency's type a second time, as on main
     // (https://github.com/aws/jsii-compiler/issues/2951). After 7.1's first release: leave re-exported dependency
     // types out of the assembly.
     for (const c of walk.foreignCandidates) {
       const fqn = `${c.prefix}.${c.sym.name}`;
-      if (this._isVisitedExport(c.aliasDeclH) && !registrations.some((r) => r.fqn === fqn)) {
+      if ((await this._isVisitedExport(c.aliasDeclH)) && !registrations.some((r) => r.fqn === fqn)) {
         const foreign = !this._submoduleOwnsForeignType(c);
         registrations.push({ sym: c.sym, name: c.sym.name, fqn, seq: c.seq, foreign });
       }
@@ -2172,7 +2234,7 @@ export class Assembler {
    * exports it, as jsii on TypeScript 6 gives (for example `aws_docdb` re-exporting `aws_rds.CaCertificate`). A type
    * is named after its export, so `export { X as Y }` gives `Y`.
    */
-  private _registrationsOfType(exports: readonly LocalTypeExport[]): TypeRegistration[] {
+  private async _registrationsOfType(exports: readonly LocalTypeExport[]): Promise<TypeRegistration[]> {
     const best = this._canonicalExport(exports);
     const name = best.name;
     const bestFqn = `${best.prefix}.${name}`;
@@ -2182,7 +2244,7 @@ export class Assembler {
       // @TODO(NEXT): copies of one class under several fqns share one runtime class, which carries only one fqn.
       // After 7.1's first release, keep one entry per type at its canonical fqn, and treat every re-export (through a
       // local import or with a module specifier) the same way.
-      if (c === best || !this._isVisitedExport(c.aliasDeclH)) {
+      if (c === best || !(await this._isVisitedExport(c.aliasDeclH))) {
         continue;
       }
       const fqn = `${c.prefix}.${c.name}`;
@@ -2222,14 +2284,14 @@ export class Assembler {
    * through a local import (`import { X } ...; export { X };`), because that export resolves to an import specifier,
    * which its visitor does not handle.
    */
-  private _isVisitedExport(aliasDeclH: any): boolean {
+  private async _isVisitedExport(aliasDeclH: any): Promise<boolean> {
     if (aliasDeclH == null) {
       return true;
     }
     if (aliasDeclH.kind !== this.ts.SyntaxKind.ExportSpecifier) {
       return false;
     }
-    return aliasDeclH.resolve(this.project)?.parent?.parent?.moduleSpecifier != null;
+    return (await aliasDeclH.resolve(this.project))?.parent?.parent?.moduleSpecifier != null;
   }
 
   /**
@@ -2237,13 +2299,13 @@ export class Assembler {
    * first registration of a symbol. Then the types are put in the order their exports were seen, and nested types stay
    * right after their parent.
    */
-  private _registerTypes(registrations: readonly TypeRegistration[]): void {
+  private async _registerTypes(registrations: readonly TypeRegistration[]): Promise<void> {
     // Read the nested types of all the types in a few requests. `_registerType` needs them.
-    this._prefetchNestedTypes(registrations.map((r) => r.sym));
+    await this._prefetchNestedTypes(registrations.map((r) => r.sym));
     for (const r of registrations) {
       const start = this.exported.length;
       this.registeringSeq = r.seq;
-      this._registerType(r.sym, r.name, r.fqn, r.foreign);
+      await this._registerType(r.sym, r.name, r.fqn, r.foreign);
       for (const entry of this.exported.slice(start)) {
         this.exportedSeq.set(entry, r.seq);
       }
@@ -2298,8 +2360,8 @@ export class Assembler {
   }
 
   /** Log that a symbol is private (or a non-exported type). */
-  private _traceIfPrivate(sym: any): void {
-    if (LOG.isTraceEnabled() && this._isPrivateType(sym)) {
+  private async _traceIfPrivate(sym: any): Promise<void> {
+    if (LOG.isTraceEnabled() && (await this._isPrivateType(sym))) {
       this._traceMember(`${chalk.cyan(sym.name)} is marked "private", or is an unexported type declaration`);
     }
   }
@@ -2310,20 +2372,19 @@ export class Assembler {
    * walk of its `export *` declarations reads). `_resolveAlias` and `_exportsOfModule` find the answers in their
    * caches, and ask as before for what was not read ahead.
    */
-  private _prefetchWalk(exports: any[]): void {
+  private async _prefetchWalk(exports: any[]): Promise<void> {
     const { SymbolFlags, SyntaxKind } = this.ts;
-    const { api } = this.project;
     try {
       const aliases = exports.filter((e) => (e.flags & SymbolFlags.Alias) !== 0 && !this.aliasedSymbols.has(e.id));
       if (aliases.length > 1) {
-        const targets = api.batch(...aliases.map((a) => this.checker.getAliasedSymbol.gen(a)));
+        const targets = await Promise.all(aliases.map(async (a) => this.checker.getAliasedSymbol(a)));
         for (const [i, a] of aliases.entries()) {
           this.aliasedSymbols.set(a.id, targets[i]);
         }
       }
       const modules = new Map<unknown, any>();
       for (const e of exports) {
-        const target = this._resolveAlias(e);
+        const target = await this._resolveAlias(e);
         const kind = target.declarations?.[0]?.kind;
         if (
           (kind === SyntaxKind.SourceFile ||
@@ -2336,11 +2397,15 @@ export class Assembler {
       }
       if (modules.size > 1) {
         const all = [...modules.values()];
-        const answers = api.batch(...all.flatMap((m) => [this.checker.getExportsOfModule.gen(m), m.getExports.gen()]));
+        // The exports table of each module is read too: the walk of its `export *` declarations reads it.
+        const [answers] = await Promise.all([
+          Promise.all(all.map(async (m) => this.checker.getExportsOfModule(m))),
+          Promise.all(all.map(async (m) => m.getExports())),
+        ]);
         for (const [i, m] of all.entries()) {
-          this.exportsOfModules.set(m.id, answers[2 * i]);
+          this.exportsOfModules.set(m.id, answers[i]);
         }
-        this._prefetchExportStars(all);
+        await this._prefetchExportStars(all);
       }
     } catch {
       // shortcut: a failed batch reads nothing ahead; each answer is then asked for on its own, as before.
@@ -2351,22 +2416,20 @@ export class Assembler {
    * Read ahead the modules that the `export * from` declarations of the modules lead to, and their exports, one level
    * of the chain per round, instead of two requests per module when `_exportsOfModule` follows the chain.
    */
-  private _prefetchExportStars(modules: any[]): void {
+  private async _prefetchExportStars(modules: any[]): Promise<void> {
     const seen = new Set<unknown>(modules.map((m) => m.id));
     let level = modules;
     while (level.length > 0) {
-      const specifiers = level.flatMap((sym) =>
-        [...(sym.getExports() ?? [])]
-          .filter(([name]) => name === '__export')
-          .flatMap(([, star]) => star.declarations ?? [])
-          .map((handle) => handle.resolve(this.project)?.moduleSpecifier)
-          .filter((specifier) => specifier != null),
-      );
-      this.checker.getSymbolAtLocation.readAhead(specifiers.map((s) => [s]));
-      level = specifiers
-        .map((s) => this.checker.getSymbolAtLocation(s))
-        .filter((sym) => sym != null && !seen.has(sym.id) && seen.add(sym.id));
-      this.project.api.batch(...level.map((sym) => sym.getExports.gen()));
+      const handles = (await Promise.all(level.map(async (sym) => [...((await sym.getExports()) ?? [])])))
+        .flat()
+        .filter(([name]) => name === '__export')
+        .flatMap(([, star]) => star.declarations ?? []);
+      const specifiers = (await Promise.all(handles.map(async (handle) => handle.resolve(this.project))))
+        .map((decl) => decl?.moduleSpecifier)
+        .filter((specifier) => specifier != null);
+      const symbols = await Promise.all(specifiers.map(async (s) => this.checker.getSymbolAtLocation(s)));
+      level = symbols.filter((sym) => sym != null && !seen.has(sym.id) && seen.add(sym.id));
+      await Promise.all(level.map(async (sym) => sym.getExports()));
     }
   }
 
@@ -2380,7 +2443,7 @@ export class Assembler {
    * Read ahead the exports and the docs of the types nested in the given types (the classes, interfaces and enums a
    * namespace merged with a type exports), level by level, in a batch each, so `_registerType` finds them cached.
    */
-  private _prefetchNestedTypes(types: any[]): void {
+  private async _prefetchNestedTypes(types: any[]): Promise<void> {
     const { SymbolFlags, SyntaxKind } = this.ts;
     const typeKinds = [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration];
     const seen = new Set<unknown>();
@@ -2388,11 +2451,11 @@ export class Assembler {
     try {
       while (level.length > 0) {
         for (let i = 0; i < level.length; i += PREFETCH_CHUNK) {
-          this.project.api.batch(...level.slice(i, i + PREFETCH_CHUNK).map((t) => t.getExports.gen()));
+          await Promise.all(level.slice(i, i + PREFETCH_CHUNK).map(async (t) => t.getExports()));
         }
         const next: any[] = [];
         for (const t of level) {
-          for (const [, n] of t.getExports() ?? []) {
+          for (const [, n] of (await t.getExports()) ?? []) {
             if (
               (n.flags & SymbolFlags.Alias) === 0 &&
               typeKinds.includes(n.declarations?.[0]?.kind) &&
@@ -2420,23 +2483,23 @@ export class Assembler {
    *
    * @param foreign whether the type is a dependency's type that references do not resolve to this entry for.
    */
-  private _registerType(sym: any, name: string, fqn: string, foreign = false): void {
+  private async _registerType(sym: any, name: string, fqn: string, foreign = false): Promise<void> {
     const isFirst = !this.typeFqnBySymbolId.has(sym.id);
     if (!isFirst && (this.typeFqnBySymbolId.get(sym.id) === fqn || this.exported.some((e) => e.fqn === fqn))) {
       return;
     }
-    const decl = sym.declarations?.[0]?.resolve(this.project);
+    const decl = await sym.declarations?.[0]?.resolve(this.project);
     const exported =
       (decl?.modifiers ?? []).some((m: any) => m.kind === this.ts.SyntaxKind.ExportKeyword) ||
       this.exportedSymIds.has(sym.id);
     if (!decl || !exported) {
       return;
     }
-    if (this._skipsInternalType(sym, fqn)) {
+    if (await this._skipsInternalType(sym, fqn)) {
       return;
     }
-    if (this._shouldStrip(sym, fqn, this.defaultStability)) {
-      this._recordStrippedType(sym, decl, name, fqn);
+    if (await this._shouldStrip(sym, fqn, this.defaultStability)) {
+      await this._recordStrippedType(sym, decl, name, fqn);
     }
     // A type with an underscored name is visited, and reported as JSII8000, but references do not resolve to it. A
     // stripped type is visited too, then removed from the assembly, so references do not resolve to it either.
@@ -2444,17 +2507,17 @@ export class Assembler {
       this.typeFqnBySymbolId.set(sym.id, fqn);
     }
     this.exported.push({ name, sym, decl, fqn });
-    this._registerNestedTypes(sym, fqn, foreign);
+    await this._registerNestedTypes(sym, fqn, foreign);
   }
 
   /**
    * Whether a type is left out for being `@internal` or `@jsii ignore`. jsii on TypeScript 6 logs an `@internal` type
    * before it finds the tag, so its trace line is kept.
    */
-  private _skipsInternalType(sym: any, fqn: string): boolean {
+  private async _skipsInternalType(sym: any, fqn: string): Promise<boolean> {
     const { SyntaxKind } = this.ts;
-    const internal = this._hasDocTag(sym, 'internal');
-    if (!internal && !this._isIgnored(sym)) {
+    const internal = await this._hasDocTag(sym, 'internal');
+    if (!internal && !(await this._isIgnored(sym))) {
       return false;
     }
     if (internal && LOG.isTraceEnabled()) {
@@ -2467,7 +2530,7 @@ export class Assembler {
   }
 
   /** Record a type that --strip-deprecated removes. Its class code is still emitted, and gets rtti. */
-  private _recordStrippedType(sym: any, decl: any, name: string, fqn: string): void {
+  private async _recordStrippedType(sym: any, decl: any, name: string, fqn: string): Promise<void> {
     this.strippedTypeSymIds.add(sym.id);
     this.strippedTypeDecls.set(fqn, decl);
     if (!this.strippedFqnBySymbolId.has(sym.id)) {
@@ -2481,7 +2544,7 @@ export class Assembler {
         fqn,
         kind: spec.TypeKind.Class,
         name,
-        symbolId: this._symbolIdOf(sym),
+        symbolId: await this._symbolIdOf(sym),
         locationInModule: this._locationOf(decl),
       });
     }
@@ -2491,17 +2554,17 @@ export class Assembler {
    * Register the types nested in a type, under the type's fqn. Only a type merged with a namespace has nested types:
    * the exports of any other type are its static members.
    */
-  private _registerNestedTypes(sym: any, fqn: string, foreign: boolean): void {
+  private async _registerNestedTypes(sym: any, fqn: string, foreign: boolean): Promise<void> {
     const { SyntaxKind } = this.ts;
-    const nested = this._hasNamespace(sym) ? sym.getExports?.() : undefined;
+    const nested = this._hasNamespace(sym) ? await sym.getExports?.() : undefined;
     for (const [, nsym0] of nested?.size ? nested : []) {
-      const nsym = this._resolveAlias(nsym0);
+      const nsym = await this._resolveAlias(nsym0);
       const nDeclH = nsym.declarations?.[0];
       if (
         nDeclH &&
         [SyntaxKind.ClassDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.EnumDeclaration].includes(nDeclH.kind)
       ) {
-        this._registerType(nsym, nsym.name, `${fqn}.${nsym.name}`, foreign);
+        await this._registerType(nsym, nsym.name, `${fqn}.${nsym.name}`, foreign);
       }
     }
   }
@@ -2510,14 +2573,14 @@ export class Assembler {
    * Report JSII9998 for an exported declaration that is not a class, interface, enum or namespace (a function, a
    * variable, a type alias, ...): it is not part of the jsii type model.
    */
-  private _reportUnsupportedExport(sym: any, declH: any): void {
+  private async _reportUnsupportedExport(sym: any, declH: any): Promise<void> {
     const { SyntaxKind } = this.ts;
-    const decl = declH.resolve(this.project);
+    const decl = await declH.resolve(this.project);
     const modifiersOwner = decl?.kind === SyntaxKind.VariableDeclaration ? decl.parent?.parent : decl;
     if (!(modifiersOwner?.modifiers ?? []).some((m: any) => m.kind === SyntaxKind.ExportKeyword)) {
       return;
     }
-    if (this._isIgnored(sym)) {
+    if (await this._isIgnored(sym)) {
       return;
     }
     this._report(JsiiDiagnostic.JSII_9998_UNSUPPORTED_NODE, this._nameOrDeclaration(decl), SyntaxKind[decl.kind]);
@@ -2532,21 +2595,23 @@ export class Assembler {
    * @param moduleSym the resolved module-like symbol
    * @param isModuleFile whether the submodule is a source file (vs an inline namespace)
    */
-  private _submoduleSpec(exportSym: any, moduleSym: any, isModuleFile: boolean): spec.Submodule {
+  private async _submoduleSpec(exportSym: any, moduleSym: any, isModuleFile: boolean): Promise<spec.Submodule> {
     // Namespace exports (`export * as ns`) and inline namespaces carry their own
     // declaration; a plain module file (SourceFile) has no meaningful position.
     const declH = exportSym.declarations?.[0] ?? moduleSym.declarations?.[0];
-    const decl = declH && declH.kind !== this.ts.SyntaxKind.SourceFile ? declH.resolve(this.project) : undefined;
+    const decl = declH && declH.kind !== this.ts.SyntaxKind.SourceFile ? await declH.resolve(this.project) : undefined;
     const result: spec.Submodule = {
       ...(decl ? { locationInModule: this._locationOf(decl) } : {}),
-      ...(isModuleFile ? { symbolId: this._symbolIdOf(moduleSym) } : { symbolId: this._symbolIdOf(exportSym) }),
+      ...(isModuleFile
+        ? { symbolId: await this._symbolIdOf(moduleSym) }
+        : { symbolId: await this._symbolIdOf(exportSym) }),
     };
     if (!isModuleFile) {
       return result;
     }
     // The declaration handle's path is lowercased on case-insensitive file systems; the
     // source file's name keeps the case, so paths derived from it stay relative to the root.
-    const submoduleMain: string | undefined = moduleSym.declarations?.[0]?.resolve(this.project)?.fileName;
+    const submoduleMain: string | undefined = (await moduleSym.declarations?.[0]?.resolve(this.project))?.fileName;
     if (submoduleMain == null) {
       return result;
     }
@@ -2701,7 +2766,18 @@ export class Assembler {
    * package the declaration lives in, with the package's `jsii.outdir` and, when
    * an assembly is given, its tscOutDir -> tscRootDir mapping applied.
    */
-  private _symbolIdOf(sym: any, assembly?: spec.Assembly): string | undefined {
+  private async _symbolIdOf(sym: any, assembly?: spec.Assembly): Promise<string | undefined> {
+    // `symbolIdentifier` is sync: the aliases it follows and the name it reads are asked for first.
+    const { SymbolFlags } = this.ts;
+    let target = sym;
+    while (target != null && (target.flags & SymbolFlags.Alias) !== 0) {
+      const aliased = await this.checker.getAliasedSymbol(target);
+      this.symbolIdAnswers.aliases.set(target, aliased);
+      target = aliased;
+    }
+    if (target != null) {
+      this.symbolIdAnswers.names.set(target, await this._fullyQualifiedName(target));
+    }
     return symbolIdentifier(this.symbolIdChecker, sym, { assembly });
   }
 
@@ -2710,12 +2786,12 @@ export class Assembler {
    * TypeScript leaves out the file when the declaration has no `export` modifier, as in `class X {} export { X };`.
    * For a declaration at the top level of a module, or a member of one, the file is added then.
    */
-  private _fullyQualifiedName(sym: any): string {
-    const tsName: string = this.checker.getFullyQualifiedName(sym);
+  private async _fullyQualifiedName(sym: any): Promise<string> {
+    const tsName: string = await this.checker.getFullyQualifiedName(sym);
     if (tsName.startsWith('"')) {
       return tsName;
     }
-    const decl = sym.declarations?.[0]?.resolve(this.project);
+    const decl = await sym.declarations?.[0]?.resolve(this.project);
     const sourceFile = decl?.getSourceFile();
     if (sourceFile?.externalModuleIndicator == null || !this._isInModuleScope(decl)) {
       return tsName;
@@ -2745,7 +2821,7 @@ export class Assembler {
   // per-type dispatch (strada: _visitNode)
   // -------------------------------------------------------------------------
 
-  private _visitNode(name: string, sym: any, decl: any, fqn: string): void {
+  private async _visitNode(name: string, sym: any, decl: any, fqn: string): Promise<void> {
     const { SyntaxKind } = this.ts;
     const jsiiType: any = {
       assembly: this.assemblyName,
@@ -2764,28 +2840,28 @@ export class Assembler {
     if (namespace) {
       jsiiType.namespace = namespace;
     }
-    const docs = this._visitDocumentation(sym);
+    const docs = await this._visitDocumentation(sym);
     if (docs) {
       jsiiType.docs = docs;
     }
     this.currentStability = docs?.stability ?? this.defaultStability;
     this._warnAboutReservedWords(name, decl);
     this._withDefaultDocs(jsiiType);
-    const symbolId = this._symbolIdOf(sym);
+    const symbolId = await this._symbolIdOf(sym);
     if (symbolId) {
       jsiiType.symbolId = symbolId;
     }
 
     if (decl.kind === SyntaxKind.EnumDeclaration) {
-      this._visitEnum(sym, decl, fqn, jsiiType);
+      await this._visitEnum(sym, decl, fqn, jsiiType);
     } else if (decl.kind === SyntaxKind.InterfaceDeclaration) {
-      this._visitInterface(sym, decl, name, jsiiType);
+      await this._visitInterface(sym, decl, name, jsiiType);
     } else {
-      this._visitClass(sym, decl, jsiiType);
+      await this._visitClass(sym, decl, jsiiType);
     }
     this.relatedNodes.set(jsiiType, decl);
-    this._validateSubmoduleNameConflicts(name, fqn, decl);
-    this._validateNoNamespaceInType(sym, decl, fqn);
+    await this._validateSubmoduleNameConflicts(name, fqn, decl);
+    await this._validateNoNamespaceInType(sym, decl, fqn);
     if (LOG.isInfoEnabled()) {
       LOG.info(`Registering JSII ${chalk.magenta(jsiiType.kind)}: ${chalk.green(jsiiType.fqn)}`);
     }
@@ -2797,7 +2873,7 @@ export class Assembler {
    * the casings target languages may give the submodule.
    * Submodules may be renamed by `.jsiirc.json`; that is not considered.
    */
-  private _validateSubmoduleNameConflicts(name: string, fqn: string, decl: any): void {
+  private async _validateSubmoduleNameConflicts(name: string, fqn: string, decl: any): Promise<void> {
     // The submodules are all registered before the first type is visited: index them by parent once, in their order.
     if (this.submodulesByParent == null) {
       this.submodulesByParent = new Map();
@@ -2816,7 +2892,7 @@ export class Assembler {
         new Set([submodule.name, Case.camel(submodule.name), Case.pascal(submodule.name), Case.snake(submodule.name)]),
       );
       if (candidates.some((candidate) => candidate === name)) {
-        const submoduleDecl = (submodule.valueDeclaration ?? submodule.declarations?.[0])?.resolve(this.project);
+        const submoduleDecl = await (submodule.valueDeclaration ?? submodule.declarations?.[0])?.resolve(this.project);
         this._report(
           JsiiDiagnostic.JSII_5011_SUBMODULE_NAME_CONFLICT,
           this._nameOrDeclaration(decl),
@@ -2824,7 +2900,7 @@ export class Assembler {
           name,
           candidates,
         ).addRelatedInformationIf(
-          this._diagnosticLocation(this._nameOrDeclaration(submoduleDecl)),
+          await this._relatedLocation(this._nameOrDeclaration(submoduleDecl)),
           'This is the conflicting submodule declaration',
         );
       }
@@ -2836,7 +2912,7 @@ export class Assembler {
    * type must not declare more namespaces with types in them. One error per
    * such namespace that declares types.
    */
-  private _validateNoNamespaceInType(sym: any, decl: any, fqn: string): void {
+  private async _validateNoNamespaceInType(sym: any, decl: any, fqn: string): Promise<void> {
     const { SyntaxKind, SymbolFlags } = this.ts;
     if (decl.kind === SyntaxKind.EnumDeclaration) {
       return;
@@ -2850,17 +2926,17 @@ export class Assembler {
     const typeNamespace = fqn.slice(this.assemblyName.length + 1);
     // One error per namespace, since the compiler drops duplicate diagnostics (same node and message).
     const reported = new Set<string>();
-    const visit = (nsym: any, namespace: string): void => {
-      for (const [, member0] of nsym.getExports?.() ?? []) {
-        const member = this._resolveAlias(member0);
+    const visit = async (nsym: any, namespace: string): Promise<void> => {
+      for (const [, member0] of (await nsym.getExports?.()) ?? []) {
+        const member = await this._resolveAlias(member0);
         const kind = member.declarations?.[0]?.kind;
         if (kind === SyntaxKind.ModuleDeclaration) {
-          visit(member, `${namespace}.${member.name}`);
+          await visit(member, `${namespace}.${member.name}`);
         } else if (
           typeKinds.includes(kind) &&
           namespace !== typeNamespace &&
-          !this._hasDocTag(member, 'internal') &&
-          !this._isIgnored(member) &&
+          !(await this._hasDocTag(member, 'internal')) &&
+          !(await this._isIgnored(member)) &&
           !reported.has(namespace)
         ) {
           reported.add(namespace);
@@ -2868,10 +2944,10 @@ export class Assembler {
         }
       }
     };
-    visit(sym, typeNamespace);
+    await visit(sym, typeNamespace);
   }
 
-  private _visitEnum(sym: any, decl: any, fqn: string, jsiiType: any): void {
+  private async _visitEnum(sym: any, decl: any, fqn: string, jsiiType: any): Promise<void> {
     jsiiType.kind = 'enum';
     if (LOG.isTraceEnabled()) {
       // TypeScript reduces a single-valued enum to its only member, so the log names that member.
@@ -2879,9 +2955,9 @@ export class Assembler {
       LOG.trace(this._processingText('enum', fqn, members.length === 1 ? members[0].name?.text ?? sym.name : sym.name));
     }
 
-    this._validateEnumDeclaration(decl);
-    const enumMembers = this._enumMemberSymbols(sym, decl);
-    jsiiType.members = this._visitEnumMembers(enumMembers, fqn, jsiiType);
+    await this._validateEnumDeclaration(decl);
+    const enumMembers = await this._enumMemberSymbols(sym, decl);
+    jsiiType.members = await this._visitEnumMembers(enumMembers, fqn, jsiiType);
 
     if (Case.pascal(sym.name) !== sym.name) {
       this._report(JsiiDiagnostic.JSII_8000_PASCAL_CASED_TYPE_NAMES, decl.name, sym.name);
@@ -2889,11 +2965,11 @@ export class Assembler {
   }
 
   /** Report a `const` enum, a member without a constant value, and members that share a value. */
-  private _validateEnumDeclaration(decl: any): void {
+  private async _validateEnumDeclaration(decl: any): Promise<void> {
     const { SyntaxKind } = this.ts;
     const memberNodes: any[] = decl.members ?? [];
-    const values = this._constantValues(memberNodes);
-    this._assertNoDuplicateEnumValues(decl, values);
+    const values = await this._constantValues(memberNodes);
+    await this._assertNoDuplicateEnumValues(decl, values);
     const constModifier = (decl.modifiers ?? []).find((mod: any) => mod.kind === SyntaxKind.ConstKeyword);
     if (constModifier) {
       this._report(JsiiDiagnostic.JSII_1000_NO_CONST_ENUM, constModifier);
@@ -2909,14 +2985,14 @@ export class Assembler {
    * The symbols of an enum's members. They come from the enum type's union members, not from the declaration. An
    * alias member (`COLD_HDD = SC1`) has the same literal type as the member it names, so only that member is listed.
    */
-  private _enumMemberSymbols(sym: any, decl: any): any[] {
+  private async _enumMemberSymbols(sym: any, decl: any): Promise<any[]> {
     const { SyntaxKind } = this.ts;
     const enumMembers: any[] = [];
-    const type = this.checker.getTypeAtLocation(decl);
-    const constituents = typeof type?.isUnionType === 'function' && type.isUnionType() ? type.getTypes() : [type];
+    const type = await this.checker.getTypeAtLocation(decl);
+    const constituents = typeof type?.isUnionType === 'function' && type.isUnionType() ? await type.getTypes() : [type];
     const seen = new Set<unknown>();
     for (const c of constituents) {
-      const ms = c?.getSymbol?.() ?? c?.symbol;
+      const ms = (await c?.getSymbol?.()) ?? c?.symbol;
       if (!ms || ms.declarations?.[0]?.kind !== SyntaxKind.EnumMember || seen.has(ms.id)) {
         continue;
       }
@@ -2926,7 +3002,7 @@ export class Assembler {
     if (enumMembers.length === 0) {
       // Fallback (single-valued or fully-computed enums where the declared type
       // is not a union of member literals): walk the declaration's exports.
-      for (const [, m] of sym.getExports()) {
+      for (const [, m] of await sym.getExports()) {
         enumMembers.push(m);
       }
     }
@@ -2937,23 +3013,23 @@ export class Assembler {
    * Read ahead the type of each exported enum, the types of its union members and their symbols, in a few requests
    * instead of several per enum. `_enumMemberSymbols` then finds them cached.
    */
-  private _prefetchEnumMembers(entries: readonly RegisteredType[]): void {
+  private async _prefetchEnumMembers(entries: readonly RegisteredType[]): Promise<void> {
     const { SyntaxKind } = this.ts;
     const decls = entries.map((e) => e.decl).filter((d) => d?.kind === SyntaxKind.EnumDeclaration);
     try {
-      const types: any[] = this.checker.getTypeAtLocation(decls).filter((t: any) => t != null);
+      const types: any[] = (await this.checker.getTypeAtLocation(decls)).filter((t: any) => t != null);
       const isUnion = (t: any) => typeof t.isUnionType === 'function' && t.isUnionType();
       const unions: any[] = types.filter(isUnion);
-      const unionMembers: any[][] = this.project.api.batch(...unions.map((t) => t.getTypes.gen()));
+      const unionMembers: any[][] = await Promise.all(unions.map(async (t) => t.getTypes()));
       const constituents = [...types.filter((t) => !isUnion(t)), ...unionMembers.flat()].filter((c) => c != null);
-      this.project.api.batch(...constituents.map((c) => c.getSymbol.gen()));
+      await Promise.all(constituents.map(async (c) => c.getSymbol()));
     } catch {
       // shortcut: a failed request reads nothing more ahead; each enum is then read when it is visited, as before.
     }
   }
 
   /** The jsii members of an enum, without the stripped ones. Their declarations are kept for the validator. */
-  private _visitEnumMembers(enumMembers: readonly any[], fqn: string, jsiiType: any): any[] {
+  private async _visitEnumMembers(enumMembers: readonly any[], fqn: string, jsiiType: any): Promise<any[]> {
     const { SyntaxKind } = this.ts;
     const members: any[] = [];
     const memberDecls = new Map<string, any>();
@@ -2963,17 +3039,17 @@ export class Assembler {
         continue;
       }
       // Enum members that are `@internal`, `_`-prefixed or `@jsii ignore`d are not hidden.
-      if (this._shouldStrip(msym, `${fqn}#${msym.name}`, jsiiType.docs?.stability)) {
+      if (await this._shouldStrip(msym, `${fqn}#${msym.name}`, jsiiType.docs?.stability)) {
         this.strippedDeclarations.push(msym.declarations?.[0]);
         continue;
       }
       const member: any = { name: msym.name };
-      const md = this._visitDocumentation(msym);
+      const md = await this._visitDocumentation(msym);
       if (md) {
         member.docs = md;
       }
       // The validator reports at the member's own declaration, which can be in a later merged `enum` block.
-      this.relatedNodes.set(member, msym.declarations[0].resolve(this.project));
+      this.relatedNodes.set(member, await msym.declarations[0].resolve(this.project));
       members.push(this._withDefaultDocs(member));
       memberDecls.set(msym.name, msym.declarations[0]);
     }
@@ -2981,15 +3057,15 @@ export class Assembler {
   }
 
   /** The constant value of each enum member, in one request (each on its own when the batch fails). */
-  private _constantValues(members: readonly any[]): Array<string | number | undefined> {
+  private async _constantValues(members: readonly any[]): Promise<Array<string | number | undefined>> {
     if (members.length > 1) {
       try {
-        return this.project.api.batch(...members.map((m) => this.checker.getConstantValue.gen(m)));
+        return await Promise.all(members.map(async (m) => this.checker.getConstantValue(m)));
       } catch {
         // shortcut: a failed batch reads nothing ahead; each member is then read on its own.
       }
     }
-    return members.map((m) => this.checker.getConstantValue(m));
+    return mapInOrder(members, async (m) => await this.checker.getConstantValue(m));
   }
 
   /**
@@ -2998,7 +3074,10 @@ export class Assembler {
    * the same value (`1` and `0x1`, an implicit `0` and `= 0`, `ALIAS = OTHER`) are a warning (JSII1013), since
    * libraries use them for aliases.
    */
-  private _assertNoDuplicateEnumValues(decl: any, values: ReadonlyArray<string | number | undefined>): void {
+  private async _assertNoDuplicateEnumValues(
+    decl: any,
+    values: ReadonlyArray<string | number | undefined>,
+  ): Promise<void> {
     const sf = decl.getSourceFile();
     const text = sourceTextOf(sf);
     const textOf = (node: any) => text.slice(node.getStart(sf), node.end);
@@ -3024,7 +3103,7 @@ export class Assembler {
         members.map((m) => textOf(m.name)),
       );
       for (const member of members.slice(1)) {
-        err.addRelatedInformationIf(this._diagnosticLocation(member.name), 'The conflicting declaration is here');
+        err.addRelatedInformationIf(await this._relatedLocation(member.name), 'The conflicting declaration is here');
       }
     }
   }
@@ -3040,42 +3119,44 @@ export class Assembler {
    * Whether the index signature of a type is hidden from jsii (`@internal` or `@jsii ignore`). This looks up the
    * `__index` symbol of the type being visited (instance first, then static).
    */
-  private _isHiddenIndexSignature(typeSym: any): boolean {
-    const indexSym = typeSym.getMembers?.()?.get('__index') ?? typeSym.getExports?.()?.get('__index');
-    return indexSym != null && (this._hasDocTag(indexSym, 'internal') || this._isIgnored(indexSym));
+  private async _isHiddenIndexSignature(typeSym: any): Promise<boolean> {
+    const indexSym = (await typeSym.getMembers?.())?.get('__index') ?? (await typeSym.getExports?.())?.get('__index');
+    return indexSym != null && ((await this._hasDocTag(indexSym, 'internal')) || (await this._isIgnored(indexSym)));
   }
 
-  private _visitInterface(sym: any, decl: any, name: string, jsiiType: any): void {
+  private async _visitInterface(sym: any, decl: any, name: string, jsiiType: any): Promise<void> {
     jsiiType.kind = 'interface';
     if (LOG.isTraceEnabled()) {
       LOG.trace(this._processingText('interface', jsiiType.fqn, sym.name));
     }
-    const type = this.checker.getTypeAtLocation(decl);
-    const baseTypes = type.getBaseTypes();
+    const type = await this.checker.getTypeAtLocation(decl);
+    const baseTypes = await type.getBaseTypes();
     const unstripped: string[] | undefined = this.stripDeprecated ? [] : undefined;
-    const { interfaces, erasedBases } = this._processBaseInterfaces(baseTypes, unstripped);
+    const { interfaces, erasedBases } = await this._processBaseInterfaces(baseTypes, unstripped);
     if (unstripped != null) {
       this.unstrippedHeritage.set(jsiiType.fqn, { interfaces: unstripped });
     }
     if (interfaces.length) {
-      const rewrittenByStrip = erasedBases.some((b) => this.strippedTypeSymIds.has((b.getSymbol?.() ?? b.symbol)?.id));
+      const rewrittenByStrip = await someInOrder(erasedBases, async (b) =>
+        this.strippedTypeSymIds.has(((await b.getSymbol?.()) ?? b.symbol)?.id),
+      );
       jsiiType.interfaces = rewrittenByStrip ? [...interfaces].sort() : interfaces;
     }
 
     const heritageNodes = (decl.heritageClauses ?? []).flatMap((h: any) => h.types);
     if (
       heritageNodes.length !== (baseTypes ?? []).length ||
-      (baseTypes ?? []).some((t: any) => !this._isValidSupertypeSymbol(t.getSymbol?.()))
+      (await someInOrder(baseTypes ?? [], async (t: any) => !this._isValidSupertypeSymbol(await t.getSymbol?.())))
     ) {
       // Only when a base can be invalid: the check asks TypeScript for the type of each heritage clause.
-      this._validateHeritageClauses(decl, () => undefined);
+      await this._validateHeritageClauses(decl, () => undefined);
     }
-    this._reportUnresolvedInterfaceBases(sym, decl, baseTypes?.length ?? 0);
+    await this._reportUnresolvedInterfaceBases(sym, decl, baseTypes?.length ?? 0);
     this._verifySupertypes(jsiiType);
 
     this._reportTypeParameters(decl);
     for (const memberDecl of decl.members ?? []) {
-      if (memberDecl.kind === this.ts.SyntaxKind.IndexSignature && !this._isHiddenIndexSignature(sym)) {
+      if (memberDecl.kind === this.ts.SyntaxKind.IndexSignature && !(await this._isHiddenIndexSignature(sym))) {
         this._report(JsiiDiagnostic.JSII_1999_UNSUPPORTED, memberDecl, {
           what: 'Index signatures',
           suggestInternal: true,
@@ -3084,16 +3165,16 @@ export class Assembler {
     }
 
     this.memberTrace = LOG.isTraceEnabled() ? [] : undefined;
-    this._visitMembers(sym, decl, jsiiType, true, erasedBases);
+    await this._visitMembers(sym, decl, jsiiType, true, erasedBases);
     this._flushMemberTrace();
 
     // An interface with no methods is a struct, unless its name is behavioral (`isInterfaceName`). The `@struct`
     // hint or the `@jsii struct` directive makes it a struct anyway. `_propagateDatatype` later drops it again when
     // a base is not a struct, and `_validateInterfaceName` checks the struct rules.
     const hintsStruct =
-      this._hasDocTag(sym, 'struct') ||
-      (this._hasDocTag(sym, 'jsii') &&
-        declarationsOf(sym, decl, this.project).some((d) => this._directivesOf(d).struct != null));
+      (await this._hasDocTag(sym, 'struct')) ||
+      ((await this._hasDocTag(sym, 'jsii')) &&
+        (await declarationsOf(sym, decl, this.project)).some((d) => this._directivesOf(d).struct != null));
     if ((jsiiType.methods ?? []).length === 0) {
       if (!isInterfaceName(name) || hintsStruct) {
         jsiiType.datatype = true;
@@ -3101,7 +3182,7 @@ export class Assembler {
     } else if (hintsStruct) {
       // The hint cannot make an interface with methods a struct (JSII7001).
       // Reported at the `@struct` hint if there is one, else at the `@jsii struct` directive, on any merged declaration.
-      const declarations = declarationsOf(sym, decl, this.project);
+      const declarations = await declarationsOf(sym, decl, this.project);
       const hintNode = firstDefined(declarations, (d) => this._docTagNode(d, 'struct'));
       const directiveNode = hintNode ? undefined : firstDefined(declarations, (d) => this._structDirectiveNode(d));
       let diag = this._report(
@@ -3110,14 +3191,14 @@ export class Assembler {
         directiveNode ? 'jsii struct' : 'struct',
         'interfaces with only readonly properties',
       ).addRelatedInformationIf(
-        this._diagnosticLocation(this._nameOrDeclaration(decl)),
+        await this._relatedLocation(this._nameOrDeclaration(decl)),
         'The annotated declartion is here',
       );
       for (const method of jsiiType.methods ?? []) {
         const methodDecl = this.relatedNodes.get(method);
         if (methodDecl != null) {
           diag = diag.addRelatedInformationIf(
-            this._diagnosticLocation(this._nameOrDeclaration(methodDecl)),
+            await this._relatedLocation(this._nameOrDeclaration(methodDecl)),
             'A method is declared here',
           );
         }
@@ -3248,10 +3329,10 @@ export class Assembler {
    * through erased/aliased/multi-`extends` chains — recursion fixes that.
    */
   /** With `unstripped`, also lists the interfaces as if no type was stripped (a stripped type is listed, not erased). */
-  private _processBaseInterfaces(
+  private async _processBaseInterfaces(
     baseTypes?: any[],
     unstripped?: string[],
-  ): { interfaces: string[]; erasedBases: any[] } {
+  ): Promise<{ interfaces: string[]; erasedBases: any[] }> {
     const erasedBases: any[] = [];
     const interfaces: string[] = [];
     const seen = new Set<string>();
@@ -3274,23 +3355,23 @@ export class Assembler {
       interfaces.push(fqn);
       return true;
     };
-    const process = (types: any[], raw: string[] | undefined): void => {
+    const process = async (types: any[], raw: string[] | undefined): Promise<void> => {
       for (const iface of types) {
-        const s = iface.getSymbol?.() ?? iface.symbol;
-        const fqn = this._jsiiBaseFqn(s);
+        const s = (await iface.getSymbol?.()) ?? iface.symbol;
+        const fqn = await this._jsiiBaseFqn(s);
         if (fqn) {
           addInterface(fqn);
           listUnstripped(raw, fqn);
           continue;
         }
         // A base that is neither hidden (internal, unexported, an anonymous type) nor a jsii type is not erased.
-        if (s != null && !s.name.startsWith('__') && !this._isHiddenType(s) && !this._isLocalSourceDecl(s)) {
-          const foreignFqn = this._foreignBaseFqn(iface, s);
+        if (s != null && !s.name.startsWith('__') && !(await this._isHiddenType(s)) && !this._isLocalSourceDecl(s)) {
+          const foreignFqn = await this._foreignBaseFqn(iface, s);
           if (foreignFqn != null) {
             listUnstripped(raw, foreignFqn);
             // A named type that is not a jsii type stays a base (reported when it is looked up, JSII9002).
             if (addInterface(foreignFqn)) {
-              this.unregisteredInterfaceDecls.set(foreignFqn, s.valueDeclaration?.resolve?.(this.project));
+              this.unregisteredInterfaceDecls.set(foreignFqn, await s.valueDeclaration?.resolve?.(this.project));
             }
           }
           continue;
@@ -3308,27 +3389,27 @@ export class Assembler {
           }
           visitedErased.add(s.id);
         }
-        this._traceIfPrivate(s);
+        await this._traceIfPrivate(s);
         erasedBases.push(iface);
-        const bases = iface.getBaseTypes?.();
+        const bases = await iface.getBaseTypes?.();
         if (bases && bases.length) {
-          process(bases, strippedFqn != null ? undefined : raw);
+          await process(bases, strippedFqn != null ? undefined : raw);
         }
       }
     };
-    process(baseTypes, unstripped);
+    await process(baseTypes, unstripped);
     return { interfaces, erasedBases };
   }
 
   /** The jsii fqn of a base type's symbol: a type of this assembly, or one of a dependency (checked as a peer). */
-  private _jsiiBaseFqn(sym: any): string | undefined {
+  private async _jsiiBaseFqn(sym: any): Promise<string | undefined> {
     const ownFqn = sym && this.typeFqnBySymbolId.get(sym.id);
     if (ownFqn) {
       return ownFqn;
     }
-    const fqn = sym && this._externalFqnOf(sym);
+    const fqn = sym && (await this._externalFqnOf(sym));
     if (fqn) {
-      this._checkPeerDependency(fqn, () => this._valueDeclarationOf(sym));
+      await this._checkPeerDependency(fqn, async () => this._valueDeclarationOf(sym));
     }
     return fqn;
   }
@@ -3337,23 +3418,23 @@ export class Assembler {
    * The fqn of a base that is a named type but not a jsii type. A base that is not a named type is reported
    * (JSII3005, e.g. `extends Array<string>`), and gives `undefined`.
    */
-  private _foreignBaseFqn(baseType: any, sym: any): string | undefined {
+  private async _foreignBaseFqn(baseType: any, sym: any): Promise<string | undefined> {
     this.typeUse = 'base interface';
-    const ref = this._typeReference(baseType);
+    const ref = await this._typeReference(baseType);
     if (spec.isNamedTypeReference(ref)) {
       return ref.fqn;
     }
     this._report(
       JsiiDiagnostic.JSII_3005_TYPE_USED_AS_INTERFACE,
-      sym.valueDeclaration?.resolve?.(this.project) ?? sym.declarations?.[0]?.resolve(this.project),
+      (await sym.valueDeclaration?.resolve?.(this.project)) ?? (await sym.declarations?.[0]?.resolve(this.project)),
       ref,
     );
     return undefined;
   }
 
   /** The type reference of a class's base class type, from `getBaseTypes` rather than the heritage expression. */
-  private _baseClassReference(classDecl: any): any {
-    const baseType = this.checker.getTypeAtLocation(classDecl)?.getBaseTypes?.()?.[0];
+  private async _baseClassReference(classDecl: any): Promise<any> {
+    const baseType = (await (await this.checker.getTypeAtLocation(classDecl))?.getBaseTypes?.())?.[0];
     this.typeUse = 'base class';
     return baseType ? this._typeReference(baseType, undefined, undefined, classDecl) : undefined;
   }
@@ -3384,14 +3465,14 @@ export class Assembler {
    * interfaces (JSII3004). `symbolHint` gives a symbol already known for a heritage type; TypeScript is asked for the
    * type only when that symbol is missing or invalid.
    */
-  private _validateHeritageClauses(decl: any, symbolHint: (node: any) => any): void {
+  private async _validateHeritageClauses(decl: any, symbolHint: (node: any) => any): Promise<void> {
     const { SyntaxKind } = this.ts;
     for (const clause of decl.heritageClauses ?? []) {
       for (const node of clause.types) {
         if (this._isValidSupertypeSymbol(symbolHint(node))) {
           continue;
         }
-        const parentSym = this.checker.getTypeAtLocation(node)?.getSymbol?.();
+        const parentSym = await (await this.checker.getTypeAtLocation(node))?.getSymbol?.();
         if (parentSym == null || this._isValidSupertypeSymbol(parentSym)) {
           // No symbol: an error type, TypeScript already reported the code.
           continue;
@@ -3405,7 +3486,7 @@ export class Assembler {
           clauseType,
           SyntaxKind[badHandle.kind],
         ).addRelatedInformationIf(
-          this._diagnosticLocation(badHandle.resolve(this.project)),
+          await this._relatedLocation(await badHandle.resolve(this.project)),
           'The invalid super type is declared here.',
         );
       }
@@ -3418,8 +3499,8 @@ export class Assembler {
    */
   private _verifySupertypes(jsiiType: spec.ClassType | spec.InterfaceType): void {
     const declOf = (t: spec.Type) => this.relatedNodes.get(this.types[t.fqn]);
-    this._defer(() => {
-      this._checkSupertypePeerDependencies(jsiiType);
+    this._defer(async () => {
+      await this._checkSupertypePeerDependencies(jsiiType);
       if (spec.isClassType(jsiiType) && jsiiType.base != null) {
         const base = this._dereferenceType(jsiiType.base);
         const externalBase = this.externalBaseSymbols.get(jsiiType.fqn);
@@ -3430,7 +3511,7 @@ export class Assembler {
           this._report(
             JsiiDiagnostic.JSII_9002_UNRESOLVEABLE_TYPE,
             externalBase != null
-              ? this._valueDeclarationOf(externalBase)
+              ? await this._valueDeclarationOf(externalBase)
               : this.unregisteredBaseDecls.get(jsiiType.fqn),
             jsiiType.base,
           );
@@ -3484,23 +3565,23 @@ export class Assembler {
    * up the chain, and the direct interfaces of a class or interface, at its declaration; and, for an interface, the
    * interfaces of those bases, up the chain, with no location.
    */
-  private _checkSupertypePeerDependencies(jsiiType: spec.ClassType | spec.InterfaceType): void {
+  private async _checkSupertypePeerDependencies(jsiiType: spec.ClassType | spec.InterfaceType): Promise<void> {
     const decl = () => this.relatedNodes.get(jsiiType);
     if (spec.isClassType(jsiiType)) {
       const seen = new Set<string>();
       for (let fqn = jsiiType.base; fqn != null && !seen.has(fqn); ) {
         seen.add(fqn);
-        this._checkPeerDependency(fqn, decl);
+        await this._checkPeerDependency(fqn, decl);
         const base = this._dereferenceType(fqn);
         fqn = base != null && spec.isClassType(base) ? base.base : undefined;
       }
     }
     for (const fqn of jsiiType.interfaces ?? []) {
-      this._checkPeerDependency(fqn, decl);
+      await this._checkPeerDependency(fqn, decl);
     }
     if (spec.isInterfaceType(jsiiType)) {
       const seen = new Set<string>();
-      const ancestors = (fqns: readonly string[] | undefined): void => {
+      const ancestors = async (fqns: readonly string[] | undefined): Promise<void> => {
         for (const fqn of fqns ?? []) {
           const base = this._dereferenceType(fqn);
           if (base == null || !spec.isInterfaceType(base) || seen.has(fqn)) {
@@ -3508,16 +3589,16 @@ export class Assembler {
           }
           seen.add(fqn);
           for (const ancestor of base.interfaces ?? []) {
-            this._checkPeerDependency(ancestor);
+            await this._checkPeerDependency(ancestor);
           }
-          ancestors(base.interfaces);
+          await ancestors(base.interfaces);
         }
       };
-      ancestors(jsiiType.interfaces);
+      await ancestors(jsiiType.interfaces);
     }
   }
 
-  private _visitClass(sym: any, decl: any, jsiiType: any): void {
+  private async _visitClass(sym: any, decl: any, jsiiType: any): Promise<void> {
     const { SyntaxKind } = this.ts;
     jsiiType.kind = 'class';
     if (LOG.isTraceEnabled()) {
@@ -3542,7 +3623,7 @@ export class Assembler {
       ownHeritageSymbols: new Map(),
     };
     const unstripped: UnstrippedHeritage | undefined = this.stripDeprecated ? { interfaces: new Set() } : undefined;
-    this._collectHeritage(heritage, decl, unstripped);
+    await this._collectHeritage(heritage, decl, unstripped);
     const { interfaces, erasedClassBases, erasedDecls, ownHeritageSymbols } = heritage;
     if (unstripped != null && unstripped.base == null && (sym.declarations?.length ?? 0) > 1) {
       // As on main, the base classes of a class include those that an interface merged with it extends.
@@ -3550,8 +3631,8 @@ export class Assembler {
         if (handle.kind !== SyntaxKind.InterfaceDeclaration) {
           continue;
         }
-        for (const t of (handle.resolve(this.project)?.heritageClauses ?? []).flatMap((h: any) => h.types)) {
-          const s = this._heritageBaseSymbol(t);
+        for (const t of ((await handle.resolve(this.project))?.heritageClauses ?? []).flatMap((h: any) => h.types)) {
+          const s = await this._heritageBaseSymbol(t);
           if (s?.declarations?.[0]?.kind === SyntaxKind.ClassDeclaration) {
             unstripped.base ??= this.strippedFqnBySymbolId.get(s.id) ?? this.typeFqnBySymbolId.get(s.id);
           }
@@ -3561,7 +3642,7 @@ export class Assembler {
     if (unstripped != null) {
       this.unstrippedHeritage.set(jsiiType.fqn, { base: unstripped.base, interfaces: [...unstripped.interfaces] });
     }
-    this._validateHeritageClauses(decl, (t) => ownHeritageSymbols.get(t));
+    await this._validateHeritageClauses(decl, (t) => ownHeritageSymbols.get(t));
     this._verifySupertypes(jsiiType);
     // The member declarations of the class are checked first, then those of its erased base classes.
     for (const memberOwner of [decl, ...erasedDecls]) {
@@ -3570,7 +3651,7 @@ export class Assembler {
           this._report(JsiiDiagnostic.JSII_9996_UNNECESSARY_TOKEN, memberDecl);
         } else if (memberDecl.kind === SyntaxKind.ClassStaticBlockDeclaration) {
           this._report(JsiiDiagnostic.JSII_9998_UNSUPPORTED_NODE, memberDecl, SyntaxKind[memberDecl.kind]);
-        } else if (memberDecl.kind === SyntaxKind.IndexSignature && !this._isHiddenIndexSignature(sym)) {
+        } else if (memberDecl.kind === SyntaxKind.IndexSignature && !(await this._isHiddenIndexSignature(sym))) {
           this._report(JsiiDiagnostic.JSII_1999_UNSUPPORTED, memberDecl, {
             what: 'Index signatures',
             suggestInternal: true,
@@ -3598,22 +3679,25 @@ export class Assembler {
     const ctorOwner = ctorOwners.find((o) => findCtor(o.decl) != null);
     const effectiveCtor = ctorOwner && findCtor(ctorOwner.decl);
     // The constructor's own symbol carries its documentation.
-    const ctorSym = ctorOwner?.sym?.getMembers?.()?.get?.('__constructor');
+    const ctorSym = (await ctorOwner?.sym?.getMembers?.())?.get?.('__constructor');
     const ctorPrivate =
       effectiveCtor && (effectiveCtor.modifiers ?? []).some((x: any) => x.kind === SyntaxKind.PrivateKeyword);
     if (ctorPrivate) {
       // private constructor: jsii omits the initializer
     } else if (effectiveCtor) {
-      const sig = this._signatureOf(effectiveCtor);
+      const sig = await this._signatureOf(effectiveCtor);
       const initializer: any = { locationInModule: this._locationOf(effectiveCtor) };
       if ((effectiveCtor.modifiers ?? []).some((x: any) => x.kind === SyntaxKind.ProtectedKeyword)) {
         initializer.protected = true;
       }
       if (sig) {
-        const params = sig.getParameters().map((p: any) => {
-          const param = this._visitParameter(p);
+        const params = await mapInOrder(await sig.getParameters(), async (p: any) => {
+          const param = await this._visitParameter(p);
           if (containsIntersection(param.type)) {
-            this._report(JsiiDiagnostic.JSII_1010_INTERSECTION_NOT_IN_CTOR, p.declarations?.[0]?.resolve(this.project));
+            this._report(
+              JsiiDiagnostic.JSII_1010_INTERSECTION_NOT_IN_CTOR,
+              await p.declarations?.[0]?.resolve(this.project),
+            );
           }
           return param;
         });
@@ -3627,7 +3711,7 @@ export class Assembler {
       }
       // strada: initializer docs come from the constructor symbol's JSDoc
       // (summary/remarks + tags like @default), same as any member.
-      const ctorDocs = this._visitDocumentation(ctorSym);
+      const ctorDocs = await this._visitDocumentation(ctorSym);
       if (ctorDocs) {
         initializer.docs = ctorDocs;
       }
@@ -3646,7 +3730,7 @@ export class Assembler {
       jsiiType.initializer = init;
     }
 
-    this._visitMembers(sym, decl, jsiiType, false, erasedClassBases);
+    await this._visitMembers(sym, decl, jsiiType, false, erasedClassBases);
     this._flushMemberTrace();
     this._verifyNoStaticMixing(jsiiType, decl);
   }
@@ -3658,48 +3742,52 @@ export class Assembler {
    *
    * @param raw the heritage as if no type was stripped, with --strip-deprecated
    */
-  private _collectHeritage(walk: HeritageWalk, classDecl: any, raw: UnstrippedHeritage | undefined): void {
+  private async _collectHeritage(
+    walk: HeritageWalk,
+    classDecl: any,
+    raw: UnstrippedHeritage | undefined,
+  ): Promise<void> {
     const { SyntaxKind } = this.ts;
     const deferredBases: Array<{ decl: any; raw?: UnstrippedHeritage }> = [];
     const own = classDecl === walk.decl;
     for (const h of classDecl.heritageClauses ?? []) {
       const isExt = h.token === SyntaxKind.ExtendsKeyword && classDecl.kind !== SyntaxKind.InterfaceDeclaration;
       for (const t of h.types) {
-        const s = this._heritageBaseSymbol(t);
+        const s = await this._heritageBaseSymbol(t);
         if (own) {
           walk.ownHeritageSymbols.set(t, s);
         }
         if (!s) {
-          const isErrorType = !!this.checker.getTypeAtLocation(t)?.isErrorType?.();
+          const isErrorType = !!(await this.checker.getTypeAtLocation(t))?.isErrorType?.();
           if (own && isExt && !isErrorType) {
             // A base class without a symbol (`extends make()`) cannot be named.
             this._report(JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE, t, 'extends', 'unnamed base type');
           } else if (own && (isExt || isErrorType)) {
-            this._reportUnresolvedHeritage(t);
+            await this._reportUnresolvedHeritage(t);
           }
           continue;
         }
         if (own && !s.declarations?.length) {
           // An export that cannot be resolved (hidden by `skipLibCheck`) resolves to a symbol with no declaration.
-          this._reportUnresolvedHeritage(t);
+          await this._reportUnresolvedHeritage(t);
         }
         const ownFqnRef = this.typeFqnBySymbolId.get(s.id);
-        const fqnRef = ownFqnRef ?? this._externalFqnOf(s);
+        const fqnRef = ownFqnRef ?? (await this._externalFqnOf(s));
         if (fqnRef && !ownFqnRef) {
-          this._checkPeerDependency(fqnRef, () => this._valueDeclarationOf(s));
+          await this._checkPeerDependency(fqnRef, async () => this._valueDeclarationOf(s));
         }
         if (!isExt) {
-          this._collectInterface(walk, t, s, fqnRef, raw);
+          await this._collectInterface(walk, t, s, fqnRef, raw);
           continue;
         }
-        const deferred = this._collectBaseClass(walk, own, s, fqnRef, !ownFqnRef, raw);
+        const deferred = await this._collectBaseClass(walk, own, s, fqnRef, !ownFqnRef, raw);
         if (deferred != null) {
           deferredBases.push(deferred);
         }
       }
     }
     for (const d0 of deferredBases) {
-      this._collectHeritage(walk, d0.decl, d0.raw);
+      await this._collectHeritage(walk, d0.decl, d0.raw);
     }
   }
 
@@ -3708,7 +3796,7 @@ export class Assembler {
    * assembly without a trace when its error is suppressed or hidden by `skipLibCheck`. Any TypeScript error fails the
    * build already, and is often not at this node (a missing module is reported at the import).
    */
-  private _reportUnresolvedHeritage(node: any): void {
+  private async _reportUnresolvedHeritage(node: any): Promise<void> {
     // `extends null` declares a class without a base class.
     let expression = node.expression;
     while (expression?.kind === this.ts.SyntaxKind.ParenthesizedExpression) {
@@ -3717,7 +3805,7 @@ export class Assembler {
     if (expression?.kind === this.ts.SyntaxKind.NullKeyword) {
       return;
     }
-    if (!this.options.hasTypeScriptErrors()) {
+    if (!(await this.options.hasTypeScriptErrors())) {
       const typeText = sourceTextOf(node.getSourceFile()).slice(node.getStart(), node.end);
       this._report(
         JsiiDiagnostic.JSII_9997_UNKNOWN_ERROR,
@@ -3730,16 +3818,16 @@ export class Assembler {
   }
 
   /** An unresolved base is missing from `getBaseTypes()`, so only an interface with fewer bases than `extends` types is asked. */
-  private _reportUnresolvedInterfaceBases(sym: any, decl: any, baseCount: number): void {
-    const extendsNodes = declarationsOf(sym, decl, this.project)
+  private async _reportUnresolvedInterfaceBases(sym: any, decl: any, baseCount: number): Promise<void> {
+    const extendsNodes = (await declarationsOf(sym, decl, this.project))
       .filter((d) => d.kind === this.ts.SyntaxKind.InterfaceDeclaration)
       .flatMap((d) => (d.heritageClauses ?? []).flatMap((h: any) => h.types));
     if (extendsNodes.length === baseCount) {
       return;
     }
     for (const node of extendsNodes) {
-      if (this.checker.getTypeAtLocation(node)?.isErrorType?.()) {
-        this._reportUnresolvedHeritage(node);
+      if ((await this.checker.getTypeAtLocation(node))?.isErrorType?.()) {
+        await this._reportUnresolvedHeritage(node);
       }
     }
   }
@@ -3751,14 +3839,14 @@ export class Assembler {
    * @param own whether the base class is named by the class itself
    * @param foreign whether the base class is not a type of this assembly
    */
-  private _collectBaseClass(
+  private async _collectBaseClass(
     walk: HeritageWalk,
     own: boolean,
     s: any,
     fqnRef: string | undefined,
     foreign: boolean,
     raw: UnstrippedHeritage | undefined,
-  ): { decl: any; raw?: UnstrippedHeritage } | undefined {
+  ): Promise<{ decl: any; raw?: UnstrippedHeritage } | undefined> {
     const { SyntaxKind } = this.ts;
     if (fqnRef) {
       if (own && foreign && walk.base == null) {
@@ -3767,16 +3855,16 @@ export class Assembler {
       setHeritageBase(walk, raw, fqnRef);
       return undefined;
     }
-    if (own && !s.name.startsWith('__') && !this._isHiddenType(s) && !this._isLocalSourceDecl(s)) {
-      this._collectNonJsiiBaseClass(walk, s, raw);
+    if (own && !s.name.startsWith('__') && !(await this._isHiddenType(s)) && !this._isLocalSourceDecl(s)) {
+      await this._collectNonJsiiBaseClass(walk, s, raw);
       return undefined;
     }
-    const d0 = s.declarations?.[0]?.resolve(this.project);
+    const d0 = await s.declarations?.[0]?.resolve(this.project);
     if (d0 && (d0.kind === SyntaxKind.ClassDeclaration || d0.kind === SyntaxKind.InterfaceDeclaration)) {
       return this._eraseBaseClass(walk, s, d0, raw);
     }
     if (own) {
-      this._collectConstructedBaseClass(walk, raw);
+      await this._collectConstructedBaseClass(walk, raw);
     }
     return undefined;
   }
@@ -3785,30 +3873,34 @@ export class Assembler {
    * A base class from the standard library or a dependency that is not a jsii type is not erased. A named one, such
    * as `extends Error` (JSII3001), stays the base class. Another one, such as `extends Array<string>`, is reported.
    */
-  private _collectNonJsiiBaseClass(walk: HeritageWalk, s: any, raw: UnstrippedHeritage | undefined): void {
-    walk.unnamedBaseRef ??= this._baseClassReference(walk.decl);
+  private async _collectNonJsiiBaseClass(
+    walk: HeritageWalk,
+    s: any,
+    raw: UnstrippedHeritage | undefined,
+  ): Promise<void> {
+    walk.unnamedBaseRef ??= await this._baseClassReference(walk.decl);
     const ref = walk.unnamedBaseRef;
-    const declaration = () => (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project);
+    const declaration = async () => await (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project);
     if (ref != null && spec.isNamedTypeReference(ref)) {
       setHeritageBase(walk, raw, ref.fqn);
-      this.unregisteredBaseDecls.set(walk.jsiiType.fqn, declaration());
+      this.unregisteredBaseDecls.set(walk.jsiiType.fqn, await declaration());
     }
     if (
       ref != null &&
       !spec.isNamedTypeReference(ref) &&
       !(spec.isPrimitiveTypeReference(ref) && ref.primitive === spec.PrimitiveType.Any)
     ) {
-      this._report(JsiiDiagnostic.JSII_3006_TYPE_USED_AS_CLASS, declaration(), ref);
+      this._report(JsiiDiagnostic.JSII_3006_TYPE_USED_AS_CLASS, await declaration(), ref);
     }
   }
 
   /** Erase a base class that is not exported: its members and interfaces go to the class. */
-  private _eraseBaseClass(
+  private async _eraseBaseClass(
     walk: HeritageWalk,
     s: any,
     d0: any,
     raw: UnstrippedHeritage | undefined,
-  ): { decl: any; raw?: UnstrippedHeritage } {
+  ): Promise<{ decl: any; raw?: UnstrippedHeritage }> {
     const { SyntaxKind } = this.ts;
     const strippedFqn: string | undefined = this.strippedFqnBySymbolId.get(s.id);
     if (
@@ -3818,7 +3910,7 @@ export class Assembler {
       walk.interfacesRewrittenByStrip = true;
     }
     if (LOG.isDebugEnabled()) {
-      this._traceIfPrivate(s);
+      await this._traceIfPrivate(s);
       LOG.debug(
         `Base class of ${chalk.green(walk.jsiiType.fqn)} named ${chalk.green(s.name)} is not exported, erasing it...`,
       );
@@ -3837,28 +3929,30 @@ export class Assembler {
    * When it is a hidden interface, it cannot be erased like a class, so this is JSII3004
    * (https://github.com/aws/jsii-compiler/issues/3265).
    */
-  private _collectConstructedBaseClass(walk: HeritageWalk, raw: UnstrippedHeritage | undefined): void {
+  private async _collectConstructedBaseClass(walk: HeritageWalk, raw: UnstrippedHeritage | undefined): Promise<void> {
     const { SymbolFlags, SyntaxKind } = this.ts;
-    const constructedType = this.checker.getTypeAtLocation(walk.decl)?.getBaseTypes?.()?.[0];
+    const constructedType = (await (await this.checker.getTypeAtLocation(walk.decl))?.getBaseTypes?.())?.[0];
     const constructed = constructedType?.symbol;
     const constructedFqn =
-      constructed != null ? this.typeFqnBySymbolId.get(constructed.id) ?? this._externalFqnOf(constructed) : undefined;
+      constructed != null
+        ? this.typeFqnBySymbolId.get(constructed.id) ?? (await this._externalFqnOf(constructed))
+        : undefined;
     if (constructedFqn != null) {
       setHeritageBase(walk, raw, constructedFqn);
       return;
     }
-    const constructedSym = typeSymbol(constructedType);
+    const constructedSym = await typeSymbol(constructedType);
     if (constructedSym != null && (constructedSym.flags & SymbolFlags.Class) === 0) {
       // shortcut: main also leaves the rest of the class unvisited, so it reports none of its members' diagnostics;
       // this keeps visiting. Stop the visit too if a test pins that.
       const extendsClause = walk.decl.heritageClauses?.find((c: any) => c.token === SyntaxKind.ExtendsKeyword);
-      const baseDecl = constructedSym.declarations?.[0]?.resolve(this.project);
+      const baseDecl = await constructedSym.declarations?.[0]?.resolve(this.project);
       this._report(
         JsiiDiagnostic.JSII_3004_INVALID_SUPERTYPE,
         extendsClause?.types[0],
         'extends',
         baseDecl != null ? SyntaxKind[baseDecl.kind] : 'unnamed base type',
-      ).addRelatedInformationIf(this._diagnosticLocation(baseDecl), 'The invalid super type is declared here.');
+      ).addRelatedInformationIf(await this._relatedLocation(baseDecl), 'The invalid super type is declared here.');
     }
   }
 
@@ -3866,35 +3960,35 @@ export class Assembler {
    * Collect an interface of an `implements` or interface `extends` clause: a jsii type, a type that is not one, or an
    * erased interface, whose own interfaces are collected in its place.
    */
-  private _collectInterface(
+  private async _collectInterface(
     walk: HeritageWalk,
     t: any,
     s: any,
     fqnRef: string | undefined,
     raw: UnstrippedHeritage | undefined,
-  ): void {
+  ): Promise<void> {
     if (fqnRef) {
       addHeritageInterface(walk, raw, fqnRef);
       return;
     }
-    if (!s.name.startsWith('__') && !this._isHiddenType(s) && !this._isLocalSourceDecl(s)) {
+    if (!s.name.startsWith('__') && !(await this._isHiddenType(s)) && !this._isLocalSourceDecl(s)) {
       // A type that is neither hidden nor local is not erased. A named one stays an interface (JSII9002 when it is
       // looked up), and another one is reported (JSII3005).
       this.typeUse = 'base interface';
-      const ref = this._typeReference(this.checker.getTypeAtLocation(t), undefined, undefined, undefined);
+      const ref = await this._typeReference(await this.checker.getTypeAtLocation(t), undefined, undefined, undefined);
       if (spec.isNamedTypeReference(ref)) {
         addHeritageInterface(walk, raw, ref.fqn);
-        this.unregisteredInterfaceDecls.set(ref.fqn, s.valueDeclaration?.resolve?.(this.project));
+        this.unregisteredInterfaceDecls.set(ref.fqn, await s.valueDeclaration?.resolve?.(this.project));
       } else {
         this._report(
           JsiiDiagnostic.JSII_3005_TYPE_USED_AS_INTERFACE,
-          (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project),
+          await (s.valueDeclaration ?? s.declarations?.[0])?.resolve(this.project),
           ref,
         );
       }
       return;
     }
-    const d0 = s.declarations?.[0]?.resolve(this.project);
+    const d0 = await s.declarations?.[0]?.resolve(this.project);
     if (d0 && d0.kind === this.ts.SyntaxKind.InterfaceDeclaration) {
       const strippedFqn: string | undefined = this.strippedFqnBySymbolId.get(s.id);
       if (this.strippedTypeSymIds.has(s.id)) {
@@ -3903,9 +3997,9 @@ export class Assembler {
       if (strippedFqn) {
         raw?.interfaces.add(strippedFqn);
       }
-      this._traceIfPrivate(s);
+      await this._traceIfPrivate(s);
       walk.erasedClassBases.push({ getSymbol: () => s, symbol: s });
-      this._collectHeritage(walk, d0, strippedFqn ? undefined : raw);
+      await this._collectHeritage(walk, d0, strippedFqn ? undefined : raw);
     }
   }
 
@@ -3965,18 +4059,24 @@ export class Assembler {
    * List the properties and methods of a class or interface on its jsii type. The members of its erased bases (private,
    * internal or unexported base types) are listed too, because jsii folds those bases into the type.
    */
-  private _visitMembers(sym: any, decl: any, jsiiType: any, isInterface: boolean, erasedBases: any[] = []): void {
-    const type = this.checker.getTypeAtLocation(decl);
-    const erasedBaseSymIds = this._erasedBaseSymbolIds(erasedBases);
-    const instanceProps = this.checker.getPropertiesOfType(type);
-    const staticType = !isInterface ? this.checker.getTypeOfSymbol(sym) : undefined;
-    const staticProps = staticType ? this.checker.getPropertiesOfType(staticType) : [];
+  private async _visitMembers(
+    sym: any,
+    decl: any,
+    jsiiType: any,
+    isInterface: boolean,
+    erasedBases: any[] = [],
+  ): Promise<void> {
+    const type = await this.checker.getTypeAtLocation(decl);
+    const erasedBaseSymIds = await this._erasedBaseSymbolIds(erasedBases);
+    const instanceProps = await this.checker.getPropertiesOfType(type);
+    const staticType = !isInterface ? await this.checker.getTypeOfSymbol(sym) : undefined;
+    const staticProps = staticType ? await this.checker.getPropertiesOfType(staticType) : [];
 
     // Read the docs and types of all members in a few requests, before they are visited one by one. The signatures of
     // the methods were read ahead for all types at once (`_prefetchMembersOfTypes`).
     const allProps = [...instanceProps, ...staticProps];
-    this._prefetchPropertyTypes(allProps, new Set([decl]));
-    this._validateInternalMembers(sym, decl, erasedBases, isInterface, instanceProps, staticProps);
+    await this._prefetchPropertyTypes(allProps, new Set([decl]));
+    await this._validateInternalMembers(sym, decl, erasedBases, isInterface, instanceProps, staticProps);
 
     const walk: MemberWalk = {
       sym,
@@ -3984,26 +4084,26 @@ export class Assembler {
       jsiiType,
       isInterface,
       erasedBaseSymIds,
-      effectiveCtorOwnerId: isInterface ? undefined : this._effectiveConstructorOwnerId(sym, decl, erasedBases),
-      traceOrderOf: this._memberTraceOrder(sym, erasedBases),
+      effectiveCtorOwnerId: isInterface ? undefined : await this._effectiveConstructorOwnerId(sym, decl, erasedBases),
+      traceOrderOf: await this._memberTraceOrder(sym, erasedBases),
       props: [],
       methods: [],
       strippedProps: false,
       strippedMethods: false,
     };
     if (this.memberTrace != null && !isInterface) {
-      this._traceUnlistedPrivateMembers(sym, erasedBases, walk.traceOrderOf);
+      await this._traceUnlistedPrivateMembers(sym, erasedBases, walk.traceOrderOf);
     }
     for (const p of instanceProps) {
-      this._visitInstanceMember(walk, p);
+      await this._visitInstanceMember(walk, p);
     }
     if (!isInterface) {
       for (const sp of staticProps) {
-        this._visitStaticMember(walk, sp);
+        await this._visitStaticMember(walk, sp);
       }
     }
     if (this.memberTrace != null) {
-      this._traceDroppedRedeclarations(erasedBases, jsiiType, walk.props, walk.methods, walk.traceOrderOf);
+      await this._traceDroppedRedeclarations(erasedBases, jsiiType, walk.props, walk.methods, walk.traceOrderOf);
     }
 
     if (walk.props.length || walk.strippedProps) {
@@ -4015,10 +4115,10 @@ export class Assembler {
   }
 
   /** The symbol ids of the erased bases whose members are listed on the type. Stripped bases are left out. */
-  private _erasedBaseSymbolIds(erasedBases: readonly any[]): Set<unknown> {
+  private async _erasedBaseSymbolIds(erasedBases: readonly any[]): Promise<Set<unknown>> {
     const ids = new Set<unknown>();
     for (const base of erasedBases) {
-      const s = typeSymbol(base);
+      const s = await typeSymbol(base);
       if (s?.id != null && !this.strippedTypeSymIds.has(s.id)) {
         ids.add(s.id);
       }
@@ -4031,15 +4131,15 @@ export class Assembler {
    * looking at the class itself and then along its erased bases. The parameter properties of the other constructors
    * are not listed, for example those of an erased base when the class declares its own constructor.
    */
-  private _effectiveConstructorOwnerId(sym: any, decl: any, erasedBases: readonly any[]): unknown {
+  private async _effectiveConstructorOwnerId(sym: any, decl: any, erasedBases: readonly any[]): Promise<unknown> {
     const { SyntaxKind } = this.ts;
     const hasConstructor = (d: any) => (d.members ?? []).some((m: any) => m.kind === SyntaxKind.Constructor);
     if (hasConstructor(decl)) {
       return sym?.id;
     }
     for (const base of erasedBases) {
-      const s = typeSymbol(base);
-      const baseDecl = s?.declarations?.[0]?.resolve(this.project);
+      const s = await typeSymbol(base);
+      const baseDecl = await s?.declarations?.[0]?.resolve(this.project);
       if (baseDecl && hasConstructor(baseDecl)) {
         return s.id;
       }
@@ -4051,11 +4151,11 @@ export class Assembler {
    * The order of a member's trace lines, as jsii on TypeScript 6 logs them: the members of the type's declarations,
    * then those of its erased bases, each in source order. The lines of parameter properties come last.
    */
-  private _memberTraceOrder(sym: any, erasedBases: readonly any[]): (memberDecl: any) => number {
+  private async _memberTraceOrder(sym: any, erasedBases: readonly any[]): Promise<(memberDecl: any) => number> {
     const { SyntaxKind } = this.ts;
     const ownerIds = LOG.isTraceEnabled()
-      ? [sym, ...erasedBases.map(typeSymbol)].flatMap((s) =>
-          (s?.declarations ?? []).map((h: any) => h.resolve(this.project)?.id),
+      ? await flatMapInOrder([sym, ...(await mapInOrder(erasedBases, typeSymbol))], async (s) =>
+          mapInOrder(s?.declarations ?? [], async (h: any) => (await h.resolve(this.project))?.id),
         )
       : [];
     return (memberDecl: any): number =>
@@ -4068,18 +4168,18 @@ export class Assembler {
    * Trace the private constructors and `#private` members of a class and of its erased bases, which the member walk
    * skips without a trace line.
    */
-  private _traceUnlistedPrivateMembers(
+  private async _traceUnlistedPrivateMembers(
     sym: any,
     erasedBases: readonly any[],
     traceOrderOf: (memberDecl: any) => number,
-  ): void {
+  ): Promise<void> {
     const { SyntaxKind } = this.ts;
-    for (const owner of [sym, ...erasedBases.map(typeSymbol)]) {
+    for (const owner of [sym, ...(await mapInOrder(erasedBases, typeSymbol))]) {
       for (const handle of owner?.declarations ?? []) {
         if (handle.kind === SyntaxKind.InterfaceDeclaration) {
           continue;
         }
-        for (const member of handle.resolve(this.project)?.members ?? []) {
+        for (const member of (await handle.resolve(this.project))?.members ?? []) {
           const privateName =
             member.kind === SyntaxKind.Constructor && this._hasPrivateModifier(member)
               ? '__constructor'
@@ -4099,11 +4199,11 @@ export class Assembler {
    * Trace an internal member that is not listed. jsii on TypeScript 6 checks whether a member is private before it
    * checks whether it is internal, so a private member gets the "private" line.
    */
-  private _traceSkippedMember(member: any, traceOrderOf: (memberDecl: any) => number): void {
-    const memberDecl = this.memberTrace != null ? member.declarations?.[0]?.resolve(this.project) : undefined;
+  private async _traceSkippedMember(member: any, traceOrderOf: (memberDecl: any) => number): Promise<void> {
+    const memberDecl = this.memberTrace != null ? await member.declarations?.[0]?.resolve(this.project) : undefined;
     if (memberDecl != null) {
       this.memberTraceOrder = traceOrderOf(memberDecl);
-      this._traceIfPrivate(member);
+      await this._traceIfPrivate(member);
     }
   }
 
@@ -4112,16 +4212,16 @@ export class Assembler {
    * parameter property of a constructor other than the effective one, or when it is declared on a type that is not
    * folded into this one.
    */
-  private _visitInstanceMember(walk: MemberWalk, p: any): void {
+  private async _visitInstanceMember(walk: MemberWalk, p: any): Promise<void> {
     const { SyntaxKind } = this.ts;
     if (isPrivateName(p)) {
       return;
     }
-    if (this._isInternal(p)) {
-      this._traceSkippedMember(p, walk.traceOrderOf);
+    if (await this._isInternal(p)) {
+      await this._traceSkippedMember(p, walk.traceOrderOf);
       return;
     }
-    const pDecl = p.declarations?.[0]?.resolve(this.project);
+    const pDecl = await p.declarations?.[0]?.resolve(this.project);
     if (!pDecl) {
       return;
     }
@@ -4129,24 +4229,24 @@ export class Assembler {
       this.memberTraceOrder = walk.traceOrderOf(pDecl);
     }
     if (this._hasPrivateModifier(pDecl)) {
-      this._traceIfPrivate(p);
+      await this._traceIfPrivate(p);
       return;
     }
     const isParamProp = pDecl.kind === SyntaxKind.Parameter;
     const owner = isParamProp ? pDecl.parent?.parent : pDecl.parent;
     const listed = isParamProp
-      ? this._isEffectiveConstructor(walk, owner)
-      : owner === walk.decl || this._isDeclaredOnTypeOrErasedBase(walk, owner);
+      ? await this._isEffectiveConstructor(walk, owner)
+      : owner === walk.decl || (await this._isDeclaredOnTypeOrErasedBase(walk, owner));
     // Only a member listed on this type is stripped.
-    if (!listed || this._stripMember(walk, p)) {
+    if (!listed || (await this._stripMember(walk, p))) {
       return;
     }
     // The declaring type of a class member is the declaration that holds it. For a parameter property, that is the
     // class with the constructor. The declaring type of an interface member is the interface.
     const declaringTypeDecl = walk.isInterface ? walk.decl : owner;
     const member = this._isMethod(p)
-      ? this._visitMethod(p, pDecl, false, walk.jsiiType, declaringTypeDecl)
-      : this._visitProperty(p, pDecl, false, walk.jsiiType, declaringTypeDecl);
+      ? await this._visitMethod(p, pDecl, false, walk.jsiiType, declaringTypeDecl)
+      : await this._visitProperty(p, pDecl, false, walk.jsiiType, declaringTypeDecl);
     if (member == null) {
       return;
     }
@@ -4157,37 +4257,37 @@ export class Assembler {
   }
 
   /** List a static member on the class. It is left out on the same terms as an instance member. */
-  private _visitStaticMember(walk: MemberWalk, sp: any): void {
+  private async _visitStaticMember(walk: MemberWalk, sp: any): Promise<void> {
     if (sp.name === 'prototype') {
       return;
     }
     if (isPrivateName(sp)) {
       return;
     }
-    if (this._isInternal(sp)) {
-      this._traceSkippedMember(sp, walk.traceOrderOf);
+    if (await this._isInternal(sp)) {
+      await this._traceSkippedMember(sp, walk.traceOrderOf);
       return;
     }
-    if (this._stripMember(walk, sp)) {
+    if (await this._stripMember(walk, sp)) {
       return;
     }
-    const spDecl = sp.declarations?.[0]?.resolve(this.project);
+    const spDecl = await sp.declarations?.[0]?.resolve(this.project);
     if (!spDecl) {
       return;
     }
-    if (spDecl.parent !== walk.decl && !this._isDeclaredOnTypeOrErasedBase(walk, spDecl.parent)) {
+    if (spDecl.parent !== walk.decl && !(await this._isDeclaredOnTypeOrErasedBase(walk, spDecl.parent))) {
       return;
     }
     if (this.memberTrace != null) {
       this.memberTraceOrder = walk.traceOrderOf(spDecl);
     }
     if (this._hasPrivateModifier(spDecl)) {
-      this._traceIfPrivate(sp);
+      await this._traceIfPrivate(sp);
       return;
     }
     const member = this._isMethod(sp)
-      ? this._visitMethod(sp, spDecl, true, walk.jsiiType, spDecl.parent)
-      : this._visitProperty(sp, spDecl, true, walk.jsiiType, spDecl.parent);
+      ? await this._visitMethod(sp, spDecl, true, walk.jsiiType, spDecl.parent)
+      : await this._visitProperty(sp, spDecl, true, walk.jsiiType, spDecl.parent);
     if (member == null) {
       return;
     }
@@ -4195,9 +4295,11 @@ export class Assembler {
   }
 
   /** Whether a parameter property of the constructor in `classDecl` is listed: only those of the effective one are. */
-  private _isEffectiveConstructor(walk: MemberWalk, classDecl: any): boolean {
+  private async _isEffectiveConstructor(walk: MemberWalk, classDecl: any): Promise<boolean> {
     const ownerId =
-      classDecl === walk.decl ? walk.sym?.id : this.checker.getTypeAtLocation(classDecl)?.getSymbol?.()?.id;
+      classDecl === walk.decl
+        ? walk.sym?.id
+        : (await (await this.checker.getTypeAtLocation(classDecl))?.getSymbol?.())?.id;
     return ownerId != null && ownerId === walk.effectiveCtorOwnerId;
   }
 
@@ -4209,14 +4311,16 @@ export class Assembler {
    * The declaring type comes from the type of `ownerDecl`. `getParent()` cannot be used: for a member from
    * `getPropertiesOfType`, it returns the type that was asked for, so inherited members look like own members.
    */
-  private _isDeclaredOnTypeOrErasedBase(walk: MemberWalk, ownerDecl: any): boolean {
-    const ownerId = ownerDecl ? this.checker.getTypeAtLocation(ownerDecl)?.getSymbol?.()?.id : undefined;
+  private async _isDeclaredOnTypeOrErasedBase(walk: MemberWalk, ownerDecl: any): Promise<boolean> {
+    const ownerId = ownerDecl
+      ? (await (await this.checker.getTypeAtLocation(ownerDecl))?.getSymbol?.())?.id
+      : undefined;
     return ownerId != null && (ownerId === walk.sym?.id || walk.erasedBaseSymIds.has(ownerId));
   }
 
   /** With `--strip-deprecated`, strip a deprecated member, and record that the type had a member of its kind. */
-  private _stripMember(walk: MemberWalk, member: any): boolean {
-    if (!this._shouldStrip(member, `${walk.jsiiType.fqn}#${member.name}`, walk.jsiiType.docs?.stability)) {
+  private async _stripMember(walk: MemberWalk, member: any): Promise<boolean> {
+    if (!(await this._shouldStrip(member, `${walk.jsiiType.fqn}#${member.name}`, walk.jsiiType.docs?.stability))) {
       return false;
     }
     this.strippedDeclarations.push(member.declarations?.[0]);
@@ -4235,21 +4339,21 @@ export class Assembler {
    * Log the members of the erased bases that a closer type declares under the same name (an override), as main logs
    * them. Only the log lines are made here; the members themselves are not visited.
    */
-  private _traceDroppedRedeclarations(
+  private async _traceDroppedRedeclarations(
     erasedBases: any[],
     jsiiType: any,
     props: any[],
     methods: any[],
     traceOrderOf: (memberDecl: any) => number,
-  ): void {
+  ): Promise<void> {
     const { SyntaxKind } = this.ts;
     for (const base of erasedBases) {
-      for (const handle of (base.getSymbol?.() ?? base.symbol)?.declarations ?? []) {
+      for (const handle of ((await base.getSymbol?.()) ?? base.symbol)?.declarations ?? []) {
         if (jsiiType.kind === 'class' && handle.kind === SyntaxKind.InterfaceDeclaration) {
           continue; // a class takes in only the members of its erased base classes, not of erased interfaces
         }
-        for (const member of handle.resolve(this.project)?.members ?? []) {
-          const dropped = this._droppedRedeclaration(member, props, methods);
+        for (const member of (await handle.resolve(this.project))?.members ?? []) {
+          const dropped = await this._droppedRedeclaration(member, props, methods);
           if (dropped == null) {
             continue;
           }
@@ -4257,7 +4361,8 @@ export class Assembler {
           this.memberTraceOrder = traceOrderOf(member);
           this._traceMember(`Processing ${dropped.kind}: ${name}`);
           if (dropped.kind === 'method') {
-            for (const param of this.checker.getSignatureFromDeclaration(member)?.getParameters() ?? []) {
+            for (const param of (await (await this.checker.getSignatureFromDeclaration(member))?.getParameters()) ??
+              []) {
               this._traceMember(`Processing parameter: ${chalk.cyan(param.name)}`);
             }
           }
@@ -4271,17 +4376,17 @@ export class Assembler {
    * The kind and name of an erased base's member when a closer type declares a member of the same name and kind,
    * which is kept instead. `undefined` for other members, and for hidden ones.
    */
-  private _droppedRedeclaration(
+  private async _droppedRedeclaration(
     member: any,
     props: readonly any[],
     methods: readonly any[],
-  ): { kind: 'method' | 'property'; name: string } | undefined {
+  ): Promise<{ kind: 'method' | 'property'; name: string } | undefined> {
     const kind = this._memberKind(member);
-    const msym = kind && member.name ? this.checker.getSymbolAtLocation(member.name) : undefined;
-    if (msym == null || msym.declarations?.[0]?.resolve(this.project)?.id !== member.id) {
+    const msym = kind && member.name ? await this.checker.getSymbolAtLocation(member.name) : undefined;
+    if (msym == null || (await msym.declarations?.[0]?.resolve(this.project))?.id !== member.id) {
       return undefined; // not a member, or the second declaration of an accessor
     }
-    if (this._isInternal(msym) || this._isPrivateType(msym)) {
+    if ((await this._isInternal(msym)) || (await this._isPrivateType(msym))) {
       return undefined;
     }
     const { SyntaxKind } = this.ts;
@@ -4319,37 +4424,41 @@ export class Assembler {
    * declaration (a getter and its setter both count), for an interface at each
    * member of the type and of each erased base interface.
    */
-  private _validateInternalMembers(
+  private async _validateInternalMembers(
     sym: any,
     decl: any,
     erasedBases: any[],
     isInterface: boolean,
     instanceProps: readonly any[],
     staticProps: readonly any[],
-  ): void {
-    const baseSyms = erasedBases.map((b) => b.getSymbol?.() ?? b.symbol).filter((s) => s != null);
+  ): Promise<void> {
+    const baseSyms = (await mapInOrder(erasedBases, async (b) => (await b.getSymbol?.()) ?? b.symbol)).filter(
+      (s) => s != null,
+    );
     if (isInterface) {
-      this._validateInternalInterfaceMembers(sym, decl, baseSyms);
+      await this._validateInternalInterfaceMembers(sym, decl, baseSyms);
     } else {
-      this._validateInternalClassMembers(sym, decl, baseSyms, [...instanceProps, ...staticProps]);
+      await this._validateInternalClassMembers(sym, decl, baseSyms, [...instanceProps, ...staticProps]);
     }
   }
 
   /** `_validateInternalMembers` for an interface: each member of the type and of each erased base interface. */
-  private _validateInternalInterfaceMembers(sym: any, decl: any, baseSyms: readonly any[]): void {
+  private async _validateInternalInterfaceMembers(sym: any, decl: any, baseSyms: readonly any[]): Promise<void> {
     for (const declaringSym of [sym, ...baseSyms]) {
       // The type of an interface declaration is the declared type of its symbol. `_visitMembers` already read it,
       // so this saves a round trip to the TypeScript 7 process per interface (aws-cdk-lib: 16,669).
       const declaringType =
         declaringSym === sym
-          ? this.checker.getTypeAtLocation(decl)
-          : this.checker.getDeclaredTypeOfSymbol(declaringSym);
-      for (const member of declaringType ? this.checker.getPropertiesOfType(declaringType) : []) {
-        const memberDecl = (member.valueDeclaration ?? member.declarations?.[0])?.resolve(this.project);
+          ? await this.checker.getTypeAtLocation(decl)
+          : await this.checker.getDeclaredTypeOfSymbol(declaringSym);
+      for (const member of declaringType ? await this.checker.getPropertiesOfType(declaringType) : []) {
+        const memberDecl = await (member.valueDeclaration ?? member.declarations?.[0])?.resolve(this.project);
         const ownerId =
-          memberDecl?.parent != null ? this.checker.getTypeAtLocation(memberDecl.parent)?.getSymbol?.()?.id : undefined;
-        if (ownerId != null && ownerId === declaringSym.id && this._isInternal(member)) {
-          this._validateInternalMember(member, memberDecl);
+          memberDecl?.parent != null
+            ? (await (await this.checker.getTypeAtLocation(memberDecl.parent))?.getSymbol?.())?.id
+            : undefined;
+        if (ownerId != null && ownerId === declaringSym.id && (await this._isInternal(member))) {
+          await this._validateInternalMember(member, memberDecl);
         }
       }
     }
@@ -4359,12 +4468,19 @@ export class Assembler {
    * `_validateInternalMembers` for a class: each member declaration of the class and of its erased base classes (not
    * of the erased interfaces it implements). `members` are the members `_visitMembers` already read.
    */
-  private _validateInternalClassMembers(sym: any, decl: any, baseSyms: readonly any[], members: readonly any[]): void {
+  private async _validateInternalClassMembers(
+    sym: any,
+    decl: any,
+    baseSyms: readonly any[],
+    members: readonly any[],
+  ): Promise<void> {
     const { SyntaxKind } = this.ts;
     const erasedClasses = baseSyms.filter((s) => s.declarations?.[0]?.kind === SyntaxKind.ClassDeclaration);
     const typeHandles: any[] = [sym, ...erasedClasses].flatMap((s) => s.declarations ?? []);
-    const typeDecls: any[] = typeHandles.map((h: any) => h.resolve(this.project)).filter((d: any) => d != null);
-    const symbolsByDecl = this._memberSymbolsByDeclaration(members, new Set(typeHandles.map((h: any) => h.path)));
+    const typeDecls: any[] = (await mapInOrder(typeHandles, async (h: any) => await h.resolve(this.project))).filter(
+      (d: any) => d != null,
+    );
+    const symbolsByDecl = await this._memberSymbolsByDeclaration(members, new Set(typeHandles.map((h: any) => h.path)));
     for (const typeDecl of [decl, ...typeDecls.filter((d) => d !== decl)]) {
       if (typeDecl.kind !== SyntaxKind.ClassDeclaration && typeDecl.kind !== SyntaxKind.InterfaceDeclaration) {
         continue;
@@ -4379,9 +4495,9 @@ export class Assembler {
         }
         const member =
           (memberDecl.name.kind === SyntaxKind.Identifier ? symbolsByDecl.get(memberDecl) : undefined) ??
-          this._symbolAtNodeSafe(memberDecl.name);
-        if (member != null && this._isInternal(member)) {
-          this._validateInternalMember(member, memberDecl);
+          (await this._symbolAtNodeSafe(memberDecl.name));
+        if (member != null && (await this._isInternal(member))) {
+          await this._validateInternalMember(member, memberDecl);
         }
       }
     }
@@ -4391,11 +4507,14 @@ export class Assembler {
    * The symbol of each declaration of `members` in the files at `paths`. A member named by an identifier is then
    * found without a request; a declaration not found here, such as a base member the type overrides, is looked up.
    */
-  private _memberSymbolsByDeclaration(members: readonly any[], paths: ReadonlySet<string>): Map<any, any> {
+  private async _memberSymbolsByDeclaration(
+    members: readonly any[],
+    paths: ReadonlySet<string>,
+  ): Promise<Map<any, any>> {
     const symbolsByDecl = new Map<any, any>();
     for (const member of members) {
       for (const h of member.declarations ?? []) {
-        const memberDecl = paths.has(h.path) ? h.resolve(this.project) : undefined;
+        const memberDecl = paths.has(h.path) ? await h.resolve(this.project) : undefined;
         if (memberDecl != null && !symbolsByDecl.has(memberDecl)) {
           symbolsByDecl.set(memberDecl, member);
         }
@@ -4404,14 +4523,14 @@ export class Assembler {
     return symbolsByDecl;
   }
 
-  private _validateInternalMember(msym: any, memberDecl: any): void {
+  private async _validateInternalMember(msym: any, memberDecl: any): Promise<void> {
     const { SyntaxKind } = this.ts;
     const name: string = msym.name;
-    if (TS_INTERNAL_SYMBOL_NAMES.has(name) || this._isIgnored(msym)) {
+    if (TS_INTERNAL_SYMBOL_NAMES.has(name) || (await this._isIgnored(msym))) {
       return;
     }
     // Private identifiers (`#name`) and `private` members.
-    const first = (msym.valueDeclaration ?? msym.declarations?.[0])?.resolve(this.project) ?? memberDecl;
+    const first = (await (msym.valueDeclaration ?? msym.declarations?.[0])?.resolve(this.project)) ?? memberDecl;
     if (
       name.startsWith('#') ||
       first?.name?.kind === SyntaxKind.PrivateIdentifier ||
@@ -4422,7 +4541,7 @@ export class Assembler {
     if (!name.startsWith('_')) {
       this._report(JsiiDiagnostic.JSII_8005_INTERNAL_UNDERSCORE, this._nameOrDeclaration(memberDecl), name);
     }
-    if (!this._hasDocTag(msym, 'internal')) {
+    if (!(await this._hasDocTag(msym, 'internal'))) {
       this._report(JsiiDiagnostic.JSII_8006_UNDERSCORE_INTERNAL, this._nameOrDeclaration(memberDecl), name);
     }
   }
@@ -4434,31 +4553,31 @@ export class Assembler {
    * (`extends` then `implements`, recursively) that documents it. A member with an
    * `@inheritDoc` tag takes it before its own.
    */
-  private _visitMemberDocumentation(msym: any, decl: any): any | undefined {
-    const own = this._visitDocumentation(msym) ?? {};
+  private async _visitMemberDocumentation(msym: any, decl: any): Promise<any | undefined> {
+    const own = (await this._visitDocumentation(msym)) ?? {};
     const ownText = own.summary != null || own.remarks != null;
-    if (ownText && !this._hasInheritDocTag(msym)) {
+    if (ownText && !(await this._hasInheritDocTag(msym))) {
       return own;
     }
     const { SyntaxKind } = this.ts;
     const seen = new Set<unknown>();
-    const inherited = (typeDecl: any): { prop: any; docs: any } | undefined => {
+    const inherited = async (typeDecl: any): Promise<{ prop: any; docs: any } | undefined> => {
       if (typeDecl == null || seen.has(typeDecl)) {
         return undefined;
       }
       seen.add(typeDecl);
       for (const t of this._superTypeNodes(typeDecl)) {
-        const baseType = this.checker.getTypeAtLocation(t);
-        const prop = baseType && this.checker.getPropertyOfType(baseType, msym.name);
+        const baseType = await this.checker.getTypeAtLocation(t);
+        const prop = baseType && (await this.checker.getPropertyOfType(baseType, msym.name));
         if (!prop) {
           continue;
         }
-        const docs = this._visitDocumentation(prop, false);
+        const docs = await this._visitDocumentation(prop, false);
         if (docs?.summary != null || docs?.remarks != null) {
           return { prop, docs };
         }
-        const propDecl = prop.declarations?.[0]?.resolve(this.project);
-        const found = inherited(propDecl?.parent);
+        const propDecl = await prop.declarations?.[0]?.resolve(this.project);
+        const found = await inherited(propDecl?.parent);
         if (found != null) {
           return found;
         }
@@ -4467,7 +4586,7 @@ export class Assembler {
     };
     // Only the summary and remarks are inherited, not the tags.
     // A parameter property is declared in the constructor; its type is the class.
-    const base = inherited(decl?.kind === SyntaxKind.Parameter ? decl.parent?.parent : decl?.parent);
+    const base = await inherited(decl?.kind === SyntaxKind.Parameter ? decl.parent?.parent : decl?.parent);
     if (ownText) {
       return base == null ? own : this._withInheritedDocText(own, base.prop, msym);
     }
@@ -4480,11 +4599,11 @@ export class Assembler {
   }
 
   /** Whether a symbol has an `@inheritDoc` tag, which TypeScript 6 also accepts as `@inheritdoc`. */
-  private _hasInheritDocTag(sym: any): boolean {
+  private async _hasInheritDocTag(sym: any): Promise<boolean> {
     return (
-      this._hasDocTag(sym, 'inheritDoc') ||
-      this._hasDocTag(sym, 'inheritdoc') ||
-      this._inheritDocTagOf(sym)?.tag.reference === ''
+      (await this._hasDocTag(sym, 'inheritDoc')) ||
+      (await this._hasDocTag(sym, 'inheritdoc')) ||
+      (await this._inheritDocTagOf(sym))?.tag.reference === ''
     );
   }
 
@@ -4492,9 +4611,9 @@ export class Assembler {
    * The docs of a member with an `@inheritDoc` tag and a doc of its own. As TypeScript 6 did, its doc comment is the
    * doc comment of the base member, then a line break, then its own.
    */
-  private _withInheritedDocText(own: any, baseSym: any, sym: any): any {
-    const baseText = this._docText(baseSym);
-    const ownText = this._docText(sym);
+  private async _withInheritedDocText(own: any, baseSym: any, sym: any): Promise<any> {
+    const baseText = await this._docText(baseSym);
+    const ownText = await this._docText(sym);
     const { summary, remarks } = this._splitSummary(`${baseText}\n${ownText}`);
     const { summary: _summary, remarks: _remarks, ...tags } = own;
     return { ...(remarks ? { remarks } : {}), summary, ...tags };
@@ -4514,18 +4633,18 @@ export class Assembler {
    * Read ahead, in a few batched requests, the super type members that `_visitMemberDocumentation` looks up for the
    * members without a summary of their own: one level of the type hierarchy per round, until no member is left.
    */
-  private _prefetchInheritedDocs(members: any[]): void {
+  private async _prefetchInheritedDocs(members: any[]): Promise<void> {
     const { SyntaxKind } = this.ts;
     const asked = new Set<string>();
     // A parameter property is declared in the constructor; its type is the class.
-    let todo = members.map((sym) => {
-      const decl = sym.declarations?.[0]?.resolve(this.project);
+    let todo = await mapInOrder(members, async (sym) => {
+      const decl = await sym.declarations?.[0]?.resolve(this.project);
       return { sym, typeDecl: decl?.kind === SyntaxKind.Parameter ? decl.parent?.parent : decl?.parent };
     });
     while (todo.length > 0) {
       const lookups: Array<{ node: any; name: string }> = [];
       for (const { sym, typeDecl } of todo) {
-        if (this._docText(sym) !== '' && !this._hasInheritDocTag(sym)) {
+        if ((await this._docText(sym)) !== '' && !(await this._hasInheritDocTag(sym))) {
           continue;
         }
         for (const node of this._superTypeNodes(typeDecl)) {
@@ -4539,11 +4658,16 @@ export class Assembler {
       if (lookups.length === 0) {
         return;
       }
-      const types: any[] = this.checker.getTypeAtLocation(lookups.map((l) => l.node));
+      const types: any[] = await this.checker.getTypeAtLocation(lookups.map((l) => l.node));
       const argLists = lookups.flatMap((l, i) => (types[i] != null ? [[types[i], l.name]] : []));
-      this.checker.getPropertyOfType.readAhead(argLists);
-      const props = argLists.map(([type, name]) => this.checker.getPropertyOfType(type, name)).filter((p) => p != null);
-      todo = props.map((sym) => ({ sym, typeDecl: sym.declarations?.[0]?.resolve(this.project)?.parent }));
+      await this.checker.getPropertyOfType.readAhead(argLists);
+      const props = (
+        await mapInOrder(argLists, async ([type, name]) => await this.checker.getPropertyOfType(type, name))
+      ).filter((p) => p != null);
+      todo = await mapInOrder(props, async (sym) => ({
+        sym,
+        typeDecl: (await sym.declarations?.[0]?.resolve(this.project))?.parent,
+      }));
     }
   }
 
@@ -4551,13 +4675,13 @@ export class Assembler {
    * A member named like its declaring type.
    * @returns `false` when the member has a prohibited name and is left out of the type model.
    */
-  private _validateMemberName(
+  private async _validateMemberName(
     kind: 'method' | 'property',
     msym: any,
     decl: any,
     jsiiType: any,
     declaringTypeDecl: any,
-  ): boolean {
+  ): Promise<boolean> {
     if (jsiiType.name === Case.pascal(msym.name)) {
       this._report(
         JsiiDiagnostic.JSII_5019_MEMBER_TYPE_NAME_CONFLICT,
@@ -4566,7 +4690,7 @@ export class Assembler {
         msym.name,
         jsiiType,
       ).addRelatedInformationIf(
-        this._diagnosticLocation(this._nameOrDeclaration(declaringTypeDecl)),
+        await this._relatedLocation(this._nameOrDeclaration(declaringTypeDecl)),
         `The declaring ${jsiiType.kind} is introduced here`,
       );
     }
@@ -4578,17 +4702,23 @@ export class Assembler {
     return true;
   }
 
-  private _visitMethod(msym: any, decl: any, isStatic: boolean, jsiiType: any, declaringTypeDecl: any): any {
+  private async _visitMethod(
+    msym: any,
+    decl: any,
+    isStatic: boolean,
+    jsiiType: any,
+    declaringTypeDecl: any,
+  ): Promise<any> {
     const { SyntaxKind } = this.ts;
     if (LOG.isTraceEnabled()) {
       this._traceMember(`Processing method: ${chalk.green(jsiiType.fqn)}#${chalk.cyan(msym.name)}`);
     }
-    const sig = this._signatureOf(decl);
+    const sig = await this._signatureOf(decl);
     if (!sig) {
       this._report(JsiiDiagnostic.JSII_9004_UNABLE_TO_COMPUTE_SIGNATURE, decl, msym.name, jsiiType);
       return undefined;
     }
-    if (!this._validateMemberName('method', msym, decl, jsiiType, declaringTypeDecl)) {
+    if (!(await this._validateMemberName('method', msym, decl, jsiiType, declaringTypeDecl))) {
       return undefined;
     }
     const m: any = { locationInModule: this._locationOf(decl), name: msym.name };
@@ -4605,7 +4735,7 @@ export class Assembler {
       m.protected = true;
     }
     if (sig) {
-      const params = sig.getParameters().map((p: any) => this._visitParameter(p));
+      const params = await mapInOrder(await sig.getParameters(), async (p: any) => this._visitParameter(p));
       if (params.length) {
         m.parameters = params;
       }
@@ -4613,24 +4743,24 @@ export class Assembler {
         m.variadic = true;
       }
       this._verifyConsecutiveOptionals(decl, m.parameters);
-      this._validateReferencedDocParams(msym, decl, m);
+      await this._validateReferencedDocParams(msym, decl, m);
       const opt: { optional?: boolean } = {};
       const retType = this._returnTypeCache.has(sig.id)
         ? this._returnTypeCache.get(sig.id)
-        : this.checker.getReturnTypeOfSignature(sig);
+        : await this.checker.getReturnTypeOfSignature(sig);
       // Promise-returning methods: jsii marks them `async`; `_typeReference` models
       // the resolved type (Promise<string> -> string), like strada.
-      if (retType?.getSymbol?.()?.name === 'Promise') {
+      if ((await retType?.getSymbol?.())?.name === 'Promise') {
         m.async = true;
       }
       this.typeUse = 'return type';
-      const ret = this._typeReference(retType, opt, decl.type, decl.type ?? decl.name);
+      const ret = await this._typeReference(retType, opt, decl.type, decl.type ?? decl.name);
       if (ret) {
         m.returns = opt.optional ? { optional: true, type: ret } : { type: ret };
       }
     }
     this._validatePositionalKeywordConflicts(decl, m.parameters ?? []);
-    const d = this._visitMemberDocumentation(msym, decl);
+    const d = await this._visitMemberDocumentation(msym, decl);
     if (d) {
       m.docs = d;
     }
@@ -4646,8 +4776,10 @@ export class Assembler {
     if (lastParamType == null || !spec.isNamedTypeReference(lastParamType)) {
       return;
     }
-    this._defer(() => {
-      this._checkPeerDependency(lastParamType.fqn, () => this.relatedNodes.get(parameters[parameters.length - 1]));
+    this._defer(async () => {
+      await this._checkPeerDependency(lastParamType.fqn, () =>
+        this.relatedNodes.get(parameters[parameters.length - 1]),
+      );
       const struct = this._dereferenceType(lastParamType.fqn);
       if (struct == null) {
         // A last parameter type that is not found is reported here too, as on main.
@@ -4663,20 +4795,20 @@ export class Assembler {
       }
       const propNames = new Set<string>();
       const seen = new Set<string>();
-      const collect = (iface: spec.InterfaceType) => {
+      const collect = async (iface: spec.InterfaceType) => {
         for (const p of iface.properties ?? []) {
           propNames.add(p.name);
         }
         for (const baseFqn of iface.interfaces ?? []) {
-          this._checkPeerDependency(baseFqn);
+          await this._checkPeerDependency(baseFqn);
           const base = this._dereferenceType(baseFqn);
           if (base != null && spec.isInterfaceType(base) && !seen.has(baseFqn)) {
             seen.add(baseFqn);
-            collect(base);
+            await collect(base);
           }
         }
       };
-      collect(struct);
+      await collect(struct);
       const paramNames = new Set(parameters.slice(0, parameters.length - 1).map((x) => x.name));
       for (const badName of propNames) {
         if (paramNames.has(badName)) {
@@ -4691,7 +4823,7 @@ export class Assembler {
    * each time such a type is looked up, at the node of that look-up (`nodeOf`; none means no location). Duplicates
    * collapse when the diagnostics are de-duplicated.
    */
-  private _checkPeerDependency(fqn: string, nodeOf?: () => any): void {
+  private async _checkPeerDependency(fqn: string, nodeOf?: () => any): Promise<void> {
     const [assm] = fqn.split('.');
     const { projectInfo } = this.options;
     if (
@@ -4701,12 +4833,12 @@ export class Assembler {
     ) {
       return;
     }
-    this._report(JsiiDiagnostic.JSII_0005_MISSING_PEER_DEPENDENCY, nodeOf?.(), assm, fqn);
+    this._report(JsiiDiagnostic.JSII_0005_MISSING_PEER_DEPENDENCY, await nodeOf?.(), assm, fqn);
   }
 
   /** The value declaration of a symbol (a class or an enum has one, an interface does not). */
-  private _valueDeclarationOf(sym: any): any {
-    return sym.valueDeclaration?.resolve?.(this.project);
+  private async _valueDeclarationOf(sym: any): Promise<any> {
+    return await sym.valueDeclaration?.resolve?.(this.project);
   }
 
   /** A type of this assembly or of a dependency, by fqn. */
@@ -4714,28 +4846,34 @@ export class Assembler {
     return this.types[fqn] ?? this.externalTypeByFqn.get(fqn);
   }
 
-  private _visitProperty(psym: any, decl: any, isStatic: boolean, jsiiType: any, declaringTypeDecl: any): any {
+  private async _visitProperty(
+    psym: any,
+    decl: any,
+    isStatic: boolean,
+    jsiiType: any,
+    declaringTypeDecl: any,
+  ): Promise<any> {
     const { SyntaxKind } = this.ts;
     if (LOG.isTraceEnabled()) {
       this._traceMember(`Processing property: ${chalk.green(jsiiType.fqn)}#${chalk.cyan(psym.name)}`);
     }
-    if (!this._validateMemberName('property', psym, decl, jsiiType, declaringTypeDecl)) {
+    if (!(await this._validateMemberName('property', psym, decl, jsiiType, declaringTypeDecl))) {
       return undefined;
     }
     this._warnAboutReservedWords(psym.name, decl);
-    const t = this._typeOfSymbolAt(psym, decl);
+    const t = await this._typeOfSymbolAt(psym, decl);
     const opt: { optional?: boolean } = {};
     this.typeUse = 'property type';
     const p: any = {
       locationInModule: this._locationOf(decl),
       name: psym.name,
-      type: this._typeReference(t, opt, decl.type, decl.type ?? decl.name),
+      type: await this._typeReference(t, opt, decl.type, decl.type ?? decl.name),
     };
     this.relatedNodes.set(p, decl);
     const mods = decl.modifiers ?? [];
     const hasSetter = psym.declarations?.some((h: any) => h.kind === SyntaxKind.SetAccessor);
     if (decl.kind === SyntaxKind.GetAccessor && hasSetter) {
-      this._checkSeparateWriteType(psym, decl, p.type, opt.optional);
+      await this._checkSeparateWriteType(psym, decl, p.type, opt.optional);
     }
     if (
       mods.some((x: any) => x.kind === SyntaxKind.ReadonlyKeyword) ||
@@ -4760,7 +4898,7 @@ export class Assembler {
     if (q != null || opt.optional) {
       p.optional = true;
     }
-    const d = this._visitMemberDocumentation(psym, decl) ?? {};
+    const d = (await this._visitMemberDocumentation(psym, decl)) ?? {};
     if (Object.keys(d).length) {
       p.docs = d;
     }
@@ -4771,17 +4909,23 @@ export class Assembler {
    * Report JSII_1005 when a setter's value type (or optionality) differs from the type of its getter. The setter
    * type is converted like any other type reference, so it reports its own diagnostics too.
    */
-  private _checkSeparateWriteType(psym: any, getterDecl: any, getterType: any, getterOptional?: boolean): void {
+  private async _checkSeparateWriteType(
+    psym: any,
+    getterDecl: any,
+    getterType: any,
+    getterOptional?: boolean,
+  ): Promise<void> {
     for (const handle of psym.declarations ?? []) {
-      const setterDecl = handle.kind === this.ts.SyntaxKind.SetAccessor ? handle.resolve(this.project) : undefined;
+      const setterDecl =
+        handle.kind === this.ts.SyntaxKind.SetAccessor ? await handle.resolve(this.project) : undefined;
       const valueTypeNode = setterDecl?.parameters?.[0]?.type;
       if (valueTypeNode == null) {
         continue;
       }
       const opt: { optional?: boolean } = {};
       this.typeUse = 'parameter type';
-      const valueType = this._typeReference(
-        this.checker.getTypeFromTypeNode(valueTypeNode),
+      const valueType = await this._typeReference(
+        await this.checker.getTypeFromTypeNode(valueTypeNode),
         opt,
         valueTypeNode,
         valueTypeNode,
@@ -4791,23 +4935,23 @@ export class Assembler {
         spec.describeTypeReference(getterType) !== spec.describeTypeReference(valueType)
       ) {
         this._report(JsiiDiagnostic.JSII_1005_SEPARATE_WRITE_TYPE, valueTypeNode).addRelatedInformationIf(
-          this._diagnosticLocation(getterDecl.type ?? getterDecl.name),
+          await this._relatedLocation(getterDecl.type ?? getterDecl.name),
           'The getter signature is declared here',
         );
       }
     }
   }
 
-  private _visitParameter(prm: any): any {
+  private async _visitParameter(prm: any): Promise<any> {
     if (LOG.isTraceEnabled()) {
       this._traceMember(`Processing parameter: ${chalk.cyan(prm.name)}`);
     }
-    const decl = prm.declarations?.[0]?.resolve(this.project);
+    const decl = await prm.declarations?.[0]?.resolve(this.project);
     this._warnAboutReservedWords(prm.name, decl);
-    const t = decl ? this._typeOfSymbolAt(prm, decl) : undefined;
+    const t = decl ? await this._typeOfSymbolAt(prm, decl) : undefined;
     const opt: { optional?: boolean } = {};
     this.typeUse = 'parameter type';
-    const p: any = { name: prm.name, type: this._typeReference(t, opt, decl?.type, decl?.type ?? decl?.name) };
+    const p: any = { name: prm.name, type: await this._typeReference(t, opt, decl?.type, decl?.type ?? decl?.name) };
     this.relatedNodes.set(p, decl);
     if (decl?.dotDotDotToken) {
       p.variadic = true;
@@ -4819,14 +4963,14 @@ export class Assembler {
     // constructor parameter with neither takes the docs of a same-named property of a super type.
     if ((this._leadingDoc(decl)?.tags.length ?? 0) > 0) {
       // A parameter's own doc tags are checked too (JSII7999, JSII7001).
-      this._visitDocumentation(prm);
+      await this._visitDocumentation(prm);
     }
-    let comments: string | undefined = this._docText(prm);
+    let comments: string | undefined = await this._docText(prm);
     if (comments === '' && decl != null) {
-      comments = this._inheritedParamTagText(decl) ?? '';
+      comments = (await this._inheritedParamTagText(decl)) ?? '';
     }
     if (comments === '' && decl?.parent?.kind === this.ts.SyntaxKind.Constructor) {
-      comments = this._inheritedCtorParamDoc(prm, decl);
+      comments = await this._inheritedCtorParamDoc(prm, decl);
     }
     if (comments) {
       const { summary, remarks } = this._splitSummary(comments);
@@ -4851,7 +4995,7 @@ export class Assembler {
    * stops at the first super type owning such a property even when its docs
    * are empty. Method parameters have no such fallback.
    */
-  private _inheritedCtorParamDoc(prm: any, paramDecl: any): string | undefined {
+  private async _inheritedCtorParamDoc(prm: any, paramDecl: any): Promise<string | undefined> {
     return this._inheritedPropDocFromBases(paramDecl.parent?.parent, prm.name, new Set());
   }
 
@@ -4863,13 +5007,17 @@ export class Assembler {
    * property is itself recursive: a class element with no own JSDoc inherits
    * from ITS super types (e.g. a getter overriding an interface property).
    */
-  private _inheritedPropDocFromBases(classOrIfaceDecl: any, name: string, seen: Set<string>): string | undefined {
+  private async _inheritedPropDocFromBases(
+    classOrIfaceDecl: any,
+    name: string,
+    seen: Set<string>,
+  ): Promise<string | undefined> {
     for (const h of classOrIfaceDecl?.heritageClauses ?? []) {
       for (const t of h.types ?? []) {
-        const s = this._heritageBaseSymbol(t);
-        const baseDecl = s?.declarations?.[0]?.resolve(this.project);
-        const baseType = baseDecl ? this.checker.getTypeAtLocation(baseDecl) : undefined;
-        const psym = baseType ? this.checker.getPropertyOfType(baseType, name) : undefined;
+        const s = await this._heritageBaseSymbol(t);
+        const baseDecl = await s?.declarations?.[0]?.resolve(this.project);
+        const baseType = baseDecl ? await this.checker.getTypeAtLocation(baseDecl) : undefined;
+        const psym = baseType ? await this.checker.getPropertyOfType(baseType, name) : undefined;
         if (psym) {
           return this._symbolDocTextFromSource(psym, seen);
         }
@@ -4882,7 +5030,7 @@ export class Assembler {
    * Documentation text of a member symbol: its own doc comment, or else the docs
    * of the same-named member of the owner's super types.
    */
-  private _symbolDocTextFromSource(psym: any, seen: Set<string>): string | undefined {
+  private async _symbolDocTextFromSource(psym: any, seen: Set<string>): Promise<string | undefined> {
     const { SyntaxKind } = this.ts;
     const d0 = psym.declarations?.[0];
     const key = `${d0?.path}:${d0?.index}`;
@@ -4890,11 +5038,11 @@ export class Assembler {
       return undefined;
     }
     seen.add(key);
-    const pd = d0.resolve(this.project);
+    const pd = await d0.resolve(this.project);
     if (!pd) {
       return undefined;
     }
-    const own = this._declarationDocText(d0);
+    const own = await this._declarationDocText(d0);
     if (own !== '') {
       return own;
     }
@@ -4906,7 +5054,7 @@ export class Assembler {
   // type references (strada: _typeReference / _optionalValue)
   // -------------------------------------------------------------------------
 
-  private _unionNodeOf(typeNode: any): any {
+  private async _unionNodeOf(typeNode: any): Promise<any> {
     const { SyntaxKind } = this.ts;
     if (!typeNode) {
       return undefined;
@@ -4915,9 +5063,9 @@ export class Assembler {
       return typeNode;
     }
     if (typeNode.kind === SyntaxKind.TypeReference) {
-      const s0 = this._symbolAtNodeSafe(typeNode.typeName) ?? this._aliasSymbolAt(typeNode);
-      const s = s0 ? this._resolveAlias(s0) : undefined;
-      const d = s?.declarations?.[0]?.resolve(this.project);
+      const s0 = (await this._symbolAtNodeSafe(typeNode.typeName)) ?? (await this._aliasSymbolAt(typeNode));
+      const s = s0 ? await this._resolveAlias(s0) : undefined;
+      const d = await s?.declarations?.[0]?.resolve(this.project);
       if (d?.kind === SyntaxKind.TypeAliasDeclaration && d.type?.kind === SyntaxKind.UnionType) {
         return d.type;
       }
@@ -4932,12 +5080,12 @@ export class Assembler {
    * from a `lib.*.d.ts`) is resolved client-side after the global Array type is
    * fetched once. Verified to produce identical `.jsii` vs `checker.isArrayType`.
    */
-  private _isArrayType(type: any): boolean {
+  private async _isArrayType(type: any): Promise<boolean> {
     if (typeof type.isTypeReference !== 'function' || !type.isTypeReference()) {
       return false;
     }
-    const target = type.getTarget?.() ?? type;
-    const tsym = target?.getSymbol?.();
+    const target = (await type.getTarget?.()) ?? type;
+    const tsym = await target?.getSymbol?.();
     const name = tsym?.name;
     if (name !== 'Array' && name !== 'ReadonlyArray') {
       return false;
@@ -4957,14 +5105,19 @@ export class Assembler {
    * `typeNode` is the syntax of the type, which gives the order of union members. `declaration` is the node that jsii
    * diagnostics about the type point at: the type node of the member, or its name.
    */
-  private _typeReference(type: any, optionalOut?: { optional?: boolean }, typeNode?: any, declaration?: any): any {
+  private async _typeReference(
+    type: any,
+    optionalOut?: { optional?: boolean },
+    typeNode?: any,
+    declaration?: any,
+  ): Promise<any> {
     const { TypeFlags } = this.ts;
     if (!type) {
       return { primitive: 'any' };
     }
     const f = type.flags;
     if (f & TypeFlags.EnumLike) {
-      const enumRef = this._enumTypeReference(type);
+      const enumRef = await this._enumTypeReference(type);
       if (enumRef != null) {
         return enumRef;
       }
@@ -4991,16 +5144,16 @@ export class Assembler {
       this._report(JsiiDiagnostic.JSII_1007_NEVER_TYPE, declaration);
       return { primitive: 'any' };
     }
-    const sym = type.getSymbol();
+    const sym = await type.getSymbol();
     if (!sym) {
       return this._symbolLessTypeReference(type, declaration);
     }
-    if (this._isArrayType(type)) {
+    if (await this._isArrayType(type)) {
       return this._arrayTypeReference(type, declaration);
     }
     if (sym.name === '__type') {
-      return this._withTypeUse('map element type', () => ({
-        collection: { elementtype: this._mapElementType(type, sym, declaration), kind: 'map' },
+      return this._withTypeUse('map element type', async () => ({
+        collection: { elementtype: await this._mapElementType(type, sym, declaration), kind: 'map' },
       }));
     }
     if (sym.name === 'Promise') {
@@ -5014,10 +5167,10 @@ export class Assembler {
   }
 
   /** The reference of an enum type, or of an enum member's type through its enum. `undefined` when it is neither. */
-  private _enumTypeReference(type: any): spec.NamedTypeReference | undefined {
-    const s = type.getSymbol();
-    for (const enumSym of s ? [s, s.getParent()] : []) {
-      const fqn = enumSym && this._jsiiFqnOf(enumSym);
+  private async _enumTypeReference(type: any): Promise<spec.NamedTypeReference | undefined> {
+    const s = await type.getSymbol();
+    for (const enumSym of s ? [s, await s.getParent()] : []) {
+      const fqn = enumSym && (await this._jsiiFqnOf(enumSym));
       if (fqn) {
         return { fqn };
       }
@@ -5026,14 +5179,14 @@ export class Assembler {
   }
 
   /** The fqn of a type of this assembly, or of a dependency. A dependency's type must come from a peer dependency. */
-  private _jsiiFqnOf(sym: any): string | undefined {
+  private async _jsiiFqnOf(sym: any): Promise<string | undefined> {
     const ownFqn = this.typeFqnBySymbolId.get(sym.id) ?? this.strippedFqnBySymbolId.get(sym.id);
     if (ownFqn) {
       return ownFqn;
     }
-    const externalFqn = this._externalFqnOf(sym);
+    const externalFqn = await this._externalFqnOf(sym);
     if (externalFqn) {
-      this._checkPeerDependency(externalFqn, () => this._valueDeclarationOf(sym));
+      await this._checkPeerDependency(externalFqn, async () => this._valueDeclarationOf(sym));
     }
     return externalFqn;
   }
@@ -5042,22 +5195,22 @@ export class Assembler {
    * The reference of a type without a symbol. An object type is `json`, and `Symbol` and `BigInt` are named after
    * their global types. Anything else, such as `null` or `undefined`, cannot be modeled.
    */
-  private _symbolLessTypeReference(type: any, declaration: any): any {
+  private async _symbolLessTypeReference(type: any, declaration: any): Promise<any> {
     const { TypeFlags } = this.ts;
     if (type.flags & TypeFlags.Object) {
       return { primitive: 'json' };
     }
     if (type.flags & (TypeFlags.ESSymbolLike | TypeFlags.BigIntLike)) {
-      const apparent = this.checker.getApparentType(type);
-      return { fqn: this._unregisteredTypeFqn(apparent, apparent.getSymbol(), declaration) };
+      const apparent = await this.checker.getApparentType(type);
+      return { fqn: await this._unregisteredTypeFqn(apparent, await apparent.getSymbol(), declaration) };
     }
     this._report(JsiiDiagnostic.JSII_1001_TYPE_HAS_NO_SYMBOL, declaration);
     return { primitive: 'any' };
   }
 
   /** The reference of an array type. An array inside an intersection has the intersection as a second type argument. */
-  private _arrayTypeReference(type: any, declaration: any): any {
-    const args = type.isTypeReference() ? this.checker.getTypeArguments(type) : [];
+  private async _arrayTypeReference(type: any, declaration: any): Promise<any> {
+    const args = type.isTypeReference() ? await this.checker.getTypeArguments(type) : [];
     if (args.length !== 1) {
       this._report(
         JsiiDiagnostic.JSII_1003_UNSUPPORTED_TYPE,
@@ -5066,14 +5219,14 @@ export class Assembler {
       );
       return { collection: { elementtype: { primitive: 'any' }, kind: 'array' } };
     }
-    return this._withTypeUse('list element type', () => ({
-      collection: { elementtype: this._plainTypeReference(args[0], declaration), kind: 'array' },
+    return this._withTypeUse('list element type', async () => ({
+      collection: { elementtype: await this._plainTypeReference(args[0], declaration), kind: 'array' },
     }));
   }
 
   /** A `Promise<T>` is the reference of `T`. */
-  private _promiseTypeReference(type: any, typeNode: any, declaration: any): any {
-    const args = type.isTypeReference() ? this.checker.getTypeArguments(type) : [];
+  private async _promiseTypeReference(type: any, typeNode: any, declaration: any): Promise<any> {
+    const args = type.isTypeReference() ? await this.checker.getTypeArguments(type) : [];
     if (args.length !== 1) {
       this._report(JsiiDiagnostic.JSII_1002_UNSPECIFIED_PROMISE, declaration);
       return { primitive: 'any' };
@@ -5083,11 +5236,11 @@ export class Assembler {
   }
 
   /** Run `make` with `typeUse` set to `use`, which diagnostics name as the place of the type. */
-  private _withTypeUse<T>(use: string, make: () => T): T {
+  private async _withTypeUse<T>(use: string, make: () => T): Promise<T> {
     const outer = this.typeUse;
     this.typeUse = use;
     try {
-      return make();
+      return await make();
     } finally {
       this.typeUse = outer;
     }
@@ -5097,22 +5250,22 @@ export class Assembler {
    * The reference of a named type: a jsii type of this assembly or a dependency, or else a type jsii cannot use, which
    * is reported. A type parameter was already reported as JSII1006.
    */
-  private _namedTypeReference(type: any, sym: any, declaration: any): any {
-    const target = type.isTypeReference() ? type.getTarget() : type;
-    const tsym = target.getSymbol() ?? sym;
-    const fqn = this._jsiiFqnOf(tsym);
+  private async _namedTypeReference(type: any, sym: any, declaration: any): Promise<any> {
+    const target = type.isTypeReference() ? await type.getTarget() : type;
+    const tsym = (await target.getSymbol()) ?? sym;
+    const fqn = await this._jsiiFqnOf(tsym);
     if (fqn) {
       return { fqn };
     }
     if ((tsym.flags & this.ts.SymbolFlags.TypeParameter) === 0) {
-      return { fqn: this._unregisteredTypeFqn(type, tsym, declaration) };
+      return { fqn: await this._unregisteredTypeFqn(type, tsym, declaration) };
     }
     // shortcut: jsii on TypeScript 6 models the apparent type (the constraint); this keeps the previous approximation.
-    const indexInfos = this.checker.getIndexInfosOfType(type);
+    const indexInfos = await this.checker.getIndexInfosOfType(type);
     if (indexInfos.length) {
       return {
         collection: {
-          elementtype: this._typeReference(indexInfos[0].valueType, undefined, undefined, declaration),
+          elementtype: await this._typeReference(indexInfos[0].valueType, undefined, undefined, declaration),
           kind: 'map',
         },
       };
@@ -5126,30 +5279,30 @@ export class Assembler {
    * dependency's assembly) and returns the fqn main writes. Only reached for such types, so the requests it makes
    * (the type's fully qualified name) are not made for valid code.
    */
-  private _unregisteredTypeFqn(type: any, sym: any, declaration: any): string {
+  private async _unregisteredTypeFqn(type: any, sym: any, declaration: any): Promise<string> {
     const typeHandle = sym.valueDeclaration ?? sym.declarations?.[0];
-    const typeDecl = typeHandle?.resolve(this.project);
-    const related = (d: JsiiDiagnostic) =>
-      d.addRelatedInformationIf(this._diagnosticLocation(typeDecl), 'The referenced type is declared here');
-    const reportInternal = () => {
+    const typeDecl = await typeHandle?.resolve(this.project);
+    const related = async (d: JsiiDiagnostic) =>
+      d.addRelatedInformationIf(await this._relatedLocation(typeDecl), 'The referenced type is declared here');
+    const reportInternal = async () => {
       const isThisType =
-        this.checker.typeToTypeNode(type, declaration?.parent, 0)?.kind === this.ts.SyntaxKind.ThisKeyword;
-      related(
+        (await this.checker.typeToTypeNode(type, declaration?.parent, 0))?.kind === this.ts.SyntaxKind.ThisKeyword;
+      await related(
         this._report(JsiiDiagnostic.JSII_3001_EXPOSED_INTERNAL_TYPE, declaration, sym.name, isThisType, this.typeUse),
       );
     };
     let hasError = false;
-    if (this._isPrivateType(sym) || this._isInternal(sym)) {
-      reportInternal();
+    if ((await this._isPrivateType(sym)) || (await this._isInternal(sym))) {
+      await reportInternal();
       hasError = true;
     }
     const tsName: string = this.exportedSymIds.has(sym.id)
-      ? this._fullyQualifiedName(sym)
-      : this.checker.getFullyQualifiedName(sym);
+      ? await this._fullyQualifiedName(sym)
+      : await this.checker.getFullyQualifiedName(sym);
     const groups = /^"([^"]+)"\.(.*)$/.exec(tsName);
     if (!groups) {
       if (!hasError) {
-        reportInternal();
+        await reportInternal();
       }
       return tsName;
     }
@@ -5157,7 +5310,7 @@ export class Assembler {
     const pkg = this._findPackageInfo(modulePath);
     if (!pkg) {
       if (!hasError) {
-        related(this._report(JsiiDiagnostic.JSII_9003_UNRESOLVEABLE_MODULE, declaration, modulePath));
+        await related(this._report(JsiiDiagnostic.JSII_9003_UNRESOLVEABLE_MODULE, declaration, modulePath));
       }
       return `unknown.${typeName}`;
     }
@@ -5171,11 +5324,11 @@ export class Assembler {
     }
     // As in main, the type is looked up in the dependency's assembly at its value declaration (an interface has none):
     // JSII0005 when the dependency is not a peer dependency, then JSII9002 since the type is not there.
-    const valueDecl = this._valueDeclarationOf(sym);
-    this._checkPeerDependency(fallbackFqn, () => valueDecl);
+    const valueDecl = await this._valueDeclarationOf(sym);
+    await this._checkPeerDependency(fallbackFqn, () => valueDecl);
     this._report(JsiiDiagnostic.JSII_9002_UNRESOLVEABLE_TYPE, valueDecl, fallbackFqn);
     if (!hasError) {
-      related(
+      await related(
         this._report(
           JsiiDiagnostic.JSII_3002_USE_OF_UNEXPORTED_FOREIGN_TYPE,
           declaration,
@@ -5189,15 +5342,15 @@ export class Assembler {
   }
 
   /** Whether a type is hidden: private (see `_isPrivateType`), `@internal`, underscored or `@jsii ignore`d. */
-  private _isHiddenType(sym: any): boolean {
-    return this._isPrivateType(sym) || this._isInternal(sym);
+  private async _isHiddenType(sym: any): Promise<boolean> {
+    return (await this._isPrivateType(sym)) || (await this._isInternal(sym));
   }
 
   /**
    * Whether a symbol is private: a `#name`, a type declaration without an `export` modifier (or in an exported ambient
    * module), or a `private` member.
    */
-  private _isPrivateType(sym: any): boolean {
+  private async _isPrivateType(sym: any): Promise<boolean> {
     const { SyntaxKind } = this.ts;
     if (sym.name.startsWith('#')) {
       return true;
@@ -5209,17 +5362,17 @@ export class Assembler {
     const hasModifier = (node: any, kind: number) => (node?.modifiers ?? []).some((m: any) => m.kind === kind);
     const valueDecl = sym.valueDeclaration;
     if (!sym.name.startsWith('__') && (valueDecl == null || typeKinds.includes(valueDecl.kind))) {
-      return !(sym.declarations ?? []).some((handle: any) => {
-        const decl = handle.resolve(this.project);
+      return !(await someInOrder(sym.declarations ?? [], async (handle: any) => {
+        const decl = await handle.resolve(this.project);
         if (hasModifier(decl, SyntaxKind.ExportKeyword)) {
           return true;
         }
         // Nested classes from project references: an exported ambient module
         const moduleDecl = decl?.parent?.kind === SyntaxKind.ModuleBlock ? decl.parent.parent : undefined;
         return hasModifier(moduleDecl, SyntaxKind.DeclareKeyword) && hasModifier(moduleDecl, SyntaxKind.ExportKeyword);
-      });
+      }));
     }
-    const decl = (valueDecl ?? sym.declarations?.[0])?.resolve(this.project);
+    const decl = await (valueDecl ?? sym.declarations?.[0])?.resolve(this.project);
     return hasModifier(decl, SyntaxKind.PrivateKeyword);
   }
 
@@ -5244,9 +5397,9 @@ export class Assembler {
    * The jsii type reference for a type where jsii expects a plain one (array and map elements, the type of a
    * promise), so `undefined` in it is a JSII_3999 error rather than an optional value.
    */
-  private _plainTypeReference(type: any, declaration: any, typeNode?: any): any {
+  private async _plainTypeReference(type: any, declaration: any, typeNode?: any): Promise<any> {
     const opt: { optional?: boolean } = {};
-    const ref = this._typeReference(type, opt, typeNode, declaration);
+    const ref = await this._typeReference(type, opt, typeNode, declaration);
     if (opt.optional) {
       this._report(
         JsiiDiagnostic.JSII_3999_INCOHERENT_TYPE_MODEL,
@@ -5261,33 +5414,38 @@ export class Assembler {
    * The element type of an anonymous object type modeled as a map: its string index type, or
    * the value type of a lone template-literal index signature. Anything else is a JSII_1003 error.
    */
-  private _mapElementType(type: any, sym: any, declaration: any): any {
+  private async _mapElementType(type: any, sym: any, declaration: any): Promise<any> {
     const { SyntaxKind } = this.ts;
-    const stringIndexType = type.getStringIndexType();
+    const stringIndexType = await type.getStringIndexType();
     if (stringIndexType) {
       return this._plainTypeReference(stringIndexType, declaration);
     }
-    const typeDecl = sym.declarations?.[0]?.resolve(this.project);
+    const typeDecl = await sym.declarations?.[0]?.resolve(this.project);
     const member =
       typeDecl?.kind === SyntaxKind.TypeLiteral && typeDecl.members.length === 1 ? typeDecl.members[0] : undefined;
     if (
       member?.kind === SyntaxKind.IndexSignature &&
       member.parameters[0]?.type?.kind === SyntaxKind.TemplateLiteralType
     ) {
-      return this._plainTypeReference(this.checker.getTypeFromTypeNode(member.type), member.type, member.type);
+      return this._plainTypeReference(await this.checker.getTypeFromTypeNode(member.type), member.type, member.type);
     }
     this._report(JsiiDiagnostic.JSII_1003_UNSUPPORTED_TYPE, declaration, 'Only string-indexed map types are supported');
     return { primitive: 'any' };
   }
 
-  private _unionTypeReference(type: any, optionalOut?: { optional?: boolean }, typeNode?: any, declaration?: any): any {
+  private async _unionTypeReference(
+    type: any,
+    optionalOut?: { optional?: boolean },
+    typeNode?: any,
+    declaration?: any,
+  ): Promise<any> {
     const { TypeFlags } = this.ts;
-    const all = type.getTypes();
+    const all = await type.getTypes();
     const parts = all.filter((t: any) => !(t.flags & (TypeFlags.Undefined | TypeFlags.Null)));
     if (optionalOut && parts.length !== all.length) {
       optionalOut.optional = true;
     }
-    const un = this._unionNodeOf(typeNode);
+    const un = await this._unionNodeOf(typeNode);
     if (un) {
       const refs: any[] = [];
       const seen = new Set<string>();
@@ -5309,8 +5467,11 @@ export class Assembler {
       };
       // The types of all members of the union, in one request unless `_prefetchUnionMemberTypes` read them already.
       const memberNodes: any[] = [...un.types];
-      this.checker.getTypeFromTypeNode.readAhead(memberNodes.map((tn) => [tn]));
-      const memberTypes: any[] = memberNodes.map((tn) => this.checker.getTypeFromTypeNode(tn));
+      await this.checker.getTypeFromTypeNode.readAhead(memberNodes.map((tn) => [tn]));
+      const memberTypes: any[] = await mapInOrder(
+        memberNodes,
+        async (tn) => await this.checker.getTypeFromTypeNode(tn),
+      );
       for (const [i, tn] of memberNodes.entries()) {
         const tt = memberTypes[i];
         if (tt && tt.flags & (TypeFlags.Undefined | TypeFlags.Null)) {
@@ -5319,7 +5480,7 @@ export class Assembler {
           }
           continue;
         }
-        pushFlat(this._typeReference(tt, optionalOut, tn, declaration));
+        pushFlat(await this._typeReference(tt, optionalOut, tn, declaration));
       }
       if (refs.length === 1) {
         return refs[0];
@@ -5331,7 +5492,7 @@ export class Assembler {
     const refs: any[] = [];
     const seen = new Set<string>();
     for (const p of parts) {
-      const r = this._typeReference(p, optionalOut, undefined, declaration);
+      const r = await this._typeReference(p, optionalOut, undefined, declaration);
       const key = JSON.stringify(r);
       if (r && !seen.has(key)) {
         seen.add(key);
@@ -5350,12 +5511,12 @@ export class Assembler {
    * strada's `type.isIntersection()` branch: each constituent is turned into a
    * type reference, deduplicated.
    */
-  private _intersectionTypeReference(type: any, declaration?: any): any {
+  private async _intersectionTypeReference(type: any, declaration?: any): Promise<any> {
     const refs: any[] = [];
     const seen = new Set<string>();
     // The types of the apparent type of the intersection, which carry the intersection as `this` type argument.
-    for (const t of this.checker.getApparentType(type).getTypes()) {
-      const r = this._typeReference(t, undefined, undefined, declaration);
+    for (const t of await (await this.checker.getApparentType(type)).getTypes()) {
+      const r = await this._typeReference(t, undefined, undefined, declaration);
       if (!r) {
         continue;
       }
@@ -5471,37 +5632,37 @@ export class Assembler {
    * and method parameters are inputs; properties and method return types are outputs, and so are the properties of
    * the structs they reference.
    */
-  private _validateTypesAgainstPositions(): void {
+  private async _validateTypesAgainstPositions(): Promise<void> {
     const validatedFqns = { in: new Set<string>(), out: new Set<string>() };
-    const validateRefFor = (dir: 'in' | 'out', typeRef: spec.TypeReference, reason: string): void => {
-      visitTypeReference(typeRef, {
-        named: (ref) => {
+    const validateRefFor = async (dir: 'in' | 'out', typeRef: spec.TypeReference, reason: string): Promise<void> => {
+      await visitTypeReference<Promise<void>>(typeRef, {
+        named: async (ref) => {
           // Named types are only validated once for every direction
           if (validatedFqns[dir].has(ref.fqn)) {
             return;
           }
           validatedFqns[dir].add(ref.fqn);
-          this._checkPeerDependency(ref.fqn);
+          await this._checkPeerDependency(ref.fqn);
           const type = this._dereferenceType(ref.fqn);
           if (type != null && isDataType(type)) {
             for (const prop of type.properties ?? []) {
-              validateRefFor(dir, prop.type, `type of property ${type.name}.${prop.name}, ${reason}`);
+              await validateRefFor(dir, prop.type, `type of property ${type.name}.${prop.name}, ${reason}`);
             }
           }
         },
-        primitive: () => {},
-        collection: (ref) => validateRefFor(dir, ref.collection.elementtype, reason),
-        union: (ref) => {
+        primitive: async () => {},
+        collection: async (ref) => validateRefFor(dir, ref.collection.elementtype, reason),
+        union: async (ref) => {
           for (const t of ref.union.types) {
-            validateRefFor(dir, t, reason);
+            await validateRefFor(dir, t, reason);
           }
         },
-        intersection: (ref) => {
+        intersection: async (ref) => {
           if (dir === 'out') {
             this._diagnostics.push(JsiiDiagnostic.JSII_1009_INTERSECTION_ONLY_INPUT.createDetached(reason));
           }
           for (const t of ref.intersection.types) {
-            validateRefFor(dir, t, reason);
+            await validateRefFor(dir, t, reason);
           }
         },
       });
@@ -5510,19 +5671,19 @@ export class Assembler {
     for (const type of Object.values(this.types)) {
       if (spec.isClassType(type)) {
         for (const ctorParam of type.initializer?.parameters ?? []) {
-          validateRefFor('in', ctorParam.type, `a constructor parameter of ${type.name}`);
+          await validateRefFor('in', ctorParam.type, `a constructor parameter of ${type.name}`);
         }
       }
       if (spec.isClassType(type) || isBehavioralInterfaceType(type)) {
         for (const property of type.properties ?? []) {
-          validateRefFor('out', property.type, `type of property ${type.name}.${property.name}`);
+          await validateRefFor('out', property.type, `type of property ${type.name}.${property.name}`);
         }
         for (const method of type.methods ?? []) {
           for (const param of method.parameters ?? []) {
-            validateRefFor('in', param.type, `a parameter of method ${type.name}.${method.name}()`);
+            await validateRefFor('in', param.type, `a parameter of method ${type.name}.${method.name}()`);
           }
           if (method.returns) {
-            validateRefFor('out', method.returns.type, `return type of method ${type.name}.${method.name}()`);
+            await validateRefFor('out', method.returns.type, `return type of method ${type.name}.${method.name}()`);
           }
         }
       }
@@ -5536,9 +5697,9 @@ export class Assembler {
   /**
    * Every `@param` of a method's docs must name one of its parameters (JSII7000).
    */
-  private _validateReferencedDocParams(msym: any, decl: any, method: spec.Method): void {
+  private async _validateReferencedDocParams(msym: any, decl: any, method: spec.Method): Promise<void> {
     const actualNames = new Set((method.parameters ?? []).map((p) => p.name));
-    for (const tag of this._docTags(msym)) {
+    for (const tag of await this._docTags(msym)) {
       if (tag.name !== 'param') {
         continue;
       }
@@ -5567,10 +5728,13 @@ export class Assembler {
    * `diagnose`: report the problems of the docs (JSII7999, JSII7001), which is wanted for the symbol being visited
    * but not when its docs are only read for documentation inheritance.
    */
-  private _visitDocumentation(sym: any, diagnose = true): any | undefined {
+  private async _visitDocumentation(sym: any, diagnose = true): Promise<any | undefined> {
     // With `{@inheritDoc X}`, the text of X comes first, as with the `@inheritDoc` tag.
-    const inheritedFrom = this._inheritDocChain(sym, diagnose);
-    const text = [...inheritedFrom.map((from) => this._docText(from)).reverse(), this._docText(sym)]
+    const inheritedFrom = await this._inheritDocChain(sym, diagnose);
+    const text = [
+      ...(await mapInOrder(inheritedFrom, async (from) => this._docText(from))).reverse(),
+      await this._docText(sym),
+    ]
       .filter((part) => part !== '')
       .join('\n');
     const docs: any = {};
@@ -5581,22 +5745,24 @@ export class Assembler {
       }
       docs.summary = summary;
     }
-    const tagValues = docTagValues(this._docTags(sym));
+    const tagValues = docTagValues(await this._docTags(sym));
     // `@struct` is a hint for the datatype detection, not documentation.
     if (takeTag(tagValues, 'struct') !== undefined && diagnose) {
-      this._checkStructHint(sym);
+      await this._checkStructHint(sym);
     }
     if (diagnose) {
-      this._checkStructDirective(sym);
+      await this._checkStructDirective(sym);
     }
     const docDiagnostics = readDocTags(docs, tagValues);
     const inheritedReturns =
-      docs.returns == null ? inheritedFrom.map((from) => this._returnsTag(from)).find(Boolean) : undefined;
+      docs.returns == null
+        ? (await mapInOrder(inheritedFrom, async (from) => this._returnsTag(from))).find(Boolean)
+        : undefined;
     if (inheritedReturns != null) {
       docs.returns = inheritedReturns;
     }
     if (diagnose && docDiagnostics.length > 0) {
-      const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
+      const decl = await (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
       for (const message of docDiagnostics) {
         this._report(JsiiDiagnostic.JSII_7999_DOCUMENTATION_ERROR, decl, message);
       }
@@ -5615,12 +5781,14 @@ export class Assembler {
    * JSII7001 when `@struct` is on a declaration that is not an interface: once at the hint of each overload or merged
    * declaration that has one, or at the primary declaration when the hint is on none of them.
    */
-  private _checkStructHint(sym: any): void {
-    const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
+  private async _checkStructHint(sym: any): Promise<void> {
+    const decl = await (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
     if (decl == null || decl.kind === this.ts.SyntaxKind.InterfaceDeclaration) {
       return;
     }
-    const annotated = declarationsOf(sym, decl, this.project).filter((d) => this._docTagNode(d, 'struct') != null);
+    const annotated = (await declarationsOf(sym, decl, this.project)).filter(
+      (d) => this._docTagNode(d, 'struct') != null,
+    );
     for (const d of annotated.length > 0 ? annotated : [decl]) {
       this._report(
         JsiiDiagnostic.JSII_7001_ILLEGAL_HINT,
@@ -5628,7 +5796,7 @@ export class Assembler {
         'struct',
         'interfaces with only readonly properties',
       ).addRelatedInformationIf(
-        this._diagnosticLocation(this._nameOrDeclaration(d)),
+        await this._relatedLocation(this._nameOrDeclaration(d)),
         'The annotated declaration is here',
       );
     }
@@ -5639,15 +5807,15 @@ export class Assembler {
    * overload or merged declaration that has one. On an interface, the directive works like the `@struct` hint (see
    * `_visitInterface`). Reading the directives of every declaration also reports their unknown directives (JSII2999).
    */
-  private _checkStructDirective(sym: any): void {
-    if (!this._hasDocTag(sym, 'jsii')) {
+  private async _checkStructDirective(sym: any): Promise<void> {
+    if (!(await this._hasDocTag(sym, 'jsii'))) {
       return;
     }
-    const decl = (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
+    const decl = await (sym.valueDeclaration ?? sym.declarations?.[0])?.resolve(this.project);
     if (decl == null) {
       return;
     }
-    for (const d of declarationsOf(sym, decl, this.project)) {
+    for (const d of await declarationsOf(sym, decl, this.project)) {
       const directive = this._structDirectiveNode(d);
       if (directive != null && decl.kind !== this.ts.SyntaxKind.InterfaceDeclaration) {
         this._report(
@@ -5656,7 +5824,7 @@ export class Assembler {
           'jsii struct',
           'interfaces with only readonly properties',
         ).addRelatedInformationIf(
-          this._diagnosticLocation(this._nameOrDeclaration(d)),
+          await this._relatedLocation(this._nameOrDeclaration(d)),
           'The annotated declaration is here',
         );
       }
@@ -5760,16 +5928,22 @@ export class Assembler {
       return undefined;
     }
     const start: number = node.getStart(sf);
-    const program = this.program;
     return {
       file: new DiagnosticLocationFile(sf.fileName, sourceTextOf(sf)),
       start,
       length: node.end - start,
-      // Asked only for related information, so a diagnostic without any makes no request.
-      get isDefaultLibrary() {
-        return program.isSourceFileDefaultLibrary(sf) as boolean;
-      },
     };
+  }
+
+  /** The location of `node` for related information, which leaves out the TypeScript standard library. */
+  private async _relatedLocation(node: any | undefined): Promise<DiagnosticLocation | undefined> {
+    const location = this._diagnosticLocation(node);
+    if (location == null) {
+      return undefined;
+    }
+    // Asked only for related information, so a diagnostic without any makes no request.
+    const isDefaultLibrary: boolean = await this.program.isSourceFileDefaultLibrary(node.getSourceFile());
+    return { ...location, isDefaultLibrary };
   }
 
   /** The name node of a declaration, or the declaration itself when it has none. */

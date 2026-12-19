@@ -31,16 +31,16 @@ describe('a dependency linked from a directory with capitals, on a case-insensit
     fs.rmSync(tmpRoot, { force: true, recursive: true });
   });
 
-  test('is the dependency of a base interface', () => {
-    const errors = TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest('export interface IBase {}', { packageJson: { name: 'dependency' } }));
+  test('is the dependency of a base interface', async () => {
+    const errors = await TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest('export interface IBase {}', { packageJson: { name: 'dependency' } }));
       const linked = ws.dependencyDir('dependency');
       const real = path.join(ws.rootDirectory, 'Packages', 'dependency');
       fs.mkdirSync(path.dirname(real));
       fs.renameSync(linked, real);
       fs.symlinkSync(real, linked, 'dir');
 
-      const result = compileJsiiForTest(
+      const result = await compileJsiiForTest(
         "import { IBase } from 'dependency';\nexport interface ILocal extends IBase {}",
         {
           compilationDirectory: ws.rootDirectory,

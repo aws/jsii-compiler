@@ -45,7 +45,7 @@ test('gives no result when the worker fails, so the build checks and emits in it
 // The worker parses the emitted `.js` files after it posts its result, and the build takes a parse when it is there in
 // time (src/emitter.ts, `parseEmittedJs`). Whether it is depends on how fast each thread is, so a build cannot be made
 // to take it: the spy waits for each parse.
-test('the emitted files are the same when the build takes the parse of the emitted JavaScript from the worker', () => {
+test('the emitted files are the same when the build takes the parse of the emitted JavaScript from the worker', async () => {
   const source = {
     'index.ts': `
       export * from './other';
@@ -67,7 +67,7 @@ test('the emitted files are the same when the build takes the parse of the emitt
   const fillers = Object.fromEntries(
     Array.from({ length: 200 }, (_, i) => [`filler/f${i}.ts`, `export class Filler${i} {}\n`]),
   );
-  const inProcess = compileJsiiForTest(source, undefined, { addDeprecationWarnings: true });
+  const inProcess = await compileJsiiForTest(source, undefined, { addDeprecationWarnings: true });
 
   const parsedJs = (BackgroundCheck.prototype as any).parsedJs;
   const decoded: string[] = [];
@@ -83,7 +83,7 @@ test('the emitted files are the same when the build takes the parse of the emitt
     }
     return undefined;
   });
-  const inBackground = compileJsiiForTest({ ...source, ...fillers }, undefined, { addDeprecationWarnings: true });
+  const inBackground = await compileJsiiForTest({ ...source, ...fillers }, undefined, { addDeprecationWarnings: true });
 
   expect(decoded).toEqual(
     expect.arrayContaining([expect.stringMatching(/index\.js$/), expect.stringMatching(/other\.js$/)]),

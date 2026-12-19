@@ -1,8 +1,8 @@
 import { compileJsiiForDiagnostics } from '../compiler-helpers';
 
 describe('JSII1001 typescript-restrictions/type-has-no-symbol', () => {
-  test('is reported for `null` used as a type', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported for `null` used as a type', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Klass {
         public method(_arg: null) {}
       }
@@ -18,9 +18,9 @@ describe('JSII1001 typescript-restrictions/type-has-no-symbol', () => {
 });
 
 describe('JSII1002 typescript-restrictions/unspecified-promise', () => {
-  test('is reported when a user-defined "Promise" type has no type arguments', () => {
+  test('is reported when a user-defined "Promise" type has no type arguments', async () => {
     // TypeScript itself rejects a bare `Promise`, so the only way to get there is to shadow the global type.
-    const diagnostics = compileJsiiForDiagnostics(`
+    const diagnostics = await compileJsiiForDiagnostics(`
       interface Promise {}
       export class Klass {
         public method(): Promise {
@@ -39,8 +39,8 @@ describe('JSII1002 typescript-restrictions/unspecified-promise', () => {
 });
 
 describe('JSII1012 typescript-restrictions/only-const-enum-members', () => {
-  test('is reported when an enum member is computed', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported when an enum member is computed', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export enum Mode {
         COMPUTED = 'abc'.length,
         CONSTANT = 2,

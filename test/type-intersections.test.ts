@@ -11,10 +11,10 @@ const IFOO_IBAR = `
 // ----------------------------------------------------------------------
 
 describe('positive tests', () => {
-  test.each([false, true])('intersection type as a function parameter (optional=%p)', (optional) => {
+  test.each([false, true])('intersection type as a function parameter (optional=%p)', async (optional) => {
     const q = optional ? '?' : '';
 
-    const assembly = sourceToAssemblyHelper(`
+    const assembly = await sourceToAssemblyHelper(`
       ${IFOO_IBAR}
       export class Api {
         public static fooAndBar(x${q}: IFoo & IBar) {
@@ -39,10 +39,10 @@ describe('positive tests', () => {
     });
   });
 
-  test.each([false, true])('intersection type as a struct member (optional=%p)', (optional) => {
+  test.each([false, true])('intersection type as a struct member (optional=%p)', async (optional) => {
     const q = optional ? '?' : '';
 
-    const assembly = sourceToAssemblyHelper(`
+    const assembly = await sourceToAssemblyHelper(`
       ${IFOO_IBAR}
       export interface InputProps {
         readonly x${q}: IFoo & IBar;
@@ -66,8 +66,8 @@ describe('positive tests', () => {
     });
   });
 
-  test('intersection type as an array element type', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('intersection type as an array element type', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       ${IFOO_IBAR}
       export class Api {
         public static fooAndBar(xs: (IFoo & IBar)[]) {
@@ -96,8 +96,8 @@ describe('positive tests', () => {
     });
   });
 
-  test('intersection type as a map element type', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('intersection type as a map element type', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       ${IFOO_IBAR}
       export class Api {
         public static fooAndBar(xs: Record<string, IFoo & IBar>) {
@@ -126,9 +126,9 @@ describe('positive tests', () => {
     });
   });
 
-  test('the use of intersection types is reflected in a usedFeature', () => {
+  test('the use of intersection types is reflected in a usedFeature', async () => {
     // WHEN
-    const assembly = sourceToAssemblyHelper(`
+    const assembly = await sourceToAssemblyHelper(`
       ${IFOO_IBAR}
       export class Api {
         public static fooAndBar(x: IFoo & IBar) {
@@ -143,13 +143,13 @@ describe('positive tests', () => {
 });
 
 describe('intersection type may not be used in output position', () => {
-  function expectIntersectionTypeError(code: string) {
-    const errs = compileJsiiForErrors(code);
+  async function expectIntersectionTypeError(code: string) {
+    const errs = await compileJsiiForErrors(code);
     expect(errs).toContainEqual(expect.stringContaining('Intersection types may only be used as inputs'));
   }
 
-  test('direct return', () => {
-    expectIntersectionTypeError(`
+  test('direct return', async () => {
+    await expectIntersectionTypeError(`
       ${IFOO_IBAR}
       export class Api {
         public static fooAndBar(): IFoo & IBar {
@@ -159,8 +159,8 @@ describe('intersection type may not be used in output position', () => {
     `);
   });
 
-  test('part of return struct', () => {
-    expectIntersectionTypeError(`
+  test('part of return struct', async () => {
+    await expectIntersectionTypeError(`
       ${IFOO_IBAR}
       export interface OutputProps {
         readonly x: IFoo & IBar;
@@ -174,8 +174,8 @@ describe('intersection type may not be used in output position', () => {
     `);
   });
 
-  test('part of both input and output struct', () => {
-    expectIntersectionTypeError(`
+  test('part of both input and output struct', async () => {
+    await expectIntersectionTypeError(`
       ${IFOO_IBAR}
       export interface OutputProps {
         readonly x: IFoo & IBar;
@@ -189,8 +189,8 @@ describe('intersection type may not be used in output position', () => {
     `);
   });
 
-  test('transitively part of return struct', () => {
-    expectIntersectionTypeError(`
+  test('transitively part of return struct', async () => {
+    await expectIntersectionTypeError(`
       ${IFOO_IBAR}
       export interface NestedObject { readonly x: IFoo & IBar }
       export interface OutputProps { readonly nested: NestedObject }
@@ -207,8 +207,8 @@ describe('intersection type may not be used in output position', () => {
     ['readonly', ''],
     ['', '?'],
     ['readonly', '?'],
-  ])('readable member of interface %p %p', (ro, q) => {
-    expectIntersectionTypeError(`
+  ])('readable member of interface %p %p', async (ro, q) => {
+    await expectIntersectionTypeError(`
       ${IFOO_IBAR}
       export interface IObject {
         ${ro} member${q}: IFoo & IBar;
@@ -221,8 +221,8 @@ describe('intersection type may not be used in output position', () => {
     ['readonly', ''],
     ['', '?'],
     ['readonly', '?'],
-  ])('readable member of class %p %p', (ro, q) => {
-    expectIntersectionTypeError(`
+  ])('readable member of class %p %p', async (ro, q) => {
+    await expectIntersectionTypeError(`
       ${IFOO_IBAR}
       export class Obj {
         ${ro} member${q}: IFoo & IBar;
@@ -240,8 +240,8 @@ test.each([
   ['boolean', 'string', '"never" type is not allowed'],
   ['IFoo[]', 'IBar', 'Found non-interface type in type intersection: array'],
   ['IBar', 'SomeClass', 'Found non-interface type in type intersection: testpkg.SomeClass'],
-])('intersection type may not combine %s and %s', (lhs, rhs, errorMessage) => {
-  const errs = compileJsiiForErrors(
+])('intersection type may not combine %s and %s', async (lhs, rhs, errorMessage) => {
+  const errs = await compileJsiiForErrors(
     `
     ${IFOO_IBAR}
     export class SomeClass { }
@@ -258,8 +258,8 @@ test.each([
   expect(errs).toContainEqual(expect.stringContaining(errorMessage));
 });
 
-test('intersection types may not be used as constructor args', () => {
-  const errs = compileJsiiForErrors(
+test('intersection types may not be used as constructor args', async () => {
+  const errs = await compileJsiiForErrors(
     `
     ${IFOO_IBAR}
     export class Api {
@@ -279,8 +279,8 @@ test.each([
   ['readonly bar?: string', 'readonly bar: string', 'Member bar is different'],
   ['bar(): string', 'bar(): string', true as const],
   ['bar(): string', 'bar(): string | undefined', 'Member bar is different'],
-])('intersection of %p and %p => %p', (left, right, error: string | true) => {
-  const errs = compileJsiiForErrors(
+])('intersection of %p and %p => %p', async (left, right, error: string | true) => {
+  const errs = await compileJsiiForErrors(
     `
         export interface IFoo {
           ${left};

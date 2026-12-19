@@ -51,11 +51,10 @@ export function serve(projectRoot: string, channel: CheckChannel, exit: () => vo
   let answering = Promise.resolve();
   channel.on('message', (request) => {
     service.stopCacheWrite();
-    answering = answering.then(() => service.answer(request));
+    answering = answering.then(async () => service.answer(request));
   });
   channel.on('disconnect', () => {
-    service.close();
-    exit();
+    void service.close().then(exit);
   });
   channel.send({ type: 'ready' });
 }
@@ -75,7 +74,7 @@ class CheckService {
     const started = Date.now();
     try {
       const changedSinceCache = this.checker == null ? await this.start(request.id) : [];
-      const result = this.checker!.check(request.overlay, [...request.changed, ...changedSinceCache]);
+      const result = await this.checker!.check(request.overlay, [...request.changed, ...changedSinceCache]);
       this.channel.send({ type: 'result', id: request.id, diagnostics: toWire(result), ms: Date.now() - started });
       this.writeCacheWhenIdle();
     } catch (e: any) {
@@ -89,9 +88,9 @@ class CheckService {
     this.stopWrite = true;
   }
 
-  public close(): void {
+  public async close(): Promise<void> {
     this.stopCacheWrite();
-    this.checker?.close();
+    await this.checker?.close();
   }
 
   /**
@@ -106,14 +105,14 @@ class CheckService {
       );
     }
     const hashing = cache != null ? hashFiles(cache.files.map((f) => f.file)) : undefined;
-    const checker = (this.checker = JsiiChecker.open(this.projectRoot));
-    const changed = cache != null ? checker.seed(cache, await hashing!) : undefined;
+    const checker = (this.checker = await JsiiChecker.open(this.projectRoot));
+    const changed = cache != null ? await checker.seed(cache, await hashing!) : undefined;
     if (changed != null) {
       this.cachedRun = checker.cacheContents()?.run;
       return changed;
     }
     // Without a cache, the files are hashed while the first run checks them.
-    this.hashing = hashFiles(checker.programFiles()).then((hashes) => checker.addFileHashes(hashes));
+    this.hashing = hashFiles(await checker.programFiles()).then((hashes) => checker.addFileHashes(hashes));
     return [];
   }
 

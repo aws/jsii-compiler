@@ -6,8 +6,8 @@ import { compileJsiiForTest, sourceToAssemblyHelper as compile } from '../src';
 jest.setTimeout(60_000);
 
 // ----------------------------------------------------------------------
-test('extract summary line from doc block, ends with a period', () => {
-  const assembly = compile(`
+test('extract summary line from doc block, ends with a period', async () => {
+  const assembly = await compile(`
     /**
      * Hello this is the documentation for this class
      */
@@ -22,8 +22,8 @@ test('extract summary line from doc block, ends with a period', () => {
 });
 
 // ----------------------------------------------------------------------
-test('extract remarks from whitespace-separated doc block', () => {
-  const assembly = compile(`
+test('extract remarks from whitespace-separated doc block', async () => {
+  const assembly = await compile(`
     /**
      * Hello this is the documentation for this class.
      *
@@ -41,8 +41,8 @@ test('extract remarks from whitespace-separated doc block', () => {
   );
 });
 
-test('preserves scoped package commands in inline code spans', () => {
-  const assembly = compile(`
+test('preserves scoped package commands in inline code spans', async () => {
+  const assembly = await compile(`
     /**
      * Summary.
      *
@@ -65,8 +65,8 @@ test('preserves scoped package commands in inline code spans', () => {
   });
 });
 
-test('does not let a stray backtick hide a tag on a later line', () => {
-  const assembly = compile(`
+test('does not let a stray backtick hide a tag on a later line', async () => {
+  const assembly = await compile(`
     export interface Props {
       /**
        * The delimiter, for example \` (a backtick).
@@ -83,8 +83,8 @@ test('does not let a stray backtick hide a tag on a later line', () => {
   });
 });
 
-test('does not validate a param-like word in inline code as a parameter tag', () => {
-  const assembly = compile(`
+test('does not validate a param-like word in inline code as a parameter tag', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Summary.
@@ -103,8 +103,8 @@ test('does not validate a param-like word in inline code as a parameter tag', ()
 });
 
 // ----------------------------------------------------------------------
-test('separate long doc comment into summary and remarks', () => {
-  const assembly = compile(`
+test('separate long doc comment into summary and remarks', async () => {
+  const assembly = await compile(`
     /**
      * Lots of people enjoy writing very long captions here. I think it's because they
      * copy/paste them out of CloudFormation, which has a tendency to just have one
@@ -124,8 +124,8 @@ test('separate long doc comment into summary and remarks', () => {
 });
 
 // ----------------------------------------------------------------------
-test('separate non-space but newline terminated docs into summary&remarks', () => {
-  const assembly = compile(`
+test('separate non-space but newline terminated docs into summary&remarks', async () => {
+  const assembly = await compile(`
     /**
      * Lots of people enjoy writing very long captions here.
      * I think it's because they copy/paste them out of CloudFormation,
@@ -146,8 +146,8 @@ test('separate non-space but newline terminated docs into summary&remarks', () =
 });
 
 // ----------------------------------------------------------------------
-test('dont add period to summary that ends in exclamation mark', () => {
-  const assembly = compile(`
+test('dont add period to summary that ends in exclamation mark', async () => {
+  const assembly = await compile(`
     /**
      * I'm happy about this class!
      */
@@ -162,8 +162,8 @@ test('dont add period to summary that ends in exclamation mark', () => {
 });
 
 // ----------------------------------------------------------------------
-test('parse method docs', () => {
-  const assembly = compile(`
+test('parse method docs', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Do the foo
@@ -180,8 +180,8 @@ test('parse method docs', () => {
 });
 
 // ----------------------------------------------------------------------
-test('associate parameter comments with right parameter', () => {
-  const assembly = compile(`
+test('associate parameter comments with right parameter', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Do the foo
@@ -200,8 +200,8 @@ test('associate parameter comments with right parameter', () => {
 });
 
 // ----------------------------------------------------------------------
-test('read example', () => {
-  const assembly = compile(`
+test('read example', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Do the foo
@@ -221,8 +221,8 @@ test('read example', () => {
 });
 
 // ----------------------------------------------------------------------
-test('read default value', () => {
-  const assembly = compile(`
+test('read default value', async () => {
+  const assembly = await compile(`
     export interface Foo {
       /**
        * The foo we're talking about
@@ -239,8 +239,8 @@ test('read default value', () => {
 });
 
 // ----------------------------------------------------------------------
-test('read "see" annotation', () => {
-  const assembly = compile(`
+test('read "see" annotation', async () => {
+  const assembly = await compile(`
     /**
      * @see http://aws.amazon.com/
      */
@@ -252,8 +252,8 @@ test('read "see" annotation', () => {
 });
 
 // ----------------------------------------------------------------------
-test('read "returns" annotation', () => {
-  const assembly = compile(`
+test('read "returns" annotation', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Do the foo
@@ -270,8 +270,8 @@ test('read "returns" annotation', () => {
 });
 
 // ----------------------------------------------------------------------
-test('can haz deprecated', () => {
-  const assembly = compile(`
+test('can haz deprecated', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Do the foo
@@ -288,8 +288,8 @@ test('can haz deprecated', () => {
 });
 
 // ----------------------------------------------------------------------
-test('can mark stable', () => {
-  const assembly = compile(`
+test('can mark stable', async () => {
+  const assembly = await compile(`
     /**
      * Rock solid Foo
      *
@@ -305,8 +305,8 @@ test('can mark stable', () => {
 });
 
 // ----------------------------------------------------------------------
-test('can mark experimental', () => {
-  const assembly = compile(`
+test('can mark experimental', async () => {
+  const assembly = await compile(`
     /**
      * Slightly less solid Foo
      *
@@ -323,8 +323,8 @@ test('can mark experimental', () => {
 
 // ----------------------------------------------------------------------
 
-test('can mark external', () => {
-  const assembly = compile(`
+test('can mark external', async () => {
+  const assembly = await compile(`
     /**
      * @stability external
      */
@@ -343,8 +343,8 @@ test('can mark external', () => {
 });
 
 // ----------------------------------------------------------------------
-test('can mark subclassable', () => {
-  const assembly = compile(`
+test('can mark subclassable', async () => {
+  const assembly = await compile(`
     /**
      * Become this Foo
      *
@@ -360,8 +360,8 @@ test('can mark subclassable', () => {
 });
 
 // ----------------------------------------------------------------------
-test('can add arbitrary tags', () => {
-  const assembly = compile(`
+test('can add arbitrary tags', async () => {
+  const assembly = await compile(`
     /**
      * @boop
      */
@@ -375,8 +375,8 @@ test('can add arbitrary tags', () => {
 });
 
 // ----------------------------------------------------------------------
-test('a lone @ that starts no tag stays in the text (#3444)', () => {
-  const assembly = compile(`
+test('a lone @ that starts no tag stays in the text (#3444)', async () => {
+  const assembly = await compile(`
     /**
      * Summary.
      *
@@ -397,8 +397,8 @@ test('a lone @ that starts no tag stays in the text (#3444)', () => {
 });
 
 // ----------------------------------------------------------------------
-test('a lone @ before a non-letter does not swallow the tags after it (#3444)', () => {
-  const assembly = compile(`
+test('a lone @ before a non-letter does not swallow the tags after it (#3444)', async () => {
+  const assembly = await compile(`
     /**
      * Summary.
      *
@@ -418,8 +418,8 @@ test('a lone @ before a non-letter does not swallow the tags after it (#3444)', 
 });
 
 // ----------------------------------------------------------------------
-test('a lone @ rejoins the text with the line breaks it had in the source (#3444)', () => {
-  const assembly = compile(`
+test('a lone @ rejoins the text with the line breaks it had in the source (#3444)', async () => {
+  const assembly = await compile(`
     /**
      * Intro.
      *
@@ -440,8 +440,8 @@ test('a lone @ rejoins the text with the line breaks it had in the source (#3444
 });
 
 // ----------------------------------------------------------------------
-test('an @ followed by whitespace at the start of a line starts no tag (#3444)', () => {
-  const assembly = compile(`
+test('an @ followed by whitespace at the start of a line starts no tag (#3444)', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Does things.
@@ -463,8 +463,8 @@ test('an @ followed by whitespace at the start of a line starts no tag (#3444)',
 });
 
 // ----------------------------------------------------------------------
-test('two lone @s keep the whitespace that was between them (#3444)', () => {
-  const assembly = compile(`
+test('two lone @s keep the whitespace that was between them (#3444)', async () => {
+  const assembly = await compile(`
     /**
      * Use @. or @: here.
      */
@@ -481,8 +481,8 @@ test('two lone @s keep the whitespace that was between them (#3444)', () => {
 });
 
 // ----------------------------------------------------------------------
-test('a lone @ inside a tag stays in that tag (#3444)', () => {
-  const assembly = compile(`
+test('a lone @ inside a tag stays in that tag (#3444)', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Does things.
@@ -503,8 +503,8 @@ test('a lone @ inside a tag stays in that tag (#3444)', () => {
 });
 
 // ----------------------------------------------------------------------
-test('a lone @ after @param stays in the parameter docs (#3444)', () => {
-  const assembly = compile(`
+test('a lone @ after @param stays in the parameter docs (#3444)', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Does things.
@@ -528,7 +528,7 @@ test('a lone @ after @param stays in the parameter docs (#3444)', () => {
 });
 
 // ----------------------------------------------------------------------
-test('stability is inherited from parent type', () => {
+test('stability is inherited from parent type', async () => {
   const stabilities = [
     ['@deprecated Not good no more', Stability.Deprecated],
     ['@experimental', Stability.Experimental],
@@ -537,7 +537,7 @@ test('stability is inherited from parent type', () => {
 
   for (const [tag, stability] of stabilities) {
     // eslint-disable-next-line no-await-in-loop
-    const assembly = compile(`
+    const assembly = await compile(`
       /**
        * ${tag}
        */
@@ -564,8 +564,8 @@ test('stability is inherited from parent type', () => {
 });
 
 // ----------------------------------------------------------------------
-test('@example can contain @ sign', () => {
-  const assembly = compile(`
+test('@example can contain @ sign', async () => {
+  const assembly = await compile(`
     /**
      * An IAM role to associate with the instance profile assigned to this Auto Scaling Group.
      *
@@ -582,8 +582,8 @@ test('@example can contain @ sign', () => {
 });
 
 // ----------------------------------------------------------------------
-test('preserves {@link} labels that span multiple JSDoc lines', () => {
-  const assembly = compile(`
+test('preserves {@link} labels that span multiple JSDoc lines', async () => {
+  const assembly = await compile(`
     /**
      * Matches the content of a variable that comes from a state. See {@link https://docs.aws.amazon.com/cdk/v2/guide/defining-contracts/state-definitions | state
      * definitions}
@@ -615,8 +615,8 @@ test('preserves {@link} labels that span multiple JSDoc lines', () => {
 });
 
 // ----------------------------------------------------------------------
-test('preserves multiline {@link} labels on methods and properties', () => {
-  const assembly = compile(`
+test('preserves multiline {@link} labels on methods and properties', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * See {@link https://aws.amazon.com/method | method
@@ -647,8 +647,8 @@ test('preserves multiline {@link} labels on methods and properties', () => {
 });
 
 // ----------------------------------------------------------------------
-test('does not rewrite an earlier intact {@link} when a later label closes on its own line', () => {
-  const assembly = compile(`
+test('does not rewrite an earlier intact {@link} when a later label closes on its own line', async () => {
+  const assembly = await compile(`
     /**
      * First {@link Bar | b} then {@link Baz | x
 } end.
@@ -667,8 +667,8 @@ test('does not rewrite an earlier intact {@link} when a later label closes on it
 });
 
 // ----------------------------------------------------------------------
-test('gives {@link} labels as written', () => {
-  const assembly = compile(`
+test('gives {@link} labels as written', async () => {
+  const assembly = await compile(`
     export class Foo {}
     /**
      * Resolved pipe {@link Foo | b}.
@@ -700,8 +700,8 @@ test('gives {@link} labels as written', () => {
 });
 
 // ----------------------------------------------------------------------
-test('renders {@link} labels in @deprecated and @see as {@link target | label}', () => {
-  const assembly = compile(`
+test('renders {@link} labels in @deprecated and @see as {@link target | label}', async () => {
+  const assembly = await compile(`
     export class Foo {}
     /**
      * @deprecated use {@link Foo | the replacement} instead
@@ -716,8 +716,8 @@ test('renders {@link} labels in @deprecated and @see as {@link target | label}',
 });
 
 // ----------------------------------------------------------------------
-test('leaves a {@link} that is never closed as written', () => {
-  const assembly = compile(`
+test('leaves a {@link} that is never closed as written', async () => {
+  const assembly = await compile(`
     /**
      * See {@link Foo | label
      * which continues without closing.
@@ -768,8 +768,8 @@ test('leaves a {@link} that is never closed as written', () => {
 
 // ----------------------------------------------------------------------
 // https://github.com/aws/jsii-compiler/issues/3282
-test('leaves a second {@link} after an unterminated {@link} as written', () => {
-  const assembly = compile(`
+test('leaves a second {@link} after an unterminated {@link} as written', async () => {
+  const assembly = await compile(`
     /**
      * Two {@link Foo
      * {@link Foo | b
@@ -795,8 +795,8 @@ test('leaves a second {@link} after an unterminated {@link} as written', () => {
 });
 
 // ----------------------------------------------------------------------
-test('does not keep the "*" of the next line in the label of a multiline {@link}', () => {
-  const assembly = compile(`
+test('does not keep the "*" of the next line in the label of a multiline {@link}', async () => {
+  const assembly = await compile(`
     export class Bar {}
 
     /**
@@ -834,8 +834,8 @@ test('does not keep the "*" of the next line in the label of a multiline {@link}
 });
 
 // ----------------------------------------------------------------------
-test('leaves the links after an unclosed {@link} that carries another link opener as written', () => {
-  const assembly = compile(`
+test('leaves the links after an unclosed {@link} that carries another link opener as written', async () => {
+  const assembly = await compile(`
     export class Bar {}
 
     /**
@@ -863,8 +863,8 @@ test('leaves the links after an unclosed {@link} that carries another link opene
 });
 
 // ----------------------------------------------------------------------
-test('keeps the links of a getter doc when the setter doc has a multiline {@link}', () => {
-  const assembly = compile(`
+test('keeps the links of a getter doc when the setter doc has a multiline {@link}', async () => {
+  const assembly = await compile(`
     export class Bar {}
 
     export class Foo {
@@ -895,8 +895,8 @@ test('keeps the links of a getter doc when the setter doc has a multiline {@link
 });
 
 // ----------------------------------------------------------------------
-test('gives the own doc of a member with @inheritDoc after the inherited doc, links as written', () => {
-  const assembly = compile(`
+test('gives the own doc of a member with @inheritDoc after the inherited doc, links as written', async () => {
+  const assembly = await compile(`
     export class Bar {}
 
     export interface IThing {
@@ -1049,47 +1049,47 @@ test('gives the own doc of a member with @inheritDoc after the inherited doc, li
 
   const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
   const docsOf = (name: string) => classType.properties!.find((p) => p.name === name)?.docs;
-  expect(docsOf('x')).toMatchObject({
+  expect(await docsOf('x')).toMatchObject({
     summary: 'A {@link Bar | lbl} ok.',
     remarks: 'B {@link Bar y}.',
   });
-  expect(docsOf('sameLabel')).toMatchObject({
+  expect(await docsOf('sameLabel')).toMatchObject({
     summary: 'First {@link Bar | y} ok.',
     remarks: 'Second {@link Bar y}.',
   });
-  expect(docsOf('withEmptyLine')).toMatchObject({
+  expect(await docsOf('withEmptyLine')).toMatchObject({
     summary: 'Empty gap inherited {@link Bar | base}.',
     remarks: 'Own {@link Bar y}.',
   });
-  expect(docsOf('accessorProp')).toMatchObject({
+  expect(await docsOf('accessorProp')).toMatchObject({
     summary: 'Inherited {@link Bar | base}.',
     remarks: 'Getter {@link Bar g}.\nSetter {@link Bar s}.',
   });
-  expect(docsOf('getterInheritProp')).toMatchObject({
+  expect(await docsOf('getterInheritProp')).toMatchObject({
     summary: 'Getter {@link Bar | g}.',
     remarks: 'Getter {@link Bar g}.\nSetter {@link Bar s}.',
   });
-  expect(docsOf('linkOnlyProp')).toMatchObject({
+  expect(await docsOf('linkOnlyProp')).toMatchObject({
     summary: 'See {@link Bar | base}.',
     remarks: '{@link Bar own}.',
   });
-  expect(docsOf('accessorIdentical')).toMatchObject({
+  expect(await docsOf('accessorIdentical')).toMatchObject({
     summary: 'Identical getter/setter {@link Bar | base}.',
     remarks: 'Item {@link Bar same}.',
   });
-  expect(docsOf('accessorOverlap')).toMatchObject({
+  expect(await docsOf('accessorOverlap')).toMatchObject({
     summary: 'Overlap base {@link Bar | base}.',
     remarks: 'Item {@link Bar same}.\nItem {@link Bar same}. Extra {@link Bar end}.',
   });
-  expect(docsOf('mixedKindProp')).toMatchObject({
+  expect(await docsOf('mixedKindProp')).toMatchObject({
     summary: 'Base {@linkcode Bar | c} and {@linkplain Bar | p}.',
     remarks: 'Own {@linkcode Bar oc} and {@linkplain Bar op}.',
   });
 });
 
 // ----------------------------------------------------------------------
-test('renders {@link} in docs of a property declared through a constructor parameter', () => {
-  const assembly = compile(`
+test('renders {@link} in docs of a property declared through a constructor parameter', async () => {
+  const assembly = await compile(`
     export class Foo {
       /**
        * Creates a Foo.
@@ -1113,8 +1113,8 @@ describe('@stability', () => {
     ['experimental', Stability.Experimental],
     ['external', Stability.External],
     ['deprecated', Stability.Deprecated],
-  ])('@stability %s', (value, expected) => {
-    const assembly = compile(`
+  ])('@stability %s', async (value, expected) => {
+    const assembly = await compile(`
       /**
        * @stability ${value}
        */
@@ -1125,8 +1125,8 @@ describe('@stability', () => {
     expect(assembly.types!['testpkg.Foo'].docs!.stability).toBe(expected);
   });
 
-  test('@deprecated can be combined with @stability deprecated', () => {
-    const assembly = compile(`
+  test('@deprecated can be combined with @stability deprecated', async () => {
+    const assembly = await compile(`
       /**
        * @stability deprecated
        * @deprecated Use something else
@@ -1144,14 +1144,14 @@ describe('@stability', () => {
 
 // ----------------------------------------------------------------------
 describe('documentation errors (JSII7999)', () => {
-  function documentationErrors(source: string): string[] {
-    const { diagnostics } = compileJsiiForTest(source, { captureDiagnostics: true });
+  async function documentationErrors(source: string): Promise<string[]> {
+    const { diagnostics } = await compileJsiiForTest(source, { captureDiagnostics: true });
     return diagnostics.filter((d) => (d as { jsiiCode?: number }).jsiiCode === 7999).map((d) => `${d.messageText}`);
   }
 
-  test('unrecognized @stability value', () => {
+  test('unrecognized @stability value', async () => {
     expect(
-      documentationErrors(`
+      await documentationErrors(`
         /** @stability banana */
         export class Foo {}
       `),
@@ -1162,9 +1162,9 @@ describe('documentation errors (JSII7999)', () => {
     ['@stability stable', '@experimental'],
     ['@stability experimental', '@stable'],
     ['@experimental', '@stable'],
-  ])('%s combined with %s', (first, second) => {
+  ])('%s combined with %s', async (first, second) => {
     expect(
-      documentationErrors(`
+      await documentationErrors(`
         /**
          * ${first}
          * ${second}
@@ -1174,9 +1174,9 @@ describe('documentation errors (JSII7999)', () => {
     ).toEqual(['Use only one of @stability, @experimental or @stable']);
   });
 
-  test('@deprecated combined with another @stability', () => {
+  test('@deprecated combined with another @stability', async () => {
     expect(
-      documentationErrors(`
+      await documentationErrors(`
         /**
          * @stability stable
          * @deprecated Use something else
@@ -1186,19 +1186,19 @@ describe('documentation errors (JSII7999)', () => {
     ).toEqual(["@deprecated tag requires '@stability deprecated' or no @stability at all."]);
   });
 
-  test('@deprecated without a reason', () => {
+  test('@deprecated without a reason', async () => {
     expect(
-      documentationErrors(`
+      await documentationErrors(`
         /** @deprecated */
         export class Foo {}
       `),
     ).toEqual(['@deprecated tag needs a reason and/or suggested alternatives.']);
   });
 
-  test('@example with code block fences', () => {
+  test('@example with code block fences', async () => {
     // 7.1 reads an example that is one fenced block as its code, so this is no error (agreed exception).
     expect(
-      documentationErrors(`
+      await documentationErrors(`
         /**
          * @example
          * \`\`\`ts
@@ -1210,9 +1210,9 @@ describe('documentation errors (JSII7999)', () => {
     ).toEqual([]);
   });
 
-  test('valid documentation does not produce errors', () => {
+  test('valid documentation does not produce errors', async () => {
     expect(
-      documentationErrors(`
+      await documentationErrors(`
         /**
          * Hello.
          *
@@ -1227,8 +1227,8 @@ describe('documentation errors (JSII7999)', () => {
 
 // ----------------------------------------------------------------------
 describe('@example followed by an unrecognized tag', () => {
-  test('preserves the decorator and the code that follows it', () => {
-    const assembly = compile(`
+  test('preserves the decorator and the code that follows it', async () => {
+    const assembly = await compile(`
       /**
        * Summary.
        *
@@ -1244,8 +1244,8 @@ describe('@example followed by an unrecognized tag', () => {
     expect(assembly.types!['testpkg.Foo'].docs!.example).toBe('const x = 1;\n@decorator\nclass Foo {}');
   });
 
-  test('keeps decorator arguments on the same line at the start of an example', () => {
-    const assembly = compile(`
+  test('keeps decorator arguments on the same line at the start of an example', async () => {
+    const assembly = await compile(`
       /**
        * @example
        * @framework.Component({ selector: 'foo' })
@@ -1260,8 +1260,8 @@ describe('@example followed by an unrecognized tag', () => {
     expect(docs.stability).toBe(Stability.Stable);
   });
 
-  test('a recognized tag after the example ends the example', () => {
-    const assembly = compile(`
+  test('a recognized tag after the example ends the example', async () => {
+    const assembly = await compile(`
       /**
        * Summary.
        *
@@ -1281,40 +1281,40 @@ describe('@example followed by an unrecognized tag', () => {
 
 // The first sentence of a doc comment is its summary, and the rest its remarks.
 describe('summary and remarks', () => {
-  function docsOf(text: string) {
+  async function docsOf(text: string) {
     const comment = `/**\n${text
       .split('\n')
       .map((line) => ` * ${line}`)
       .join('\n')}\n */`;
-    return compileJsiiForTest(`${comment}\nexport class Foo {}`).assembly.types!['testpkg.Foo'].docs;
+    return (await compileJsiiForTest(`${comment}\nexport class Foo {}`)).assembly.types!['testpkg.Foo'].docs;
   }
 
-  test('a single sentence gains a terminal period', () => {
-    expect(docsOf('Creates a bucket')).toEqual({ summary: 'Creates a bucket.' });
+  test('a single sentence gains a terminal period', async () => {
+    expect(await docsOf('Creates a bucket')).toEqual({ summary: 'Creates a bucket.' });
   });
 
-  test('the first sentence is the summary, the rest the remarks', () => {
-    expect(docsOf('Creates a bucket. It is encrypted by default.')).toEqual({
+  test('the first sentence is the summary, the rest the remarks', async () => {
+    expect(await docsOf('Creates a bucket. It is encrypted by default.')).toEqual({
       summary: 'Creates a bucket.',
       remarks: 'It is encrypted by default.',
     });
   });
 
-  test('a semicolon ends a sentence', () => {
-    expect(docsOf('the resource type;\nex: `AWS::S3::Bucket`')).toEqual({
+  test('a semicolon ends a sentence', async () => {
+    expect(await docsOf('the resource type;\nex: `AWS::S3::Bucket`')).toEqual({
       summary: 'the resource type;',
       remarks: 'ex: `AWS::S3::Bucket`',
     });
   });
 
-  test('a short first paragraph wins over the first sentence', () => {
-    expect(docsOf('A short title\n\nLonger body. With sentences.')).toEqual({
+  test('a short first paragraph wins over the first sentence', async () => {
+    expect(await docsOf('A short title\n\nLonger body. With sentences.')).toEqual({
       summary: 'A short title.',
       remarks: 'Longer body. With sentences.',
     });
   });
 
-  test('an empty doc comment gives no docs', () => {
-    expect(docsOf('')).toBeUndefined();
+  test('an empty doc comment gives no docs', async () => {
+    expect(await docsOf('')).toBeUndefined();
   });
 });

@@ -1,8 +1,8 @@
 import { compileJsiiForDiagnostics } from '../compiler-helpers';
 
 describe('JSII5005 language-compatibility/override-changes-param-count', () => {
-  test('is reported when an override adds a parameter', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported when an override adds a parameter', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Base {
         public method(a: string) {
           return a;
@@ -26,8 +26,8 @@ describe('JSII5005 language-compatibility/override-changes-param-count', () => {
 });
 
 describe('JSII5007 language-compatibility/override-changes-variadic', () => {
-  test('is reported when an override stops being variadic', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported when an override stops being variadic', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Base {
         public method(...items: string[]) {
           return items;
@@ -48,8 +48,8 @@ describe('JSII5007 language-compatibility/override-changes-variadic', () => {
     );
   });
 
-  test('is reported when an override becomes variadic', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported when an override becomes variadic', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Base {
         public method(item: string) {
           return item;
@@ -72,8 +72,8 @@ describe('JSII5007 language-compatibility/override-changes-variadic', () => {
 });
 
 describe('JSII5008 language-compatibility/override-changes-param-optional', () => {
-  test('is reported when an override makes a required parameter optional', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported when an override makes a required parameter optional', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Base {
         public method(a: string) {
           return a;
@@ -97,9 +97,9 @@ describe('JSII5008 language-compatibility/override-changes-param-optional', () =
 });
 
 describe('JSII5009 language-compatibility/override-changes-prop-optional', () => {
-  test('is reported when an override makes a required property optional', () => {
+  test('is reported when an override makes a required property optional', async () => {
     // TypeScript accepts this for "any", which already includes undefined.
-    const diagnostics = compileJsiiForDiagnostics(`
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Base {
         public prop: any = 1;
       }
@@ -118,8 +118,8 @@ describe('JSII5009 language-compatibility/override-changes-prop-optional', () =>
 });
 
 describe('JSII5014 language-compatibility/inherited-static-conflict', () => {
-  test('is reported when a static member has the name of an instance member of the base class', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported when a static member has the name of an instance member of the base class', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Base {
         public foo() {
           return 1;
@@ -143,8 +143,8 @@ describe('JSII5014 language-compatibility/inherited-static-conflict', () => {
 });
 
 describe('JSII5012 language-compatibility/namespace-in-type', () => {
-  test('is reported when a namespace is nested in a class namespace', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported when a namespace is nested in a class namespace', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Klass {}
       export namespace Klass {
         export class Nested {}
@@ -164,8 +164,8 @@ describe('JSII5012 language-compatibility/namespace-in-type', () => {
 });
 
 describe('JSII5001 language-compatibility/potential-java-setter-conflict', () => {
-  test('is reported for a "setXxx" method with one parameter', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported for a "setXxx" method with one parameter', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Klass {
         public setFoo(_value: string) {
           return;
@@ -182,8 +182,8 @@ describe('JSII5001 language-compatibility/potential-java-setter-conflict', () =>
     );
   });
 
-  test('is not reported for a "setXxx" method without a parameter, which is not a Java setter', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is not reported for a "setXxx" method without a parameter, which is not a Java setter', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Klass {
         public setFoo() {
           return;
@@ -197,8 +197,8 @@ describe('JSII5001 language-compatibility/potential-java-setter-conflict', () =>
 
 describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructor', () => {
   // https://github.com/aws/jsii/issues/3259
-  test('is reported for a type named like the Go constructor of a class', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported for a type named like the Go constructor of a class', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Project {}
       export interface NewProjectOptions { readonly name: string }
       export interface NewProject { readonly name: string }
@@ -215,8 +215,8 @@ describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructo
   });
 
   // Go names a nested type after its nesting type: NewBase.Override is NewBase_Override.
-  test('is reported for a nested type named like the Go function that overrides a subclassable class', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported for a nested type named like the Go function that overrides a subclassable class', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export abstract class Base {}
       export class NewBase {}
       export namespace NewBase {
@@ -240,8 +240,8 @@ describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructo
       'a class without a public constructor',
       'export class Project { private constructor() {} }\nexport class NewProject {}',
     ],
-  ])('is not reported for %s', (_, source) => {
-    const diagnostics = compileJsiiForDiagnostics(source);
+  ])('is not reported for %s', async (_, source) => {
+    const diagnostics = await compileJsiiForDiagnostics(source);
 
     expect(diagnostics.map((d) => d.jsiiCode)).not.toContain(5022);
   });

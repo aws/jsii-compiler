@@ -53,6 +53,7 @@ import {
   typeNamesIn,
   typesInFiles,
 } from './reuse';
+import { filterInOrder, flatMapInOrder, mapInOrder, someInOrder } from '../async-iteration';
 
 /**
  * The options the CLI gives for `jsii` run without flags. The editor starts the language server with none, so its
@@ -72,7 +73,7 @@ export function isJsiiProject(projectRoot: string): boolean {
 
 export class JsiiChecker {
   /** Open the project. The `tsconfig.json` is the one on disk: jsii writes it, and the editor needs it as well. */
-  public static open(projectRoot: string): JsiiChecker {
+  public static async open(projectRoot: string): Promise<JsiiChecker> {
     const projectInfo = loadProjectInfo(projectRoot);
     const categoriesBefore = configureCategories(projectInfo.diagnostics ?? {});
     const tsconfigFileName = 'tsconfig.json';
@@ -83,7 +84,7 @@ export class JsiiChecker {
       projectRoot,
       projectInfo,
       categoriesBefore,
-      CompilerHost.open(projectRoot, tsconfigFileName),
+      await CompilerHost.open(projectRoot, tsconfigFileName),
       generatedTsconfig,
     );
   }
@@ -107,7 +108,10 @@ export class JsiiChecker {
    * the diagnostics of jsii by the URI of their files. `changed` are the files whose text changed since the last run.
    * After an edit, only the files the edit can change are checked again, and the result is the same as a full pass.
    */
-  public check(overlay: Readonly<Record<string, string>>, changed: readonly string[]): JsiiDiagnosticsByUri {
+  public async check(
+    overlay: Readonly<Record<string, string>>,
+    changed: readonly string[],
+  ): Promise<JsiiDiagnosticsByUri> {
     // The file names from the editor are native paths. The program's have `/` separators, also on Windows.
     overlay = Object.fromEntries(Object.entries(overlay).map(([file, text]) => [posixPath(file), text]));
     changed = changed.map(posixPath);
@@ -120,32 +124,32 @@ export class JsiiChecker {
       return itemsOf(last, this.projectRoot);
     }
     const edited = changed.filter((file) => !this.isExternal(file));
-    const shapesBefore = last != null ? edited.map((file) => this.shapeBefore(last, file)) : [];
+    const shapesBefore = last != null ? await mapInOrder(edited, async (file) => this.shapeBefore(last, file)) : [];
     this.hashTexts(overlay, changed);
     if (changed.length > 0) {
-      this.host.update(overlay, changed);
+      await this.host.update(overlay, changed);
     }
     const project = this.host.getProject();
     const layout = outputLayout(
       { projectRoot: this.projectRoot, projectInfo: this.projectInfo, generatedTsconfig: this.generatedTsconfig },
       project,
     );
-    if (!project.program.getSourceFile(layout.entry)) {
+    if (!(await project.program.getSourceFile(layout.entry))) {
       // TypeScript reports the missing entry point itself. The next run is a full pass.
       this.last = undefined;
       return new Map();
     }
     // Files outside the project (the declarations of dependencies) count only when the program uses them.
-    const programFiles = new Set(this.programFiles());
+    const programFiles = new Set(await this.programFiles());
     const externals = changed.filter((file) => this.isExternal(file) && programFiles.has(file));
     if (last != null && edited.length === 0 && externals.length === 0 && packageChange === 'none') {
       return itemsOf(last, this.projectRoot);
     }
-    const dependents = last != null && externals.length > 0 ? this.filesDependingOn(last, externals) : [];
+    const dependents = last != null && externals.length > 0 ? await this.filesDependingOn(last, externals) : [];
     const run =
       (last != null && dependents != null
-        ? this.partialRun(project, layout, last, edited, shapesBefore, [...externals, ...dependents])
-        : undefined) ?? this.run(project, layout);
+        ? await this.partialRun(project, layout, last, edited, shapesBefore, [...externals, ...dependents])
+        : undefined) ?? (await this.run(project, layout));
     this.last = run.assembled ? run : undefined;
     return itemsOf(run, this.projectRoot);
   }
@@ -165,14 +169,16 @@ export class JsiiChecker {
    * and a function or a variable does not count either (see `functionsAndConstants`). Gives `undefined` when one of
    * `externals` declares global names, which any file can use.
    */
-  private filesDependingOn(last: Run, externals: readonly string[]): string[] | undefined {
+  private async filesDependingOn(last: Run, externals: readonly string[]): Promise<string[] | undefined> {
     const { program, api } = this.host.getProject();
-    if (externals.some((file) => program.getSourceFile(file)?.externalModuleIndicator == null)) {
+    if (
+      await someInOrder(externals, async (file) => (await program.getSourceFile(file))?.externalModuleIndicator == null)
+    ) {
       return undefined;
     }
     const scopes = externals.map((file) => api.getCanonicalFileName(packageDirOf(file) ?? file));
     const inScope = (target: string) => scopes.some((scope) => target === scope || target.startsWith(`${scope}/`));
-    const imports = this.imports();
+    const imports = await this.imports();
     // The imports of each source file's declarations.
     const importsFrom = new Map<string, SourceImport[]>();
     for (const i of imports) {
@@ -183,18 +189,20 @@ export class JsiiChecker {
     // A name that resolves to a jsii type, or to a function or variable, of a file that depends on the externals
     // does not make its importer depend on them.
     const values = new Map<string, Set<string>>();
-    const valuesOf = (file: string) =>
-      values.get(file) ?? values.set(file, new Set(this.functionsAndConstants(file))).get(file)!;
-    const follows = (i: SourceImport, from: string) =>
-      i.declarations.some(
-        ({ file, name }) => file === from && !typeNamesIn(last, file).has(name) && !valuesOf(file).has(name),
+    const valuesOf = async (file: string) =>
+      values.get(file) ?? values.set(file, new Set(await this.functionsAndConstants(file))).get(file)!;
+    const follows = async (i: SourceImport, from: string) =>
+      someInOrder(
+        i.declarations,
+        async ({ file, name }) =>
+          file === from && !typeNamesIn(last, file).has(name) && !(await valuesOf(file)).has(name),
       );
     const reached = new Set<string>();
     const pending = imports.filter((i) => inScope(i.target) || i.declarations.some((d) => inScope(d.path)));
     for (let i = pending.pop(); i != null; i = pending.pop()) {
       if (!reached.has(i.file)) {
         reached.add(i.file);
-        pending.push(...(importsFrom.get(i.file) ?? []).filter((j) => follows(j, i.file)));
+        pending.push(...(await filterInOrder(importsFrom.get(i.file) ?? [], async (j) => follows(j, i.file))));
       }
     }
     return [...reached];
@@ -206,26 +214,28 @@ export class JsiiChecker {
    * shortcut: a file that imports only these from a file that depends on a changed dependency is not checked again.
    * Its items stay out of date if a jsii type there infers a type from them, as in `readonly x = make()`.
    */
-  private functionsAndConstants(file: string): string[] {
+  private async functionsAndConstants(file: string): Promise<string[]> {
     const { SyntaxKind } = this.host.ts;
-    return (this.host.getProject().program.getSourceFile(file)?.statements ?? []).flatMap((s: any): string[] => {
-      if (s.kind === SyntaxKind.FunctionDeclaration) {
-        return s.name != null ? [s.name.text] : [];
-      }
-      if (s.kind === SyntaxKind.VariableStatement) {
-        return s.declarationList.declarations.map((d: any) => d.name?.text).filter((n: unknown) => n != null);
-      }
-      return [];
-    });
+    return ((await this.host.getProject().program.getSourceFile(file))?.statements ?? []).flatMap(
+      (s: any): string[] => {
+        if (s.kind === SyntaxKind.FunctionDeclaration) {
+          return s.name != null ? [s.name.text] : [];
+        }
+        if (s.kind === SyntaxKind.VariableStatement) {
+          return s.declarationList.declarations.map((d: any) => d.name?.text).filter((n: unknown) => n != null);
+        }
+        return [];
+      },
+    );
   }
 
   /** The imports and re-exports of the source files, with the declarations that the names they import resolve to. */
-  private imports(): SourceImport[] {
+  private async imports(): Promise<SourceImport[]> {
     const { SyntaxKind, SymbolFlags } = this.host.ts;
     const { program, checker, api } = this.host.getProject();
     const found: Array<{ file: string; specifier: any; names?: any[] }> = [];
     for (const file of this.sourceFiles()) {
-      for (const s of program.getSourceFile(file)?.statements ?? []) {
+      for (const s of (await program.getSourceFile(file))?.statements ?? []) {
         const specifier =
           s.kind === SyntaxKind.ImportEqualsDeclaration ? s.moduleReference?.expression : s.moduleSpecifier;
         if (specifier != null) {
@@ -234,16 +244,27 @@ export class JsiiChecker {
       }
     }
     const names = found.flatMap((f) => f.names ?? []);
-    checker.getSymbolAtLocation.readAhead([...found.map(({ specifier }) => [specifier]), ...names.map((n) => [n])]);
+    await checker.getSymbolAtLocation.readAhead([
+      ...found.map(({ specifier }) => [specifier]),
+      ...names.map((n) => [n]),
+    ]);
     // An import of a whole module imports each of its exports.
     const modules = [
-      ...new Set(found.filter((f) => f.names == null).map((f) => checker.getSymbolAtLocation(f.specifier))),
+      ...new Set(
+        await mapInOrder(
+          found.filter((f) => f.names == null),
+          async (f) => await checker.getSymbolAtLocation(f.specifier),
+        ),
+      ),
     ].filter((m) => m != null);
-    const moduleExports: any[][] = api.batch(...modules.map((m) => checker.getExportsOfModule.gen(m)));
+    const moduleExports: any[][] = await Promise.all(modules.map(async (m) => checker.getExportsOfModule(m)));
     const exportsOf = new Map(modules.map((m, i) => [m, moduleExports[i]]));
-    const symbols = [...names.map((n) => checker.getSymbolAtLocation(n)), ...moduleExports.flat()];
+    const symbols = [
+      ...(await mapInOrder(names, async (n) => await checker.getSymbolAtLocation(n))),
+      ...moduleExports.flat(),
+    ];
     const aliases = [...new Set(symbols.filter((s) => s != null && (s.flags & SymbolFlags.Alias) !== 0))];
-    const targets = api.batch(...aliases.map((s) => checker.getAliasedSymbol.gen(s)));
+    const targets = await Promise.all(aliases.map(async (s) => checker.getAliasedSymbol(s)));
     const aliasedOf = new Map(aliases.map((s, i) => [s, targets[i]]));
     const fileNameOf = new Map(this.sourceFiles().map((f) => [api.getCanonicalFileName(f), f]));
     const declarationOf = (symbol: any): ImportedDeclaration[] => {
@@ -253,10 +274,13 @@ export class JsiiChecker {
         ? [{ path: declarationPath, file: fileNameOf.get(declarationPath), name: resolved.name }]
         : [];
     };
-    return found.flatMap(({ file, specifier, names: imported }) => {
-      const module = checker.getSymbolAtLocation(specifier);
+    return flatMapInOrder(found, async ({ file, specifier, names: imported }) => {
+      const module = await checker.getSymbolAtLocation(specifier);
       const target: string | undefined = module?.declarations?.[0]?.path;
-      const imports = imported?.map((n) => checker.getSymbolAtLocation(n)) ?? exportsOf.get(module) ?? [];
+      const imports =
+        imported != null
+          ? await mapInOrder(imported, async (n) => await checker.getSymbolAtLocation(n))
+          : exportsOf.get(module) ?? [];
       return target != null ? [{ file, target, declarations: imports.flatMap(declarationOf) }] : [];
     });
   }
@@ -266,14 +290,14 @@ export class JsiiChecker {
    * the hashes of the files on disk now. Gives the files that changed since the cache was made, which the next check
    * must be told about, or `undefined` when the cache does not fit.
    */
-  public seed(cache: Cache, hashes: ReadonlyMap<string, string>): string[] | undefined {
+  public async seed(cache: Cache, hashes: ReadonlyMap<string, string>): Promise<string[] | undefined> {
     const run = cache.compilerOptionsKey === this.compilerOptionsKey() ? cache.run() : undefined;
     if (run == null) {
       return undefined;
     }
     const changed = cache.files.filter((f) => hashes.get(f.file) !== f.hash).map((f) => f.file);
     const cachedFiles = new Set(cache.files.map((f) => f.file));
-    changed.push(...this.programFiles().filter((file) => !cachedFiles.has(file)));
+    changed.push(...(await this.programFiles()).filter((file) => !cachedFiles.has(file)));
     this.addFileHashes(hashes);
     this.last = run;
     return changed;
@@ -298,13 +322,13 @@ export class JsiiChecker {
           compilerOptionsKey: this.compilerOptionsKey(),
           run,
           fileHashes: new Map(this.fileHashes),
-          shapeOf: (file) => shapeOf(this.isExternal(file) ? [] : this.statementsOf(file)),
+          shapeOf: async (file) => shapeOf(this.isExternal(file) ? [] : await this.statementsOf(file)),
         };
   }
 
   /** All files of the program: the sources, and the declaration files they use, such as those of dependencies. */
-  public programFiles(): readonly string[] {
-    return this.host.getProject().program.getSourceFileNames();
+  public async programFiles(): Promise<readonly string[]> {
+    return await this.host.getProject().program.getSourceFileNames();
   }
 
   /** The source files of the project. */
@@ -317,8 +341,8 @@ export class JsiiChecker {
   }
 
   /** The shape of a file before an edit: from the cache, or read from the program before it is updated. */
-  private shapeBefore(last: Run, file: string): FileShape {
-    return last.shapes != null ? last.shapes.get(file) ?? shapeOf([]) : shapeOf(this.statementsOf(file));
+  private async shapeBefore(last: Run, file: string): Promise<FileShape> {
+    return last.shapes != null ? last.shapes.get(file) ?? shapeOf([]) : shapeOf(await this.statementsOf(file));
   }
 
   /** Remember the hashes of the texts of `changed` files that the check reads: the open text, or the file on disk. */
@@ -351,24 +375,24 @@ export class JsiiChecker {
    * same as a full pass: when the edit changed the edited files outside their jsii types and their imports and exports,
    * when the submodules changed, or when this run validates the assembly and the last one did not.
    */
-  private partialRun(
+  private async partialRun(
     project: TypeScriptProject,
     layout: ReturnType<typeof outputLayout>,
     last: Run,
     changed: readonly string[],
     shapesBefore: readonly FileShape[],
     externalImpact: readonly string[],
-  ): Run | undefined {
-    const statementsAfter = changed.map((file) => this.statementsOf(file));
+  ): Promise<Run | undefined> {
+    const statementsAfter = await mapInOrder(changed, async (file) => this.statementsOf(file));
     // A change outside the project can change what the walk over the exports finds, such as re-exported types.
     const keepWalk = externalImpact.length === 0 && keepsExportWalk(last, changed, shapesBefore, statementsAfter);
     let revisitFiles: Set<string> | undefined;
-    const run = this.run(project, layout, {
+    const run = await this.run(project, layout, {
       types: last.types,
       exportWalk: keepWalk ? last.exportWalk : undefined,
-      select: (declarations) => {
+      select: async (declarations) => {
         const { fileOfType } = typeLocations(declarations);
-        revisitFiles = filesToRevisit(last, [...changed, ...externalImpact], fileOfType, (fqns) =>
+        revisitFiles = await filesToRevisit(last, [...changed, ...externalImpact], fileOfType, async (fqns) =>
           this.filesUsing(project, declarations, fqns),
         );
         return revisitFiles != null
@@ -408,21 +432,31 @@ export class JsiiChecker {
    * The files that refer to the declarations of the types `fqns`, as TypeScript finds the references. TypeScript gives
    * their paths in canonical form (lower case on a case-insensitive file system), so they are mapped to file names.
    */
-  private filesUsing(project: TypeScriptProject, declarations: ReadonlyMap<string, any>, fqns: readonly string[]) {
+  private async filesUsing(
+    project: TypeScriptProject,
+    declarations: ReadonlyMap<string, any>,
+    fqns: readonly string[],
+  ) {
     const fileNameOf = new Map<string, string>();
     for (const decl of declarations.values()) {
       const fileName: string = decl.getSourceFile().fileName;
       fileNameOf.set(project.api.getCanonicalFileName(fileName), fileName);
     }
     const names = fqns.map((fqn) => declarations.get(fqn)?.name).filter((name) => name != null);
-    return names.flatMap((name) => this.host.filesReferring(name)).map((p) => fileNameOf.get(p) ?? p);
+    return (await flatMapInOrder(names, async (name) => this.host.filesReferring(name))).map(
+      (p) => fileNameOf.get(p) ?? p,
+    );
   }
 
   /**
    * Assemble the project, and give the diagnostics, types and type files. With `reuse`, only the types it names are
    * visited again. `assembled` is false when the assembler failed, and then the types are not complete.
    */
-  private run(project: TypeScriptProject, layout: ReturnType<typeof outputLayout>, reuse?: ReusedTypes): Run {
+  private async run(
+    project: TypeScriptProject,
+    layout: ReturnType<typeof outputLayout>,
+    reuse?: ReusedTypes,
+  ): Promise<Run> {
     const assembler = new Assembler(this.host.ts, project, {
       packageJson: this.projectInfo.packageJson,
       projectInfo: this.projectInfo,
@@ -440,7 +474,7 @@ export class JsiiChecker {
     });
     let assembly: spec.Assembly | undefined;
     try {
-      assembly = assembler.assemble();
+      assembly = await assembler.assemble();
     } catch {
       // A failure of the assembler is not a diagnostic for a file. The ones it reported before are still given.
     }
@@ -454,7 +488,9 @@ export class JsiiChecker {
       exportWalk: assembler.exportWalk(),
       fileOfType,
       typeNames,
-      diagnostics: assembler.diagnostics.map((d) => checkedDiagnostic(assembler, d, fileOfType, fixContext)),
+      diagnostics: await mapInOrder(assembler.diagnostics, async (d) =>
+        checkedDiagnostic(assembler, d, fileOfType, fixContext),
+      ),
       suppressions: readSuppressions(assembler),
     };
   }
@@ -463,9 +499,9 @@ export class JsiiChecker {
    * The statements of a file, but its imports and exports. Another file can depend on them, such as on a type alias or
    * a base class that is not exported, so a partial run is only right when the statements are the same.
    */
-  private statementsOf(file: string): Statement[] {
+  private async statementsOf(file: string): Promise<Statement[]> {
     const { SyntaxKind } = this.host.ts;
-    const sourceFile = this.host.getProject().program.getSourceFile(file);
+    const sourceFile = await this.host.getProject().program.getSourceFile(file);
     const importsAndExports = [
       SyntaxKind.ImportDeclaration,
       SyntaxKind.ImportEqualsDeclaration,
@@ -483,8 +519,8 @@ export class JsiiChecker {
     });
   }
 
-  public close(): void {
-    this.host.close();
+  public async close(): Promise<void> {
+    await this.host.close();
   }
 }
 
@@ -612,12 +648,12 @@ function typeLocations(declarations: ReadonlyMap<string, any>) {
  * A diagnostic of a run. A suppressed warning becomes a hint, which the editor shows faintly at its place and leaves
  * out of the problems, with why it is suppressed.
  */
-function checkedDiagnostic(
+async function checkedDiagnostic(
   assembler: Assembler,
   diagnostic: JsiiDiagnostic,
   fileOfType: ReadonlyMap<string, string>,
   fixContext: Pick<FixContext, 'ts' | 'project' | 'projectRoot'>,
-): CheckedDiagnostic {
+): Promise<CheckedDiagnostic> {
   const owner = assembler.ownerOf(diagnostic);
   const directive = assembler.suppressionOf(diagnostic);
   const suppressed =
@@ -629,7 +665,7 @@ function checkedDiagnostic(
   const lsp = toLspDiagnostic(diagnostic);
   const data =
     lsp != null && suppressed == null
-      ? quickFixData({ diagnostic, node: assembler.nodeOf(diagnostic), ...fixContext })
+      ? await quickFixData({ diagnostic, node: assembler.nodeOf(diagnostic), ...fixContext })
       : undefined;
   if (lsp != null && data != null) {
     lsp.diagnostic = { ...lsp.diagnostic, data };

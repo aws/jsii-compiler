@@ -6,6 +6,7 @@ import chalk from 'chalk';
 import * as log4js from 'log4js';
 
 import { Assembler } from './assembler';
+import { flatMapInOrder } from './async-iteration';
 import { BackgroundCheck, BackgroundCheckResult, MIN_FILES_FOR_BACKGROUND_CHECK } from './background-check';
 import { findDependencyDirectory } from './common/find-utils';
 import { CompilerHost, TypeScriptProject } from './compiler-host';
@@ -250,13 +251,13 @@ function updateWatchers(
  * Build again after a file change in watch mode. Nothing is built when the project directory was removed, since there
  * is nothing to build and no place to write to. A `JsiiError` is logged, and watching goes on.
  */
-function rebuildAfterChange(root: string, status: WatchStatus, compile: () => void): void {
+async function rebuildAfterChange(root: string, status: WatchStatus, compile: () => Promise<void>): Promise<void> {
   if (!fs.existsSync(root)) {
     return;
   }
   status(6032, 'File change detected. Starting incremental compilation...');
   try {
-    compile();
+    await compile();
   } catch (e) {
     if (!(e instanceof utils.JsiiError)) {
       throw e;
@@ -334,7 +335,7 @@ export class Compiler {
    *              logic. The generated tsconfig then lists exactly these files.
    *              This is useful, for example, to test "negatives".
    */
-  public emit(...files: string[]): EmitResult {
+  public async emit(...files: string[]): Promise<EmitResult> {
     if (files.length > 0 && this.userProvidedTypeScriptConfig) {
       throw new utils.JsiiError('Explicit source files cannot be combined with a user-provided tsconfig');
     }
@@ -344,7 +345,7 @@ export class Compiler {
 
     const preDiagnostics: Diagnostic[] = [...this.configDiagnostics, ...(this.options.projectInfoDiagnostics ?? [])];
 
-    const result = buildProject({
+    const result = await buildProject({
       projectRoot: this.projectRoot,
       projectInfo: this.options.projectInfo,
       tsconfigFileName: this.configFileName,
@@ -407,8 +408,18 @@ export class Compiler {
     const generatedTsconfig = this.userProvidedTypeScriptConfig ? undefined : path.resolve(this.configPath);
 
     let timer: NodeJS.Timeout | undefined;
-    const rebuild = () => rebuildAfterChange(root, status, compile);
+    // A change during a build starts the next build once this one is done, as when builds were sync.
+    let building = Promise.resolve();
+    const rebuild = () => {
+      building = building.then(async () => rebuildAfterChange(root, status, compile));
+    };
+    // The events of a build's own output are only known as such once it is done, so events wait until then.
+    let eventsDuringBuild: Array<() => void> | undefined;
     const onEvent = (dir: string) => (event: string, name: string | Buffer | null) => {
+      if (eventsDuringBuild != null) {
+        eventsDuringBuild.push(() => onEvent(dir)(event, name));
+        return;
+      }
       if (name != null && isWatchedChange(state, event, path.resolve(dir, name.toString()))) {
         // Coalesce bursts of changes, like TypeScript does.
         clearTimeout(timer);
@@ -426,20 +437,28 @@ export class Compiler {
     };
 
     let firstBuild = true;
-    const compile = () => {
+    const compile = async () => {
       const startTime = Date.now();
       this.watching = true;
       // The constructor validated the tsconfig before the first build.
       const invalid = firstBuild ? undefined : this.revalidateUserTsconfig();
       firstBuild = false;
-      const emitResult: EmitResult = invalid != null ? { emitSkipped: true, diagnostics: [invalid] } : this.emit();
-      if (this.watchInputs != null) {
-        updateWatchState(state, this.watchInputs, generatedTsconfig);
-        updateWatchers(watchers, outsideDirectories(state, root), root, onEvent);
-        updatePolledConfigFiles(polledConfigFiles, state.configFiles, onConfigFileChange);
+      eventsDuringBuild = [];
+      try {
+        const emitResult: EmitResult =
+          invalid != null ? { emitSkipped: true, diagnostics: [invalid] } : await this.emit();
+        if (this.watchInputs != null) {
+          updateWatchState(state, this.watchInputs, generatedTsconfig);
+          updateWatchers(watchers, outsideDirectories(state, root), root, onEvent);
+          updatePolledConfigFiles(polledConfigFiles, state.configFiles, onConfigFileChange);
+        }
+        state.emitted = new Set((emitResult.emittedFiles ?? []).map((f) => path.resolve(f)));
+        reportWatchBuild(emitResult, startTime, this.projectRoot, status, opts);
+      } finally {
+        const events = eventsDuringBuild;
+        eventsDuringBuild = undefined;
+        for (const replay of events) replay();
       }
-      state.emitted = new Set((emitResult.emittedFiles ?? []).map((f) => path.resolve(f)));
-      reportWatchBuild(emitResult, startTime, this.projectRoot, status, opts);
     };
 
     const handle: WatchHandle = {
@@ -455,7 +474,7 @@ export class Compiler {
 
     status(6031, 'Starting compilation in watch mode...');
     try {
-      compile();
+      await compile();
     } catch (e) {
       handle.close();
       throw e;
@@ -807,15 +826,15 @@ export interface WatchInputs {
  * shortcut: the `include` patterns are those of the tsconfig itself (or `**` / `*` when it has neither `include` nor
  * `files`), not ones it inherits from an `extends` base; read the bases' patterns if that comes up.
  */
-function watchInputs(project: TypeScriptProject): WatchInputs {
+async function watchInputs(project: TypeScriptProject): Promise<WatchInputs> {
   const program = project.program;
   const options = program.getCompilerOptions();
-  const configFileNames: readonly string[] = program.getConfigFileNames();
+  const configFileNames: readonly string[] = await program.getConfigFileNames();
   const configDir = configFileNames.length > 0 ? path.dirname(configFileNames[0]) : program.getCurrentDirectory();
   const raw = project.parsedCommandLine.raw ?? {};
   const include: readonly string[] = raw.include ?? (raw.files == null ? ['**/*'] : []);
   return {
-    files: program.getSourceFileNames().map((f: string) => path.resolve(f)),
+    files: (await program.getSourceFileNames()).map((f: string) => path.resolve(f)),
     configFiles: configFileNames.map((f) => path.resolve(f)),
     directories: include.map((pattern) => {
       const segments = pattern.split(/[\\/]/);
@@ -885,16 +904,16 @@ function isOutsideOfDirectory(relativePath: string): boolean {
 /**
  * Run the ts backend for a package: produce and write the `.jsii` assembly.
  */
-export function buildProject(options: BuildProjectOptions): BuildProjectResult {
-  const { host, project } = openProject(options);
+export async function buildProject(options: BuildProjectOptions): Promise<BuildProjectResult> {
+  const { host, project } = await openProject(options);
   const layout = outputLayout(options, project);
   const check = startBackgroundCheck(host, project, options.projectRoot);
   try {
-    return new ProjectBuild(options, host, project, layout, check).run();
+    return await new ProjectBuild(options, host, project, layout, check).run();
   } finally {
-    logTimingInfo(host);
+    await logTimingInfo(host);
     check?.wait();
-    host.close();
+    await host.close();
   }
 }
 
@@ -907,9 +926,9 @@ export function buildProject(options: BuildProjectOptions): BuildProjectResult {
  * writes it into the tsconfig and opens the project again. TypeScript does not always report this case (TS5011), for
  * example not for a composite project, so it is checked on the options.
  */
-function openProject(options: BuildProjectOptions): { host: CompilerHost; project: TypeScriptProject } {
+async function openProject(options: BuildProjectOptions): Promise<{ host: CompilerHost; project: TypeScriptProject }> {
   const { projectRoot, projectInfo, tsconfigFileName } = options;
-  const host = CompilerHost.open(projectRoot, tsconfigFileName);
+  const host = await CompilerHost.open(projectRoot, tsconfigFileName);
   const project = host.getProject();
   if (!options.generatedTsconfig || projectInfo.tsc?.rootDir != null) {
     return { host, project };
@@ -926,8 +945,8 @@ function openProject(options: BuildProjectOptions): { host: CompilerHost; projec
   const tsconfig = JSON.parse(fs.readFileSync(tsconfigPath, 'utf8'));
   tsconfig.compilerOptions = { ...tsconfig.compilerOptions, rootDir: inferred };
   fs.writeFileSync(tsconfigPath, JSON.stringify(tsconfig, null, 2), 'utf8');
-  host.close();
-  const reopened = CompilerHost.open(projectRoot, tsconfigFileName);
+  await host.close();
+  const reopened = await CompilerHost.open(projectRoot, tsconfigFileName);
   return { host: reopened, project: reopened.getProject() };
 }
 
@@ -983,11 +1002,11 @@ function startBackgroundCheck(
 }
 
 /** With `JSII_TS7_TIMING`, log how many requests the build sent to the TypeScript 7 process, and their cost. */
-function logTimingInfo(host: CompilerHost) {
+async function logTimingInfo(host: CompilerHost) {
   if (!process.env.JSII_TS7_TIMING) {
     return;
   }
-  const t = host.getTimingInfo?.();
+  const t = await host.getTimingInfo?.();
   if (t?.totals) {
     LOG.info(
       `ts timing: requests=${t.totals.requestCount} roundTripMs=${Math.round(t.totals.roundTripMs)} ` +
@@ -1034,11 +1053,11 @@ class ProjectBuild {
     private readonly check: BackgroundCheck | undefined,
   ) {}
 
-  public run(): BuildProjectResult {
+  public async run(): Promise<BuildProjectResult> {
     if (this.check == null) {
-      this.settleTsDiagnostics();
+      await this.settleTsDiagnostics();
     }
-    const assembled = this.assemble();
+    const assembled = await this.assemble();
 
     // No `.jsii` is written when TypeScript reported errors, or when the configuration's or the assembler's diagnostics
     // fail the build (with `failOnWarnings`, their warnings too). The type model is still checked and reported.
@@ -1051,7 +1070,7 @@ class ProjectBuild {
         ? assembled.assembly
         : undefined;
     const filesFromWorker = this.startAssemblyFiles(assemblyToWrite);
-    const emit = this.emit(assembled);
+    const emit = await this.emit(assembled);
     this.writeAssemblyFile(assemblyToWrite, filesFromWorker);
 
     // The diagnostics of the emit itself, such as TS5033 when an output file cannot be written, fail the build too.
@@ -1066,7 +1085,7 @@ class ProjectBuild {
       emittedFiles: failed ? [] : emit.emittedFiles,
       emitSkipped: failed,
       diagnostics: this.diagnostics,
-      watchInputs: this.options.listWatchInputs ? watchInputs(this.project) : undefined,
+      watchInputs: this.options.listWatchInputs ? await watchInputs(this.project) : undefined,
     };
   }
 
@@ -1084,13 +1103,13 @@ class ProjectBuild {
   }
 
   /** Take the results of the type check, from the background check when one runs, and report them first. */
-  private settleTsDiagnostics() {
+  private async settleTsDiagnostics() {
     if (this.tsSettled) {
       return;
     }
     this.tsSettled = true;
     const checked = this.check?.wait();
-    const tsDiagnostics = toDiagnostics(checked?.diagnostics ?? tsDiagnosticsOf(this.project.program));
+    const tsDiagnostics = toDiagnostics(checked?.diagnostics ?? (await tsDiagnosticsOf(this.project.program)));
     this.checkedEmit = checked?.emit;
     this.logFailure('Compilation', tsDiagnostics);
     // As on main, a configuration that fails the build is checked next, and logs no line of its own. The later steps
@@ -1106,10 +1125,10 @@ class ProjectBuild {
    * Run the assembler. Like jsii on TypeScript 6, a failure while assembling is reported as a JSII9997 error
    * diagnostic rather than crashing the build. TypeScript's diagnostics are reported before the assembler's.
    */
-  private assemble(): AssembleResult {
+  private async assemble(): Promise<AssembleResult> {
     const { entry, tscRootDir, tscOutDir } = this.layout;
-    if (!this.project.program.getSourceFile(entry)) {
-      this.settleTsDiagnostics();
+    if (!(await this.project.program.getSourceFile(entry))) {
+      await this.settleTsDiagnostics();
       log4js.getLogger('jsii/assembler').debug('Skipping emit due to errors.');
       this.logFailure('Type model', undefined);
       this.diagnostics.push(missingEntryDiagnostic(entry, this.options.projectInfo, tscRootDir, tscOutDir));
@@ -1120,15 +1139,15 @@ class ProjectBuild {
     let assembled: spec.Assembly | undefined;
     let assembleError: any;
     try {
-      assembled = assembler.assemble();
+      assembled = await assembler.assemble();
     } catch (e: any) {
       assembleError = e;
     }
-    this.settleTsDiagnostics();
+    await this.settleTsDiagnostics();
 
     let result: AssembleResult;
     if (assembled != null) {
-      result = this.takeAssembly(assembler, assembled);
+      result = await this.takeAssembly(assembler, assembled);
     } else {
       this.diagnostics.push(
         ...assembler.diagnostics,
@@ -1153,8 +1172,8 @@ class ProjectBuild {
       tscOutDir: this.layout.tscOutDir,
       readme: loadReadme(projectRoot),
       compressAssembly: this.options.compressAssembly,
-      hasTypeScriptErrors: () => {
-        this.settleTsDiagnostics();
+      hasTypeScriptErrors: async () => {
+        await this.settleTsDiagnostics();
         return this.tsHasErrors;
       },
     });
@@ -1164,7 +1183,7 @@ class ProjectBuild {
    * Report the assembler's diagnostics, and make the deprecation warnings. When making the warnings fails, the build
    * reports JSII9997 instead of the assembler's diagnostics, and emits no warnings.
    */
-  private takeAssembly(assembler: Assembler, assembly: spec.Assembly): AssembleResult {
+  private async takeAssembly(assembler: Assembler, assembly: spec.Assembly): Promise<AssembleResult> {
     const result = {
       assembly,
       strippedClasses: assembler.strippedClasses,
@@ -1172,7 +1191,7 @@ class ProjectBuild {
     };
     try {
       const jsiiDiagnostics = assembler.diagnostics;
-      const deprecationWarnings = this.makeDeprecationWarnings(assembler, assembly);
+      const deprecationWarnings = await this.makeDeprecationWarnings(assembler, assembly);
       this.diagnostics.push(...jsiiDiagnostics);
       this.logFailure('Type model', jsiiDiagnostics);
       return {
@@ -1193,10 +1212,10 @@ class ProjectBuild {
    * and no public API uses a type that `--strip-deprecated` removes (JSII3999: the warnings cannot be made for that
    * type), even when a validator reports an error.
    */
-  private makeDeprecationWarnings(
+  private async makeDeprecationWarnings(
     assembler: Assembler,
     assembly: spec.Assembly,
-  ): DeprecationWarningsInjector | undefined {
+  ): Promise<DeprecationWarningsInjector | undefined> {
     if (assembler.typeModelFailed || assembler.strippedTypeInUse || !this.options.addDeprecationWarnings) {
       return undefined;
     }
@@ -1209,7 +1228,7 @@ class ProjectBuild {
       this.project,
       assembler.enumMemberDeclarations,
     );
-    deprecationWarnings.process(assembly, this.options.projectInfo);
+    await deprecationWarnings.process(assembly, this.options.projectInfo);
     return deprecationWarnings;
   }
 
@@ -1253,7 +1272,7 @@ class ProjectBuild {
    * jsii errors. A failed emit fails the build with a diagnostic, while the `.jsii` file is still written to help
    * debugging.
    */
-  private emit(assembled: AssembleResult): EmitProjectResult & { readonly failed: boolean } {
+  private async emit(assembled: AssembleResult): Promise<EmitProjectResult & { readonly failed: boolean }> {
     const skipped = { emittedFiles: [], diagnostics: [], failed: true };
     // With TypeScript errors and `noEmitOnError`, TypeScript writes no files, so jsii does not call the emit. After a
     // background check, that call makes TypeScript type-check the program again in this process.
@@ -1261,7 +1280,7 @@ class ProjectBuild {
       return skipped;
     }
     try {
-      const result = emitProject(this.host.ts, this.project, {
+      const result = await emitProject(this.host.ts, this.project, {
         projectRoot: this.options.projectRoot,
         assembly:
           assembled.assembly ?? ({ version: this.options.projectInfo.version, types: {} } as unknown as spec.Assembly),
@@ -1313,9 +1332,10 @@ const ALL_DIAGNOSTICS = [
 ];
 
 /** The program's pre-emit diagnostics, in the shape of the API. */
-function tsDiagnosticsOf(program: any, names = ALL_DIAGNOSTICS): any[] {
-  const call = (name: string): any[] => (typeof program[name] === 'function' ? program[name]() ?? [] : []);
-  return names.flatMap(call);
+async function tsDiagnosticsOf(program: any, names = ALL_DIAGNOSTICS): Promise<any[]> {
+  const call = async (name: string): Promise<any[]> =>
+    typeof program[name] === 'function' ? (await program[name]()) ?? [] : [];
+  return flatMapInOrder(names, call);
 }
 
 /** The diagnostics of the API as jsii's, with the text of the files they point into. */

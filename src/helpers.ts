@@ -55,11 +55,11 @@ export const ASSEMBLY_FEATURES_SUPPORTED: spec.JsiiFeature[] = [
  * @param options accepts a callback for historical reasons but really expects to
  *                take an options object.
  */
-export function sourceToAssemblyHelper(
+export async function sourceToAssemblyHelper(
   source: string | MultipleSourceFiles,
   options?: TestCompilationOptions | ((obj: PackageJson) => void),
-): spec.Assembly {
-  const result = compileJsiiForTest(source, options);
+): Promise<spec.Assembly> {
+  const result = await compileJsiiForTest(source, options);
   if (result.type !== 'success') {
     throw new Error('Compilation failed');
   }
@@ -124,11 +124,11 @@ export interface HelperCompilationFailure {
  * @param options accepts a callback for historical reasons but really expects to
  *                take an options object.
  */
-export function compileJsiiForTest<O extends TestCompilationOptions>(
+export async function compileJsiiForTest<O extends TestCompilationOptions>(
   source: string | { 'index.ts': string; [name: string]: string },
   options?: O | ((obj: PackageJson) => void),
   compilerOptions?: Omit<CompilerOptions, 'projectInfo' | 'watch'>,
-): ResultOrSuccess<O> {
+): Promise<ResultOrSuccess<O>> {
   if (typeof source === 'string') {
     source = { 'index.ts': source };
   }
@@ -140,7 +140,7 @@ export function compileJsiiForTest<O extends TestCompilationOptions>(
   const dir = compilationDirectory ?? fs.mkdtempSync(path.join(os.tmpdir(), 'jsii'));
   try {
     // The real path, as TypeScript gives the paths of the files (no symlinks, and no 8.3 short names on Windows).
-    return compileInDirectory(fs.realpathSync.native(dir), source, options, compilerOptions);
+    return await compileInDirectory(fs.realpathSync.native(dir), source, options, compilerOptions);
   } finally {
     if (compilationDirectory == null) {
       fs.rmSync(dir, { force: true, recursive: true });
@@ -148,12 +148,12 @@ export function compileJsiiForTest<O extends TestCompilationOptions>(
   }
 }
 
-function compileInDirectory<O extends TestCompilationOptions>(
+async function compileInDirectory<O extends TestCompilationOptions>(
   dir: string,
   source: { 'index.ts': string; [name: string]: string },
   options?: O | ((obj: PackageJson) => void),
   compilerOptions?: Omit<CompilerOptions, 'projectInfo' | 'watch'>,
-): ResultOrSuccess<O> {
+): Promise<ResultOrSuccess<O>> {
   for (const [fileName, content] of Object.entries(source)) {
     fs.mkdirSync(path.join(dir, path.dirname(fileName)), { recursive: true });
     fs.writeFileSync(path.join(dir, fileName), content, { encoding: 'utf-8' });
@@ -171,7 +171,7 @@ function compileInDirectory<O extends TestCompilationOptions>(
     projectInfo,
     ...compilerOptions,
   });
-  const emitResult = compiler.emit();
+  const emitResult = await compiler.emit();
 
   const errors = emitResult.diagnostics.filter((d) => d.category === DiagnosticCategory.Error);
 
@@ -334,10 +334,10 @@ export class TestWorkspace {
   /**
    * Execute a block with a temporary workspace
    */
-  public static withWorkspace<A>(block: (ws: TestWorkspace) => A): A {
+  public static async withWorkspace<A>(block: (ws: TestWorkspace) => A | Promise<A>): Promise<A> {
     const ws = TestWorkspace.create();
     try {
-      return block(ws);
+      return await block(ws);
     } finally {
       ws.cleanup();
     }
