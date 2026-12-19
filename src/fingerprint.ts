@@ -19,14 +19,64 @@ export interface AssemblyFile {
 /**
  * The files `writeAssembly` of `@jsii/spec` writes for an assembly, in the order it writes them: `.jsii`, or the
  * `.jsii` that points to the compressed file and then `.jsii.gz`. Each `data` has an `ArrayBuffer` of its own, so it can
- * be transferred to another thread.
+ * be transferred to another thread. The compressed text is made of several gzip members (see `textPieces`).
  */
 export function assemblyFiles(assembly: spec.Assembly, compress: boolean): AssemblyFile[] {
   const text = (value: string) => new TextEncoder().encode(value);
   if (!compress) {
     return [{ name: spec.SPEC_FILE_NAME, data: text(JSON.stringify(assembly, null, 2)) }];
   }
-  const gzipped = zlib.gzipSync(JSON.stringify(assembly));
+  return compressedFiles(Buffer.concat(textPieces(assembly).map((piece) => zlib.gzipSync(piece))));
+}
+
+/**
+ * `JSON.stringify(assembly)`, in pieces that are compressed as separate gzip members: the keys before the types, the
+ * types of each submodule, and the keys after the types. A gzip reader joins the members into one text. A build can
+ * then compress again only the pieces that changed since the last build.
+ */
+function textPieces(assembly: spec.Assembly): string[] {
+  const before: string[] = [];
+  const after: string[] = [];
+  let types: string[] | undefined;
+  for (const [key, value] of Object.entries(assembly)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (key === 'types') {
+      types = typePieces(assembly);
+    } else {
+      (types == null ? before : after).push(`${JSON.stringify(key)}:${JSON.stringify(value)}`);
+    }
+  }
+  if (types == null) {
+    return [`{${before.join(',')}}`];
+  }
+  return [`{${[...before, '"types":{'].join(',')}`, ...types, `}${after.map((entry) => `,${entry}`).join('')}}`];
+}
+
+/**
+ * The text of the types of an assembly, one piece for each run of types of the same submodule, with the comma between
+ * two types at the start of the later piece. A type that is in no submodule belongs to the assembly itself.
+ */
+function typePieces(assembly: spec.Assembly): string[] {
+  const groupOf = (fqn: string) => {
+    const topLevel = fqn.split('.').slice(0, 2).join('.');
+    return assembly.submodules?.[topLevel] != null ? topLevel : assembly.name;
+  };
+  const pieces: Array<{ group: string; entries: string[] }> = [];
+  for (const [fqn, type] of Object.entries(assembly.types ?? {})) {
+    const group = groupOf(fqn);
+    if (pieces.length === 0 || pieces[pieces.length - 1].group !== group) {
+      pieces.push({ group, entries: [] });
+    }
+    pieces[pieces.length - 1].entries.push(`${JSON.stringify(fqn)}:${JSON.stringify(type)}`);
+  }
+  return pieces.map(({ entries }, i) => `${i > 0 ? ',' : ''}${entries.join(',')}`);
+}
+
+/** The `.jsii` file that points to the compressed file, and the compressed file. */
+function compressedFiles(gzipped: Buffer): AssemblyFile[] {
+  const text = (value: string) => new TextEncoder().encode(value);
   return [
     {
       name: spec.SPEC_FILE_NAME,
