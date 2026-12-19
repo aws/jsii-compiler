@@ -475,7 +475,7 @@ class DependencyResolver {
       }
 
       const actualVersion = resolved.dependencyInfo.assembly.version;
-      if (!semver.satisfies(actualVersion, declaration)) {
+      if (!semver.satisfies(actualVersion, resolved.resolvedVersion)) {
         throw new JsiiError(
           `Declared dependency on version ${declaration} of ${name}, but version ${actualVersion} was found`,
         );
