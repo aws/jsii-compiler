@@ -1,13 +1,14 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { loadAssemblyFromPath, writeAssembly } from '@jsii/spec';
 
 import { makeProjectInfo } from './make-project-info';
 import { Compiler } from '../../../src/compiler';
 import { CompilerHost } from '../../../src/compiler-host';
 import { Diagnostic } from '../../../src/diagnostic';
-import { AssemblyFiles, fingerprint } from '../../../src/fingerprint';
+import { AssemblyFile, AssemblyFiles, assemblyFiles, fingerprint } from '../../../src/fingerprint';
 import { TypeScriptConfigValidationRuleSet } from '../../../src/tsconfig';
 import { posixPath } from '../../../src/utils';
 import { programFileNames } from '../../../src/watch-edit';
@@ -306,33 +307,46 @@ test('programFileNames gives the names TypeScript uses for paths the file watche
   }
 });
 
-test('AssemblyFiles makes the files writeAssembly writes, and none again for the same assembly', () => {
-  const type = (name: string) => ({
-    kind: 'class',
-    fqn: `pkg.${name}`,
-    name,
-    assembly: 'pkg',
-    docs: { summary: name },
-  });
-  const assembly: any = { version: '1.0.0', name: 'pkg', readme: undefined, types: { 'pkg.B': type('B') } };
-  assembly.types['pkg.A'] = type('A');
-  const expected = (value: any) => {
+test('AssemblyFiles makes the files a full build makes, and none again for the same assembly', () => {
+  const type = (fqn: string) => ({ kind: 'class', fqn, name: fqn, assembly: 'pkg', docs: { summary: fqn } });
+  const assembly: any = {
+    version: '1.0.0',
+    name: 'pkg',
+    readme: undefined,
+    submodules: { 'pkg.sub': {} },
+    types: { 'pkg.sub.D': type('pkg.sub.D'), 'pkg.B': type('pkg.B') },
+  };
+  assembly.types['pkg.A'] = type('pkg.A');
+  // The text of the compressed file is the text that @jsii/spec's writer writes.
+  const writerText = (value: any) => {
     const dir = mkdtempSync(join(tmpdir(), 'jsii-assembly-files-'));
     try {
       writeAssembly(dir, fingerprint(structuredClone(value)), { compress: true });
-      return ['.jsii', '.jsii.gz'].map((name) => readFileSync(join(dir, name)).toString('base64'));
+      return gunzipSync(readFileSync(join(dir, '.jsii.gz'))).toString('utf8');
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }
   };
-  const made = (files: ReturnType<AssemblyFiles['compressed']>) =>
-    files?.map((f) => Buffer.from(f.data).toString('base64'));
+  const bytes = (files: AssemblyFile[] | undefined) => files?.map((f) => Buffer.from(f.data).toString('base64'));
+  const fullBuild = (value: any) => assemblyFiles(fingerprint(structuredClone(value)), true);
+  const check = (files: AssemblyFile[] | undefined, value: any) => {
+    expect(bytes(files)).toEqual(bytes(fullBuild(value)));
+    expect(gunzipSync(files![1].data).toString('utf8')).toBe(writerText(value));
+    // @jsii/spec's reader reads all the gzip members.
+    const dir = mkdtempSync(join(tmpdir(), 'jsii-assembly-files-read-'));
+    try {
+      for (const file of files!) writeFileSync(join(dir, file.name), file.data);
+      expect(Object.keys(loadAssemblyFromPath(dir, false).types ?? {})).toEqual(Object.keys(value.types).sort());
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  };
 
   const files = new AssemblyFiles();
-  expect(made(files.compressed(assembly))).toEqual(expected(assembly));
+  check(files.compressed(assembly), assembly);
   expect(files.compressed({ ...assembly, types: { ...assembly.types } })).toBeUndefined();
-  const changed = { ...assembly, types: { ...assembly.types, 'pkg.A': type('C') } };
-  expect(made(files.compressed(changed))).toEqual(expected(changed));
+  const changed = { ...assembly, types: { ...assembly.types, 'pkg.sub.D': type('pkg.sub.E') } };
+  check(files.compressed(changed), changed);
   // The kept types cannot change behind the back of their kept texts.
   expect(() => (assembly.types['pkg.B'].docs.summary = 'other')).toThrow();
 });

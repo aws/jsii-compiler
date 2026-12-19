@@ -76,13 +76,16 @@ function typePieces(assembly: spec.Assembly, typeText: (type: spec.Type) => stri
 
 /**
  * The compressed files of `fingerprint(assembly)` in watch mode, where each build changes only a few types. The text
- * of each type is made once and kept, and the files are not made again for an assembly that did not change.
+ * of each type is made once and kept, a piece of the text is compressed again only when it changed, and the files are
+ * not made again for an assembly that did not change.
  *
  * @internal for watch mode.
  */
 export class AssemblyFiles {
   /** The text of each type as `fingerprint` sorts it. A type is frozen once its text is kept, so it cannot change. */
   private readonly typeTexts = new WeakMap<spec.Type, string>();
+  /** The last text of each piece, by its place in the text, and that text compressed. */
+  private members: ReadonlyArray<{ readonly text: string; readonly gzipped: Buffer }> = [];
   private lastHash?: string;
 
   /** The files, or `undefined` when they are the same as those of the last call. */
@@ -101,7 +104,11 @@ export class AssemblyFiles {
     // The fingerprint is the last key of `fingerprint(assembly)`, so its text goes at the end of the last piece.
     const last = pieces.length - 1;
     pieces[last] = `${pieces[last].slice(0, -1)},"fingerprint":${JSON.stringify(fingerprintText)}}`;
-    return compressedFiles(Buffer.concat(pieces.map((piece) => zlib.gzipSync(piece))));
+    // A piece is compressed again only when its text differs from the piece at its place in the last call.
+    this.members = pieces.map((text, i) =>
+      this.members[i]?.text === text ? this.members[i] : { text, gzipped: zlib.gzipSync(text) },
+    );
+    return compressedFiles(Buffer.concat(this.members.map((member) => member.gzipped)));
   }
 
   private typeText(type: spec.Type): string {
