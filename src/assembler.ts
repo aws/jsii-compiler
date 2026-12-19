@@ -64,7 +64,7 @@ import {
 } from './type-reference';
 import { isBehavioralInterfaceType, isDataType, visitTypeReference } from './type-visitor';
 import { JsiiError, parentFqn, posixPath } from './utils';
-import { Validator } from './validator';
+import { setOverrides, Validator } from './validator';
 import { SHORT_VERSION, VERSION } from './version';
 import { parseWarningCodes, suppressInline } from './warnings';
 
@@ -122,6 +122,25 @@ export interface ReusedTypes {
   readonly select: (declarations: ReadonlyMap<string, any>) => ReuseSelection | undefined;
   /** The walk over the exports of the earlier run, to take instead of walking them again, when the edit keeps it. */
   readonly exportWalk?: WalkedExports;
+  /** What the visit of each type of the earlier run added beside the type itself, for a build that writes output. */
+  readonly contributions?: ReadonlyMap<string, TypeContribution>;
+}
+
+/**
+ * What the visit of a type adds to the assembler beside the type itself, which a build needs for its output. A run
+ * that takes the type from an earlier one adds these instead of visiting it again.
+ *
+ * @internal for watch mode.
+ */
+export interface TypeContribution {
+  /** The declarations (handles) of its members that --strip-deprecated drops, in the order they were found. */
+  readonly strippedDeclarations: readonly any[];
+  /** The jsii features its visit used. */
+  readonly features: readonly spec.JsiiFeature[];
+  /** For an enum, the declarations (handles) of its members, by name. */
+  readonly enumMembers?: ReadonlyMap<string, any>;
+  /** With --strip-deprecated, its base class and interfaces before the stripped types are removed from them. */
+  readonly unstrippedHeritage?: { readonly base?: string; readonly interfaces: readonly string[] };
 }
 
 /**
@@ -143,6 +162,19 @@ export interface WalkedExports {
   readonly submoduleSymbols: ReadonlyMap<string, any>;
   readonly submodules: Readonly<Record<string, spec.Submodule>>;
   readonly diagnostics: readonly JsiiDiagnostic[];
+  /** How each of the `diagnostics` was reported, to report it again at its new place after an edit of its file. */
+  readonly reports: ReadonlyMap<JsiiDiagnostic, WalkReport>;
+}
+
+/**
+ * How the walk over the exports reported a diagnostic: its code, its node and the arguments of its message.
+ *
+ * @internal for the jsii language server.
+ */
+export interface WalkReport {
+  readonly code: Code<any>;
+  readonly node: any;
+  readonly args: readonly unknown[];
 }
 
 /**
@@ -537,7 +569,7 @@ function overrideFromBase<T extends spec.Method | spec.Property>(
     return overrideFromBase(member, baseType, pick, isCovariant, dereference);
   }
   const covariant = isCovariant(member, overridden, dereference);
-  (member as any).overrides = baseType.fqn;
+  setOverrides(member, baseType.fqn);
   return covariant;
 }
 
@@ -617,7 +649,7 @@ function implementationOf<T extends spec.Method | spec.Property>(
       continue;
     }
     if (pick(ifaceType)?.some((m) => m.name === member.name)) {
-      (member as any).overrides = (member as any).overrides ?? ifaceType.fqn;
+      setOverrides(member, member.overrides ?? ifaceType.fqn);
       return true;
     }
     if (implementationOf(member, ifaceType, pick, dereference)) {
@@ -700,6 +732,10 @@ export class Assembler {
 
   /** The jsii features the assembly makes use of. */
   private readonly usedFeatures = new Set<spec.JsiiFeature>();
+  /** Each use of a feature while the types are visited, in order, so that the uses of one visit can be told apart. */
+  private readonly featureUses: spec.JsiiFeature[] = [];
+  /** What the visit of each type added beside the type itself (see `TypeContribution`). */
+  private readonly contributions = new Map<string, TypeContribution>();
 
   /** FQNs of classes without their own constructor, whose initializer is the base type's. */
   private readonly inheritsInitializer = new Set<string>();
@@ -785,6 +821,10 @@ export class Assembler {
   private readonly deferred = new Array<{ readonly owner?: string; readonly check: () => void }>();
   /** The diagnostics of the walk over the exports. */
   private walkDiagnostics: JsiiDiagnostic[] = [];
+  /** How each of the `walkDiagnostics` was reported. */
+  private readonly walkReports = new Map<JsiiDiagnostic, WalkReport>();
+  /** Whether the walk over the exports runs, so that `_report` records how it reports. */
+  private walking = false;
   /** The types this run takes from an earlier one (`options.reuse`), once the exports are walked. */
   private reuseSelection?: ReuseSelection;
   /** The fqn of the type being visited, which owns the diagnostics and deferred checks made meanwhile. */
@@ -845,7 +885,9 @@ export class Assembler {
       this._takeExportWalk(earlierWalk);
     } else {
       const before = this._diagnostics.length;
+      this.walking = true;
       this._registerEntryModuleExports();
+      this.walking = false;
       this.walkDiagnostics = this._diagnostics.slice(before);
     }
     this._visitRegisteredTypes();
@@ -899,6 +941,7 @@ export class Assembler {
       submoduleSymbols: new Map(this.submoduleSymbols),
       submodules: { ...this.submodules },
       diagnostics: [...this.walkDiagnostics],
+      reports: new Map(this.walkReports),
     };
   }
 
@@ -919,8 +962,57 @@ export class Assembler {
     this.strippedClasses.push(...walk.strippedClasses);
     for (const [fqn, sym] of walk.submoduleSymbols.entries()) this.submoduleSymbols.set(fqn, sym);
     Object.assign(this.submodules, walk.submodules);
-    this._diagnostics.push(...walk.diagnostics);
-    this.walkDiagnostics = [...walk.diagnostics];
+    this.walkDiagnostics = walk.diagnostics.map((d) => this._walkDiagnosticInThisProgram(d, walk.reports.get(d)));
+    this._diagnostics.push(...this.walkDiagnostics);
+  }
+
+  /**
+   * A diagnostic of an earlier walk over the exports, in this run's program. When the text of its file changed, the
+   * edit kept the statements the walk reads, but they can have moved: the diagnostic is reported again at its node in
+   * this run's program.
+   */
+  private _walkDiagnosticInThisProgram(diagnostic: JsiiDiagnostic, report: WalkReport | undefined): JsiiDiagnostic {
+    const file = diagnostic.file;
+    const sourceFile = file != null ? this.program.getSourceFile(file.fileName) : undefined;
+    if (file == null || (sourceFile != null && sourceTextOf(sourceFile) === file.text)) {
+      if (report != null) {
+        this.walkReports.set(diagnostic, report);
+      }
+      return diagnostic;
+    }
+    const node = report != null && sourceFile != null ? this._nodeInThisProgram(report.node, sourceFile) : undefined;
+    if (report == null || node == null || diagnostic.relatedInformation.length > 0) {
+      throw new Error(`The diagnostic of the walk over the exports at ${file.fileName} cannot be moved`);
+    }
+    const moved = this._createDiagnostic(report.code, node, ...(report.args as any[]));
+    this.walkReports.set(moved, { ...report, node });
+    return moved;
+  }
+
+  /**
+   * The node in `sourceFile`, this run's version of the file of `node`, at the same place in the same top-level
+   * statement. Gives `undefined` when that statement changed.
+   */
+  private _nodeInThisProgram(node: any, sourceFile: any): any {
+    const { SyntaxKind } = this.ts;
+    const before = node.getSourceFile();
+    let statement = node;
+    while (statement.parent != null && statement.parent.kind !== SyntaxKind.SourceFile) {
+      statement = statement.parent;
+    }
+    const index = before.statements.findIndex((s: any) => s.pos === statement.pos && s.end === statement.end);
+    const after = sourceFile.statements[index];
+    const textOf = (sf: any, n: any) => sourceTextOf(sf).slice(n.getStart(sf), n.end);
+    if (after == null || after.kind !== statement.kind || textOf(sourceFile, after) !== textOf(before, statement)) {
+      return undefined;
+    }
+    const start = node.getStart(before) - statement.getStart(before) + after.getStart(sourceFile);
+    const length = node.end - node.getStart(before);
+    const find = (n: any): any =>
+      n.kind === node.kind && n.getStart(sourceFile) === start && n.end - start === length
+        ? n
+        : n.forEachChild((child: any) => (child.pos <= start && start < child.end ? find(child) : undefined));
+    return find(after);
   }
 
   /**
@@ -1034,11 +1126,56 @@ export class Assembler {
       if (reused != null) {
         this.types[entry.fqn] = reused;
         this.relatedNodes.set(reused, entry.decl);
+        this._takeContribution(entry.fqn, reuse?.contributions?.get(entry.fqn));
       } else {
+        const stripped = this.strippedDeclarations.length;
+        const features = this.featureUses.length;
         this._owning(entry.fqn, () => this._visitNode(entry.name, entry.sym, entry.decl, entry.fqn));
+        this.contributions.set(entry.fqn, {
+          strippedDeclarations: this.strippedDeclarations.slice(stripped),
+          features: this.featureUses.slice(features),
+        });
       }
     }
     logWalkUpTo(Infinity);
+  }
+
+  /** Add what the visit of a type in an earlier run added beside the type, as if it was visited again. */
+  private _takeContribution(fqn: string, contribution: TypeContribution | undefined): void {
+    if (contribution == null) {
+      return;
+    }
+    this.contributions.set(fqn, contribution);
+    this.strippedDeclarations.push(...contribution.strippedDeclarations);
+    for (const feature of contribution.features) {
+      this.usedFeatures.add(feature);
+      this.featureUses.push(feature);
+    }
+    if (contribution.enumMembers != null) {
+      this.enumMemberDeclarations.set(fqn, new Map(contribution.enumMembers));
+    }
+    if (contribution.unstrippedHeritage != null) {
+      const { base, interfaces } = contribution.unstrippedHeritage;
+      this.unstrippedHeritage.set(fqn, { base, interfaces: [...interfaces] });
+    }
+  }
+
+  /**
+   * What the visit of each type added beside the type itself, for a later run that takes the types (`reuse`).
+   *
+   * @internal for watch mode.
+   */
+  public typeContributions(): ReadonlyMap<string, TypeContribution> {
+    return new Map(
+      [...this.contributions].map(([fqn, contribution]) => [
+        fqn,
+        {
+          ...contribution,
+          enumMembers: this.enumMemberDeclarations.get(fqn),
+          unstrippedHeritage: this.unstrippedHeritage.get(fqn),
+        },
+      ]),
+    );
   }
 
   /** Run `work` with `owner` as the type that owns the diagnostics and deferred checks it makes. */
@@ -5369,6 +5506,7 @@ export class Assembler {
       return refs[0];
     }
     this.usedFeatures.add('intersection-types');
+    this.featureUses.push('intersection-types');
     const ref = { intersection: { types: refs } };
     this._validateIntersectionType(ref, declaration);
     return ref;
@@ -5731,6 +5869,9 @@ export class Assembler {
   ): JsiiDiagnostic {
     const diagnostic = this._createDiagnostic(code, node, ...args);
     this._diagnostics.push(diagnostic);
+    if (this.walking) {
+      this.walkReports.set(diagnostic, { code, node, args });
+    }
     return diagnostic;
   }
 
