@@ -249,8 +249,8 @@ export class DeclarationsStripper {
   ) {}
 
   /** Rewrites the `.d.ts` file emitted for `tsFile` on disk. */
-  public apply(dtsFile: string, tsFile: string): void {
-    const { removed, removedKeys, byFile } = this.prepare();
+  public async apply(dtsFile: string, tsFile: string): Promise<void> {
+    const { removed, removedKeys, byFile } = await this.prepare();
     const own = byFile.get(path.resolve(tsFile));
     const dtsText = fs.readFileSync(dtsFile, 'utf8');
     const reExports = /^export\b[^;]*\bfrom\b/m.test(dtsText);
@@ -259,13 +259,13 @@ export class DeclarationsStripper {
       return;
     }
     const mapComment = /\n\/\/# sourceMappingURL=[^\n]*\s*$/.exec(dtsText);
-    const retained = this.project.api.createSourceFile(
+    const retained = await this.project.api.createSourceFile(
       dtsFile,
       mapComment != null ? dtsText.slice(0, mapComment.index) : dtsText,
     );
     try {
       const dts = retained.sourceFile;
-      const tsSource = this.project.program.getSourceFile(tsFile);
+      const tsSource = await this.project.program.getSourceFile(tsFile);
       if (tsSource == null) {
         return;
       }
@@ -280,20 +280,20 @@ export class DeclarationsStripper {
       edits.push(...this.removals(dtsText, dts, removedHere));
       edits.push(...this.heritage(dtsText, dts, tsSource, own?.transformations ?? [], removedHere, removed));
       if (imports) {
-        edits.push(...this.imports(dtsText, dts, tsSource, removedKeys));
+        edits.push(...(await this.imports(dtsText, dts, tsSource, removedKeys)));
       }
       if (reExports) {
-        edits.push(...this.reExports(dtsText, dts, tsSource, removedKeys));
+        edits.push(...(await this.reExports(dtsText, dts, tsSource, removedKeys)));
       }
       if (edits.length > 0) {
         fs.writeFileSync(dtsFile, insertIntoEmittedJs(dtsFile, dtsText, edits), 'utf8');
       }
     } finally {
-      retained.dispose();
+      await retained.dispose();
     }
   }
 
-  private prepare(): NonNullable<DeclarationsStripper['prepared']> {
+  private async prepare(): Promise<NonNullable<DeclarationsStripper['prepared']>> {
     if (this.prepared != null) {
       return this.prepared;
     }
@@ -314,7 +314,7 @@ export class DeclarationsStripper {
         continue;
       }
       seen.add(key);
-      const node = handle.resolve(this.project);
+      const node = await handle.resolve(this.project);
       // Only a declaration with an `@deprecated` tag of its own is removed.
       if (node == null || !hasDeprecatedTag(node)) {
         continue;
@@ -465,7 +465,7 @@ export class DeclarationsStripper {
   }
 
   /** The named imports of a removed type are removed; an import that names nothing is kept for its effects. */
-  private imports(text: string, dts: any, tsSource: any, removedKeys: Set<string>): Insertion[] {
+  private async imports(text: string, dts: any, tsSource: any, removedKeys: Set<string>): Promise<Insertion[]> {
     const k = this.ts.SyntaxKind;
     const namedImports = (statements: readonly any[]): any[] =>
       statements.flatMap((statement) => {
@@ -480,9 +480,9 @@ export class DeclarationsStripper {
     }
     const checker = this.project.checker;
     const removedNames = new Set<string>();
-    const symbols: any[] = checker.getSymbolAtLocation(candidates.map((e) => e.name));
+    const symbols: any[] = await checker.getSymbolAtLocation(candidates.map((e) => e.name));
     const resolved = candidates.flatMap((element, i) => (symbols[i] != null ? [{ element, symbol: symbols[i] }] : []));
-    const targets: any[] = this.project.api.batch(...resolved.map((r) => checker.getAliasedSymbol.gen(r.symbol)));
+    const targets: any[] = await Promise.all(resolved.map(async (r) => checker.getAliasedSymbol(r.symbol)));
     for (const [i, { element }] of resolved.entries()) {
       if ((targets[i]?.declarations ?? []).some((d: any) => removedKeys.has(`${d.path}:${d.index}`))) {
         removedNames.add(element.name.text);
@@ -516,7 +516,7 @@ export class DeclarationsStripper {
    * An `export ... from` that exports nothing any more becomes an `import` (for its effects), and the names
    * of a removed type are removed from an `export { ... } from`.
    */
-  private reExports(text: string, dts: any, tsSource: any, removedKeys: Set<string>): Insertion[] {
+  private async reExports(text: string, dts: any, tsSource: any, removedKeys: Set<string>): Promise<Insertion[]> {
     const k = this.ts.SyntaxKind;
     const isReExport = (s: any) => s.kind === k.ExportDeclaration && s.moduleSpecifier != null;
     const sources: any[] = tsSource.statements.filter(isReExport);
@@ -525,13 +525,13 @@ export class DeclarationsStripper {
       return [];
     }
     const checker = this.project.checker;
-    const modules: any[] = checker.getSymbolAtLocation(sources.map((s) => s.moduleSpecifier));
+    const modules: any[] = await checker.getSymbolAtLocation(sources.map((s) => s.moduleSpecifier));
     const edits: Insertion[] = [];
     for (const [i, statement] of emitted.entries()) {
       if (modules[i] == null) {
         continue;
       }
-      const exports = (checker.getExportsOfModule(modules[i]) as any[]).filter(
+      const exports = ((await checker.getExportsOfModule(modules[i])) as any[]).filter(
         (sym) => !(sym.declarations ?? []).some((d: any) => removedKeys.has(`${d.path}:${d.index}`)),
       );
       const specifier = text.slice(statement.moduleSpecifier.getStart(dts), statement.moduleSpecifier.end);

@@ -83,12 +83,12 @@ export function typeNamesIn(run: RunResult, file: string): ReadonlySet<string> {
  * whose types do not name it, or share its name with another type: `filesUsing` gives the files that refer to it.
  * Gives `undefined` when that is so many types that all of them are better visited.
  */
-export function filesToRevisit(
+export async function filesToRevisit(
   last: RunResult,
   changedFiles: readonly string[],
   fileOfType: ReadonlyMap<string, string>,
-  filesUsing: (fqns: readonly string[]) => Iterable<string>,
-): Set<string> | undefined {
+  filesUsing: (fqns: readonly string[]) => Promise<Iterable<string>>,
+): Promise<Set<string> | undefined> {
   const exportsChanged = (from: ReadonlyMap<string, string>, to: ReadonlyMap<string, string>) =>
     [...from].filter(([fqn, file]) => to.get(fqn) !== file).map(([fqn]) => fqn);
   const removed = exportsChanged(last.fileOfType, fileOfType);
@@ -109,7 +109,7 @@ export function filesToRevisit(
       affected.add(fqn);
     }
   }
-  const files = new Set([...changedFiles, ...(added.length > 0 ? filesUsing(added) : [])]);
+  const files = new Set([...changedFiles, ...(added.length > 0 ? await filesUsing(added) : [])]);
   for (const fqn of affected) {
     for (const file of [last.fileOfType.get(fqn), fileOfType.get(fqn)]) {
       if (file != null) {

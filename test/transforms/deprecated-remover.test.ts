@@ -2,8 +2,8 @@ import { compileJsiiForTest } from '../../src';
 
 // The `.d.ts` side of --strip-deprecated: the paths the behavior tests do not reach.
 
-test('an import of a stripped type re-exported under another name is removed', () => {
-  const result = compileJsiiForTest(
+test('an import of a stripped type re-exported under another name is removed', async () => {
+  const result = await compileJsiiForTest(
     {
       'index.ts': `
         import { IRenamed } from './b';

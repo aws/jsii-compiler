@@ -8,8 +8,8 @@ import { Validator, ValidatorBindings } from '../../../src/validator';
 // rejects the source code first, or always produces a well-formed model.
 
 describe('type references', () => {
-  test('JSII9000: a type from an assembly that is not in the dependency closure', () => {
-    const diagnostics = validate(
+  test('JSII9000: a type from an assembly that is not in the dependency closure', async () => {
+    const diagnostics = await validate(
       assemblyWith({
         'testpkg.Klass': klass('Klass', { methods: [{ name: 'method', returns: { type: { fqn: 'other.Foreign' } } }] }),
       }),
@@ -23,8 +23,8 @@ describe('type references', () => {
     ]);
   });
 
-  test('JSII9001: a type that the dependency does not declare', () => {
-    const diagnostics = validate(
+  test('JSII9001: a type that the dependency does not declare', async () => {
+    const diagnostics = await validate(
       assemblyWith({
         'testpkg.Klass': klass('Klass', { methods: [{ name: 'method', returns: { type: { fqn: 'other.Missing' } } }] }),
       }),
@@ -52,7 +52,7 @@ describe('the location of an interface reference', () => {
   });
 
   /** The JSII9001 diagnostics, with the node each one was bound to. */
-  function validateBound(assembly: spec.Assembly, nodes: Map<object, any>) {
+  async function validateBound(assembly: spec.Assembly, nodes: Map<object, any>) {
     const bound: Array<{ code: number; node: any }> = [];
     const bindings: ValidatorBindings = {
       syntaxKind: kinds,
@@ -61,14 +61,14 @@ describe('the location of an interface reference', () => {
         bound.push({ code: code.code, node });
         return code.create(undefined, ...args);
       },
-      location: () => undefined,
+      location: async () => undefined,
     };
     const projectInfo = { dependencyClosure: [foreign] } as unknown as ProjectInfo;
-    new Validator(projectInfo, assembly, bindings).emit();
+    await new Validator(projectInfo, assembly, bindings).emit();
     return bound.filter((b) => b.code === 9001);
   }
 
-  test('JSII9001: points to the matching interface type in an interface extends clause', () => {
+  test('JSII9001: points to the matching interface type in an interface extends clause', async () => {
     const ifaceType: spec.InterfaceType = {
       assembly: 'testpkg',
       fqn: 'testpkg.ILocal',
@@ -78,16 +78,16 @@ describe('the location of an interface reference', () => {
     };
     const decl = declaration(kinds.ExtendsKeyword, 'IFoo', 'IBar');
 
-    expect(validateBound(assemblyWith({ 'testpkg.ILocal': ifaceType }), new Map([[ifaceType, decl]]))).toEqual([
+    expect(await validateBound(assemblyWith({ 'testpkg.ILocal': ifaceType }), new Map([[ifaceType, decl]]))).toEqual([
       { code: 9001, node: decl.heritageClauses[0].types[1] },
     ]);
   });
 
-  test('JSII9001: points to the matching interface type in a class implements clause', () => {
+  test('JSII9001: points to the matching interface type in a class implements clause', async () => {
     const classType = klass('Local', { interfaces: ['other.IFoo', 'other.IBar'] });
     const decl = declaration(kinds.ImplementsKeyword, 'IFoo', 'IBar');
 
-    expect(validateBound(assemblyWith({ 'testpkg.Local': classType }), new Map([[classType, decl]]))).toEqual([
+    expect(await validateBound(assemblyWith({ 'testpkg.Local': classType }), new Map([[classType, decl]]))).toEqual([
       { code: 9001, node: decl.heritageClauses[0].types[1] },
     ]);
   });
@@ -95,18 +95,18 @@ describe('the location of an interface reference', () => {
 
 describe('assemblies without types', () => {
   // "types" is optional in the assembly schema.
-  test('an assembly without types is valid', () => {
+  test('an assembly without types is valid', async () => {
     const assembly = assemblyWith({});
     delete assembly.types;
 
-    expect(validate(assembly)).toEqual([]);
+    expect(await validate(assembly)).toEqual([]);
   });
 });
 
 describe('member names', () => {
-  test('members without a name are skipped by the Java getter and setter checks', () => {
+  test('members without a name are skipped by the Java getter and setter checks', async () => {
     // The spec requires a name, the validator still guards against its absence.
-    const diagnostics = validate(
+    const diagnostics = await validate(
       assemblyWith({
         'testpkg.Klass': klass('Klass', { methods: [{} as spec.Method, { name: 'getFoo' }] }),
       }),
@@ -115,8 +115,8 @@ describe('member names', () => {
     expect(diagnostics).toEqual([expect.objectContaining({ jsiiCode: 5000 })]);
   });
 
-  test('a member that is not bound to a source node gets a diagnostic without a location', () => {
-    const diagnostics = validate(
+  test('a member that is not bound to a source node gets a diagnostic without a location', async () => {
+    const diagnostics = await validate(
       assemblyWith({
         'testpkg.Klass': klass('Klass', { methods: [{ name: 'getFoo' }] }),
       }),
@@ -134,9 +134,9 @@ describe('member names', () => {
 });
 
 describe('inheritance', () => {
-  test('an abstract class "implementing" a class is not checked for optional properties', () => {
+  test('an abstract class "implementing" a class is not checked for optional properties', async () => {
     // JSII5021 only applies to interfaces. A class in the "interfaces" list is reported elsewhere (JSII3005).
-    const diagnostics = validate(
+    const diagnostics = await validate(
       assemblyWith({
         'testpkg.Other': klass('Other', {
           properties: [{ name: 'prop', optional: true, type: { primitive: spec.PrimitiveType.String } }],
@@ -150,8 +150,8 @@ describe('inheritance', () => {
 });
 
 describe('JSII5020 language-compatibility/static-member-name-conflicts-with-nested-type', () => {
-  test('is reported for an enum member and a type nested in the enum', () => {
-    const diagnostics = validate(
+  test('is reported for an enum member and a type nested in the enum', async () => {
+    const diagnostics = await validate(
       assemblyWith({
         'testpkg.Enum': {
           assembly: 'testpkg',
@@ -177,8 +177,8 @@ describe('JSII5020 language-compatibility/static-member-name-conflicts-with-nest
 describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructor', () => {
   const initializer: spec.Initializer = {};
 
-  test('is reported for a type named like the constructor of a class in the same submodule', () => {
-    const diagnostics = validate(
+  test('is reported for a type named like the constructor of a class in the same submodule', async () => {
+    const diagnostics = await validate(
       assemblyWith({
         'testpkg.sub.Project': klass('Project', { fqn: 'testpkg.sub.Project', namespace: 'sub', initializer }),
         'testpkg.sub.NewProject': klass('NewProject', { fqn: 'testpkg.sub.NewProject', namespace: 'sub' }),
@@ -194,8 +194,8 @@ describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructo
     ]);
   });
 
-  test('is not reported for a type in another submodule, which is another Go package', () => {
-    const diagnostics = validate(
+  test('is not reported for a type in another submodule, which is another Go package', async () => {
+    const diagnostics = await validate(
       assemblyWith({
         'testpkg.Project': klass('Project', { initializer }),
         'testpkg.sub.NewProject': klass('NewProject', { fqn: 'testpkg.sub.NewProject', namespace: 'sub' }),
@@ -205,8 +205,8 @@ describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructo
     expect(diagnostics).toEqual([]);
   });
 
-  test('uses the Go name of a nested class, and finds the Go name of a nested type', () => {
-    const diagnostics = validate(
+  test('uses the Go name of a nested class, and finds the Go name of a nested type', async () => {
+    const diagnostics = await validate(
       assemblyWith({
         'testpkg.Outer': klass('Outer'),
         'testpkg.Outer.Inner': klass('Inner', { fqn: 'testpkg.Outer.Inner', namespace: 'Outer', initializer }),
@@ -227,10 +227,10 @@ describe('JSII5022 language-compatibility/type-name-conflicts-with-go-constructo
   });
 });
 
-function validate(assembly: spec.Assembly, dependencyClosure: spec.Assembly[] = []): JsiiDiagnostic[] {
+async function validate(assembly: spec.Assembly, dependencyClosure: spec.Assembly[] = []): Promise<JsiiDiagnostic[]> {
   // The validator only reads the dependency closure from the project info.
   const projectInfo = { dependencyClosure } as unknown as ProjectInfo;
-  return new Validator(projectInfo, assembly).emit().diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic);
+  return (await new Validator(projectInfo, assembly).emit()).diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic);
 }
 
 function assemblyWith(types: spec.Assembly['types']): spec.Assembly {

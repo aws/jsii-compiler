@@ -15,13 +15,13 @@ const FORMS: Array<[string, Record<string, unknown>]> = [
 ];
 
 describe.each(FORMS)('rtti for the %s form', (_form, options) => {
-  test('a class', () => {
-    const exports = load(compile('export class Foo {}', options));
+  test('a class', async () => {
+    const exports = load(await compile('export class Foo {}', options));
     expect(exports.Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
   });
 
-  test('several classes share one symbol and each gets its own temporary', () => {
-    const files = compile('export class Foo {}\nexport class Bar {}\nexport class Baz {}', options);
+  test('several classes share one symbol and each gets its own temporary', async () => {
+    const files = await compile('export class Foo {}\nexport class Bar {}\nexport class Baz {}', options);
     const exports = load(files);
     for (const name of ['Foo', 'Bar', 'Baz']) {
       expect(exports[name][RTTI]).toEqual({ fqn: `testpkg.${name}`, version: '0.0.1' });
@@ -30,9 +30,9 @@ describe.each(FORMS)('rtti for the %s form', (_form, options) => {
   });
 
   // A static private member is not covered: it breaks the emitted code for targets before ES2022 (issue #3217).
-  test('a class with private names, whose storage the emit puts in temporaries', () => {
+  test('a class with private names, whose storage the emit puts in temporaries', async () => {
     const exports = load(
-      compile(
+      await compile(
         [
           'export class Foo {',
           '  #secret = 1;',
@@ -47,9 +47,9 @@ describe.each(FORMS)('rtti for the %s form', (_form, options) => {
     expect(new exports.Foo().value).toBe(3);
   });
 
-  test('a class with a computed member name', () => {
+  test('a class with a computed member name', async () => {
     const exports = load(
-      compile(
+      await compile(
         [
           'const key = "dynamic";',
           'const key2 = "dynamic2";',
@@ -65,9 +65,9 @@ describe.each(FORMS)('rtti for the %s form', (_form, options) => {
     expect(exports.Foo.dynamic).toBe(1);
   });
 
-  test('classes in a namespace, which has a scope of its own', () => {
+  test('classes in a namespace, which has a scope of its own', async () => {
     const exports = load(
-      compile(
+      await compile(
         [
           'export class Outer { }',
           'export namespace ns {',
@@ -84,9 +84,9 @@ describe.each(FORMS)('rtti for the %s form', (_form, options) => {
     expect(new exports.ns.Inner().x).toBe(1);
   });
 
-  test('a class with parameter properties and initialized fields', () => {
+  test('a class with parameter properties and initialized fields', async () => {
     const exports = load(
-      compile(
+      await compile(
         [
           'export class Foo {',
           '  public readonly doubled: number;',
@@ -103,16 +103,19 @@ describe.each(FORMS)('rtti for the %s form', (_form, options) => {
     expect(new exports.Foo(2)).toMatchObject({ value: 2, doubled: 5, label: 'label' });
   });
 
-  test('a class with initialized fields and no constructor, and a trailing comment', () => {
+  test('a class with initialized fields and no constructor, and a trailing comment', async () => {
     const exports = load(
-      compile(['export class Foo {', '  public readonly label = "label";', '  // the end', '}'].join('\n'), options),
+      await compile(
+        ['export class Foo {', '  public readonly label = "label";', '  // the end', '}'].join('\n'),
+        options,
+      ),
     );
     expect(exports.Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
     expect(new exports.Foo().label).toBe('label');
   });
 
-  test('a header comment and a directive stay where the emit put them', () => {
-    const files = compile(['// header', '"use strict";', '', 'export class Foo {}'].join('\n'), options);
+  test('a header comment and a directive stay where the emit put them', async () => {
+    const files = await compile(['// header', '"use strict";', '', 'export class Foo {}'].join('\n'), options);
     const js = files['index.js'].split('\n');
 
     expect(js.slice(0, 2)).toEqual(['// header', '"use strict";']);
@@ -120,17 +123,17 @@ describe.each(FORMS)('rtti for the %s form', (_form, options) => {
     expect(load(files).Foo[RTTI]).toEqual({ fqn: 'testpkg.Foo', version: '0.0.1' });
   });
 
-  test('a class that extends another and is exported with a default export', () => {
+  test('a class that extends another and is exported with a default export', async () => {
     const exports = load(
-      compile('export class Base {}\nexport class Derived extends Base {\n  static readonly x = 1;\n}', options),
+      await compile('export class Base {}\nexport class Derived extends Base {\n  static readonly x = 1;\n}', options),
     );
     expect(exports.Derived[RTTI]).toEqual({ fqn: 'testpkg.Derived', version: '0.0.1' });
     expect(exports.Derived.x).toBe(1);
   });
 
-  test('a decorated class, whose decorators the emit runs in static blocks or in a helper', () => {
+  test('a decorated class, whose decorators the emit runs in static blocks or in a helper', async () => {
     const exports = load(
-      compile(
+      await compile(
         [
           'function mark(target: any, _context: ClassDecoratorContext) {',
           '  target.marked = true;',
@@ -148,9 +151,9 @@ describe.each(FORMS)('rtti for the %s form', (_form, options) => {
     expect(exports.Foo.marked).toBe(true);
   });
 
-  test('a module that already uses the names of counter temporaries', () => {
+  test('a module that already uses the names of counter temporaries', async () => {
     const exports = load(
-      compile(
+      await compile(
         [
           'const _a = 1;',
           'const _b = 2;',
@@ -166,28 +169,30 @@ describe.each(FORMS)('rtti for the %s form', (_form, options) => {
   });
 });
 
-function compile(source: string, options: Record<string, unknown>): Record<string, string> {
-  return compileJsiiForTest(
-    {
-      'index.ts': source,
-      'tsconfig.json': JSON.stringify({
-        compilerOptions: {
-          alwaysStrict: true,
-          declaration: true,
-          lib: ['es2020'],
-          module: 'commonjs',
-          newLine: 'lf',
-          noEmitOnError: true,
-          strict: true,
-          outDir: '.',
-          ...options,
-        },
-        include: ['**/*.ts'],
-        exclude: ['node_modules'],
-      }),
-    },
-    undefined,
-    { typeScriptConfig: 'tsconfig.json', validateTypeScriptConfig: 'off' as any },
+async function compile(source: string, options: Record<string, unknown>): Promise<Record<string, string>> {
+  return (
+    await compileJsiiForTest(
+      {
+        'index.ts': source,
+        'tsconfig.json': JSON.stringify({
+          compilerOptions: {
+            alwaysStrict: true,
+            declaration: true,
+            lib: ['es2020'],
+            module: 'commonjs',
+            newLine: 'lf',
+            noEmitOnError: true,
+            strict: true,
+            outDir: '.',
+            ...options,
+          },
+          include: ['**/*.ts'],
+          exclude: ['node_modules'],
+        }),
+      },
+      undefined,
+      { typeScriptConfig: 'tsconfig.json', validateTypeScriptConfig: 'off' as any },
+    )
   ).files;
 }
 

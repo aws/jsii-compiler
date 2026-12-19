@@ -51,7 +51,11 @@ const SOURCE = {
   `,
 };
 
-function record(level: string, source: Parameters<typeof compileJsiiForTest>[0], options?: object): string[] {
+async function record(
+  level: string,
+  source: Parameters<typeof compileJsiiForTest>[0],
+  options?: object,
+): Promise<string[]> {
   log4js.configure({
     appenders: { recorded: { type: 'recording' } },
     categories: {
@@ -60,7 +64,7 @@ function record(level: string, source: Parameters<typeof compileJsiiForTest>[0],
     },
   });
   try {
-    compileJsiiForTest(source, options as any);
+    await compileJsiiForTest(source, options as any);
     return log4js
       .recording()
       .replay()
@@ -80,8 +84,8 @@ function record(level: string, source: Parameters<typeof compileJsiiForTest>[0],
   }
 }
 
-test('logs what the assembler does at the trace level', () => {
-  expect(record('trace', SOURCE)).toEqual([
+test('logs what the assembler does at the trace level', async () => {
+  expect(await record('trace', SOURCE)).toEqual([
     '[TRACE] jsii/assembler - Processing source file: index.ts',
     '[TRACE] jsii/assembler - Entering submodule: "<dir>/sub"',
     '[TRACE] jsii/assembler - Processing class: sub.S',
@@ -151,22 +155,22 @@ test('logs what the assembler does at the trace level', () => {
   ]);
 });
 
-test('logs the registered types, and nothing else, at the info level', () => {
-  const lines = record('info', SOURCE);
+test('logs the registered types, and nothing else, at the info level', async () => {
+  const lines = await record('info', SOURCE);
   expect(lines).toContain('[INFO] jsii/assembler - Registering JSII class: testpkg.Greeter');
   expect(lines.every((line) => line.startsWith('[INFO] jsii/assembler - Registering JSII '))).toBe(true);
 });
 
-test('says that the emit is skipped when the assembler reports an error', () => {
-  const lines = record('debug', 'export interface Behavioral { m(): void; }', { captureDiagnostics: true });
+test('says that the emit is skipped when the assembler reports an error', async () => {
+  const lines = await record('debug', 'export interface Behavioral { m(): void; }', { captureDiagnostics: true });
   expect(lines).toEqual([
     '[INFO] jsii/assembler - Registering JSII interface: testpkg.Behavioral',
     '[DEBUG] jsii/assembler - Skipping emit due to errors.',
   ]);
 });
 
-test('logs a type exported twice under one name once', () => {
-  const lines = record('info', {
+test('logs a type exported twice under one name once', async () => {
+  const lines = await record('info', {
     'index.ts': 'export { A } from "./a";\nexport * from "./a";',
     'a.ts': 'export class A { public readonly x = 1; }',
   });

@@ -13,10 +13,10 @@ describe('JSII0005 (missing peer dependency)', () => {
     export enum Color { RED = 'red' }
   `;
 
-  const locations = (peerDependencies?: { [name: string]: string }) =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
-      const result = compileJsiiForTest(
+  const locations = async (peerDependencies?: { [name: string]: string }) =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
+      const result = await compileJsiiForTest(
         `
           import { Color, Foreign } from 'dependency';
           export class Klass {
@@ -37,8 +37,8 @@ describe('JSII0005 (missing peer dependency)', () => {
         .map((d) => `${d.file?.fileName.replace(/.*node_modules\//, '') ?? '<none>'} ${d.messageText}`);
     });
 
-  test('is reported at the declaration in the dependency, and with no location', () => {
-    expect(locations()).toEqual([
+  test('is reported at the declaration in the dependency, and with no location', async () => {
+    expect(await locations()).toEqual([
       expect.stringMatching(/^<none> The type "dependency.Color" is exposed/),
       expect.stringMatching(/^<none> The type "dependency.Foreign" is exposed/),
       expect.stringMatching(/^dependency\/index.d.ts The type "dependency.Foreign" is exposed/),
@@ -46,8 +46,8 @@ describe('JSII0005 (missing peer dependency)', () => {
     ]);
   });
 
-  test('is not reported for a peer dependency', () => {
-    expect(locations({ dependency: '*' })).toEqual([]);
+  test('is not reported for a peer dependency', async () => {
+    expect(await locations({ dependency: '*' })).toEqual([]);
   });
 });
 
@@ -62,10 +62,10 @@ describe('a submodule that re-exports a dependency with "export *"', () => {
     }
   `;
 
-  const compile = (subSource: string) =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
-      const result = compileJsiiForTest(
+  const compile = async (subSource: string) =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest(DEPENDENCY_SOURCE, { packageJson: { name: 'dependency' } }));
+      const result = await compileJsiiForTest(
         {
           'index.ts': `
             import { Foreign } from 'dependency';
@@ -97,15 +97,15 @@ describe('a submodule that re-exports a dependency with "export *"', () => {
   const peerWarnings = (diagnostics: readonly object[]) =>
     diagnostics.filter((d) => (d as { jsiiCode?: number }).jsiiCode === 5);
 
-  test('references to its types resolve to the submodule, so no JSII0005 is reported', () => {
-    const { assembly, diagnostics } = compile("export * from 'dependency';");
+  test('references to its types resolve to the submodule, so no JSII0005 is reported', async () => {
+    const { assembly, diagnostics } = await compile("export * from 'dependency';");
     expect(peerWarnings(diagnostics)).toEqual([]);
     expect(returnFqn(assembly, 'testpkg.Klass', 'foreign')).toBe('testpkg.sub.Foreign');
     expect(returnFqn(assembly, 'testpkg.sub.Foreign', 'other')).toBe('testpkg.sub.Other');
   });
 
-  test('"export { X } from" keeps references at the dependency', () => {
-    const { assembly, diagnostics } = compile("export { Foreign } from 'dependency';");
+  test('"export { X } from" keeps references at the dependency', async () => {
+    const { assembly, diagnostics } = await compile("export { Foreign } from 'dependency';");
     expect(peerWarnings(diagnostics)).not.toEqual([]);
     expect(returnFqn(assembly, 'testpkg.Klass', 'foreign')).toBe('dependency.Foreign');
   });

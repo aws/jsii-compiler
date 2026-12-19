@@ -345,7 +345,7 @@ describe('jsii compile', () => {
 
     // https://github.com/aws/jsii-compiler/issues/2983
     describe('JSII4009 (validation disabled)', () => {
-      const compileWithValidationOff = (...args: string[]) =>
+      const compileWithValidationOff = async (...args: string[]) =>
         runCli(
           project({ 'tsconfig.dev.json': JSON.stringify(userTsconfig()) }),
           '--tsconfig',
@@ -690,7 +690,7 @@ describe('jsii --version', () => {
 
 // These tests document current behavior that looks wrong. Each one references the issue that describes it.
 describe('current behavior that is reported as an issue', () => {
-  const run = (dir: string, ...args: string[]) => runCli(dir, ...args);
+  const run = async (dir: string, ...args: string[]) => runCli(dir, ...args);
 
   // https://github.com/aws/jsii-compiler/issues/2982
   test('reports the TS18003 error of a tsconfig that matches no input files', async () => {

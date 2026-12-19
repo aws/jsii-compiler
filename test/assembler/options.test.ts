@@ -1,22 +1,22 @@
 import { compileJsiiForTest, JsiiDiagnostic } from '../../src';
 
 describe('stripDeprecatedAllowListFile', () => {
-  test('fails when the allow-list file does not exist', () => {
+  test('fails when the allow-list file does not exist', async () => {
     const allowListFile = '/this/file/does/not/exist.txt';
 
-    expect(() =>
+    await expect(async () =>
       compileJsiiForTest('export class Klass {}', undefined, {
         stripDeprecated: true,
         stripDeprecatedAllowListFile: allowListFile,
       }),
-    ).toThrow(`--strip-deprecated file not found: ${allowListFile}`);
+    ).rejects.toThrow(`--strip-deprecated file not found: ${allowListFile}`);
   });
 });
 
 describe('tsc outDir without rootDir', () => {
-  test('no rootDir is recorded when the sources share no common directory', () => {
+  test('no rootDir is recorded when the sources share no common directory', async () => {
     // tsc then uses the project root, which is what an unset rootDir means as well.
-    const result = compileJsiiForTest(
+    const result = await compileJsiiForTest(
       {
         'index.ts': "export * from './lib/other';",
         'lib/other.ts': 'export class Other {}',
@@ -36,8 +36,8 @@ describe('tsc outDir without rootDir', () => {
     expect(Object.keys(result.files)).toEqual(expect.arrayContaining(['dist/index.d.ts', 'dist/lib/other.d.ts']));
   });
 
-  test('a "types" entry outside of the outDir is reported, with the path tsc writes the declarations to', () => {
-    const result = compileJsiiForTest(
+  test('a "types" entry outside of the outDir is reported, with the path tsc writes the declarations to', async () => {
+    const result = await compileJsiiForTest(
       {
         'index.ts': "export * from './lib/other';",
         'lib/other.ts': 'export class Other {}',
@@ -60,8 +60,8 @@ describe('tsc outDir without rootDir', () => {
 });
 
 describe('package.json without "types"', () => {
-  test('index.ts is the entry point', () => {
-    const result = compileJsiiForTest(
+  test('index.ts is the entry point', async () => {
+    const result = await compileJsiiForTest(
       { 'index.ts': 'export class Exported {}', 'other.ts': 'export class NotTheEntryPoint {}' },
       { packageJson: { types: undefined } },
     );

@@ -21,8 +21,8 @@ afterEach(() => {
 async function build(pkgJson: Record<string, unknown>, files: Record<string, string | null> = {}, ...args: string[]) {
   const dir = makeCliProject(files, pkgJson);
   projects.push(dir);
-  const dependency = TestWorkspace.withWorkspace((ws) => {
-    ws.addDependency(compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'dependency' } }));
+  const dependency = await TestWorkspace.withWorkspace(async (ws) => {
+    ws.addDependency(await compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'dependency' } }));
     const installed = path.join(dir, 'node_modules', 'dependency');
     fs.cpSync(ws.dependencyDir('dependency'), installed, { recursive: true });
     return installed;

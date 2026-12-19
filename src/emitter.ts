@@ -83,17 +83,17 @@ interface ClassIndex {
  * and returns only the file names, so the emitted text (about 345 MB for aws-cdk-lib) is not sent back. One request per
  * source file destabilized that process at aws-cdk-lib scale (EPIPE, process exit).
  */
-export function emitProject(
+export async function emitProject(
   ts: TypeScriptApi,
   project: TypeScriptProject,
   options: EmitProjectOptions,
-): EmitProjectResult {
+): Promise<EmitProjectResult> {
   const root = options.projectRoot;
   const classes = indexClasses(options);
   const stripper =
     options.declarationsStripping && new DeclarationsStripper(ts, project, options.declarationsStripping);
   const tsFileByDtsRel = stripper != null ? tsFilesByDtsRel(project, options) : new Map<string, string>();
-  const result = emitOnce(project, options.emitResult);
+  const result = await emitOnce(project, options.emitResult);
   // The TypeScript 7 process may leave out `emittedFiles`. The `.js` files with classes are then enough for the rtti.
   const reported: string[] | undefined = result?.emittedFiles;
   const outputNames = reported !== undefined ? reported : [...classes.byJsRel.keys()];
@@ -108,7 +108,7 @@ export function emitProject(
     if (!/\.js$/.test(name)) {
       const tsFile = tsFileByDtsRel.get(normalizeRel(path.relative(root, outPath)));
       if (tsFile != null) {
-        stripper?.apply(outPath, tsFile);
+        await stripper?.apply(outPath, tsFile);
       }
       continue;
     }
@@ -117,7 +117,9 @@ export function emitProject(
       continue; // a `.js` file without exported classes gets no rtti and no deprecation warnings
     }
     const js = fs.readFileSync(outPath, 'utf8');
-    fs.writeFileSync(outPath, addToEmittedJs(ts, project, options, outPath, js, classesHere), { encoding: 'utf8' });
+    fs.writeFileSync(outPath, await addToEmittedJs(ts, project, options, outPath, js, classesHere), {
+      encoding: 'utf8',
+    });
   }
 
   return { emittedFiles, diagnostics: result?.diagnostics ?? [] };
@@ -174,8 +176,8 @@ function tsFilesByDtsRel(project: TypeScriptProject, options: EmitProjectOptions
  * The result of the whole-project emit: the one the background check already made, or a new `program.emit()`. The
  * emit writes the files, and returns `{ emitSkipped, diagnostics, emittedFiles }` with absolute file names.
  */
-function emitOnce(project: TypeScriptProject, emitResult: EmitProjectOptions['emitResult']): any {
-  const result = emitResult ?? project.program.emit();
+async function emitOnce(project: TypeScriptProject, emitResult: EmitProjectOptions['emitResult']): Promise<any> {
+  const result = emitResult ?? (await project.program.emit());
   if (result?.emitSkipped) {
     const reasons = (result.diagnostics ?? []).map((d: any) => d.text ?? d.messageText ?? String(d)).slice(0, 5);
     throw new Error(`TypeScript emit was skipped${reasons.length ? `: ${reasons.join('; ')}` : ''}`);
@@ -207,18 +209,20 @@ function classesOfJs(classes: ClassIndex, jsRel: string, emittedJsRels: Set<stri
  * The emitted `.js` of a file with jsii classes, with the rtti and (with
  * --add-deprecation-warnings) the deprecation warning calls added.
  */
-function addToEmittedJs(
+async function addToEmittedJs(
   ts: TypeScriptApi,
   project: TypeScriptProject,
   options: EmitProjectOptions,
   jsFile: string,
   jsText: string,
   classesHere: readonly EmittedClass[],
-): string {
+): Promise<string> {
   const tsFile = path.resolve(options.projectRoot, classesHere[0].relSrc);
-  const tsSource = project.program.getSourceFile(tsFile);
+  const tsSource = await project.program.getSourceFile(tsFile);
   const retained =
-    tsSource != null ? parseEmittedJs(project, jsFile, jsText, tsSource, options.emitResult?.parsedJs) : undefined;
+    tsSource != null
+      ? await parseEmittedJs(project, jsFile, jsText, tsSource, options.emitResult?.parsedJs)
+      : undefined;
   try {
     const jsSource = retained?.sourceFile;
     const classes =
@@ -233,7 +237,7 @@ function addToEmittedJs(
 
     const edits: Insertion[] = [];
     const prepend: string[] = [];
-    const calls = options.deprecationWarnings?.callInsertions(file, options.assembly, options.projectRoot);
+    const calls = await options.deprecationWarnings?.callInsertions(file, options.assembly, options.projectRoot);
     const rtti = rttiInsertions(
       file,
       // A class exported under several fqns (re-exported from submodules) gets the one visited last, as with jsii on
@@ -263,13 +267,13 @@ function addToEmittedJs(
  * the API decodes the result of its own `createSourceFile` (`sourceFileOfProgram` is any source file of this API, for
  * the class to decode with). The JS AST only serves to read positions, so it needs no lease.
  */
-function parseEmittedJs(
+async function parseEmittedJs(
   project: TypeScriptProject,
   jsFile: string,
   jsText: string,
   sourceFileOfProgram: any,
   parsedJs?: (jsFile: string, text: string) => ParsedJs | undefined,
-): { sourceFile: any; jsClassIndices?: readonly number[]; dispose(): void } {
+): Promise<{ sourceFile: any; jsClassIndices?: readonly number[]; dispose(): void }> {
   const text = withoutSourceMapComment(jsText);
   const parsed = parsedJs?.(jsFile, text);
   if (parsed != null) {
@@ -278,7 +282,7 @@ function parseEmittedJs(
     const sourceFile = new RemoteSourceFile(parsed.bytes, api.decoder, api.client.getTimingCollector(), api);
     return { sourceFile, jsClassIndices: parsed.jsClassIndices, dispose() {} };
   }
-  return project.api.createSourceFile(jsFile, text);
+  return await project.api.createSourceFile(jsFile, text);
 }
 
 /** Normalize a relative path for use as a map key (posix separators). */

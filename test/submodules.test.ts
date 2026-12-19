@@ -5,8 +5,8 @@ import * as ts from 'typescript';
 import { sourceToAssemblyHelper, TestWorkspace, compileJsiiForTest } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
 
-test('submodules loaded from directories can have a README', () => {
-  const assembly = sourceToAssemblyHelper({
+test('submodules loaded from directories can have a README', async () => {
+  const assembly = await sourceToAssemblyHelper({
     'index.ts': 'export * as submodule from "./subdir"',
     'subdir/index.ts': 'export class Foo { }',
     'subdir/README.md': 'This is the README',
@@ -21,8 +21,8 @@ test('submodules loaded from directories can have a README', () => {
   );
 });
 
-test('submodules loaded from files can have a README', () => {
-  const assembly = sourceToAssemblyHelper({
+test('submodules loaded from files can have a README', async () => {
+  const assembly = await sourceToAssemblyHelper({
     'index.ts': 'export * as submodule from "./submod"',
     'submod.ts': 'export class Foo { }',
     'submod.README.md': 'This is the README',
@@ -37,8 +37,8 @@ test('submodules loaded from files can have a README', () => {
   );
 });
 
-test('submodules loaded from directories can have targets', () => {
-  const assembly = sourceToAssemblyHelper({
+test('submodules loaded from directories can have targets', async () => {
+  const assembly = await sourceToAssemblyHelper({
     'index.ts': 'export * as submodule from "./subdir"',
     'subdir/index.ts': 'export class Foo { }',
     'subdir/.jsiirc.json': JSON.stringify({
@@ -57,8 +57,8 @@ test('submodules loaded from directories can have targets', () => {
   );
 });
 
-test('submodules loaded from files can have targets', () => {
-  const assembly = sourceToAssemblyHelper({
+test('submodules loaded from files can have targets', async () => {
+  const assembly = await sourceToAssemblyHelper({
     'index.ts': 'export * as submodule from "./subfile"',
     'subfile.ts': 'export class Foo { }',
     '.subfile.jsiirc.json': JSON.stringify({
@@ -77,8 +77,8 @@ test('submodules loaded from files can have targets', () => {
   );
 });
 
-test('submodule READMEs can have literate source references', () => {
-  const assembly = sourceToAssemblyHelper({
+test('submodule READMEs can have literate source references', async () => {
+  const assembly = await sourceToAssemblyHelper({
     'index.ts': 'export * as submodule from "./subdir"',
     'subdir/index.ts': 'export class Foo { }',
     'subdir/README.md': 'This is the README\n\n[includable](./test/includeme.lit.ts)',
@@ -100,8 +100,8 @@ type ImportStyle = 'directly' | 'as namespace' | 'with alias';
 
 test.each(['directly', 'as namespace', 'with alias'] as ImportStyle[])(
   'can reference submodule types, importing %s',
-  (importStyle) =>
-    TestWorkspace.withWorkspace((ws) => {
+  async (importStyle) =>
+    TestWorkspace.withWorkspace(async (ws) => {
       // There are 2 import styles:
       //
       // import { submodule } from 'lib';
@@ -110,7 +110,7 @@ test.each(['directly', 'as namespace', 'with alias'] as ImportStyle[])(
       // We need to support both import styles.
 
       // Dependency that exports a submodule
-      ws.addDependency(makeDependencyWithSubmodule());
+      ws.addDependency(await makeDependencyWithSubmodule());
 
       let importStatement;
       let prefix;
@@ -131,7 +131,7 @@ test.each(['directly', 'as namespace', 'with alias'] as ImportStyle[])(
 
       // Main library that imports the submodule class directly
       // Use the type in all possible positions
-      const result = compileJsiiForTest(
+      const result = await compileJsiiForTest(
         {
           'index.ts': `
         ${importStatement};
@@ -181,8 +181,8 @@ test.each(['directly', 'as namespace', 'with alias'] as ImportStyle[])(
 
 test.each(['directly', 'as namespace', 'with alias'] as ImportStyle[])(
   'can reference nested types in submodules, importing %s',
-  (importStyle) =>
-    TestWorkspace.withWorkspace((ws) => {
+  async (importStyle) =>
+    TestWorkspace.withWorkspace(async (ws) => {
       // There are 2 import styles:
       //
       // import { submodule } from 'lib';
@@ -191,7 +191,7 @@ test.each(['directly', 'as namespace', 'with alias'] as ImportStyle[])(
       // We need to support both import styles.
 
       // Dependency that exports a submodule
-      ws.addDependency(makeDependencyWithSubmoduleAndNamespace());
+      ws.addDependency(await makeDependencyWithSubmoduleAndNamespace());
 
       let importStatement;
       let prefix;
@@ -212,7 +212,7 @@ test.each(['directly', 'as namespace', 'with alias'] as ImportStyle[])(
 
       // Main library that imports the submodule class directly
       // Use the type in all possible positions
-      const result = compileJsiiForTest(
+      const result = await compileJsiiForTest(
         {
           'index.ts': `
         ${importStatement};
@@ -262,9 +262,9 @@ test.each(['directly', 'as namespace', 'with alias'] as ImportStyle[])(
 
 // Backwards compatibility test, for versions of libraries compiled before jsii 1.39.0
 // which introduced the symbol identifier table
-test('will detect types from submodules even if the symbol identifier table is missing', () =>
-  TestWorkspace.withWorkspace((ws) => {
-    ws.addDependency(makeDependencyWithSubmodule());
+test('will detect types from submodules even if the symbol identifier table is missing', async () =>
+  TestWorkspace.withWorkspace(async (ws) => {
+    ws.addDependency(await makeDependencyWithSubmodule());
 
     // Strip the symbolidentifiers from the assembly
     const asmDir = ws.dependencyDir('testpkg');
@@ -278,7 +278,7 @@ test('will detect types from submodules even if the symbol identifier table is m
     writeAssembly(asmDir, asm);
 
     // We can still use those types if we have a full-library import
-    compileJsiiForTest(
+    await compileJsiiForTest(
       {
         'index.ts': `
           import { submodule } from 'testpkg';
@@ -298,7 +298,7 @@ test('will detect types from submodules even if the symbol identifier table is m
     );
   }));
 
-function makeDependencyWithSubmodule() {
+async function makeDependencyWithSubmodule() {
   return compileJsiiForTest({
     'index.ts': 'export * as submodule from "./subdir"',
     'subdir/index.ts': [
@@ -310,7 +310,7 @@ function makeDependencyWithSubmodule() {
   });
 }
 
-function makeDependencyWithSubmoduleAndNamespace() {
+async function makeDependencyWithSubmoduleAndNamespace() {
   return compileJsiiForTest({
     'index.ts': 'export * as submodule from "./subdir"',
     'subdir/index.ts': [
@@ -326,8 +326,8 @@ function makeDependencyWithSubmoduleAndNamespace() {
 }
 
 describe('invalid .jsiirc.json target configuration', () => {
-  test('invalid Go packageName is rejected', () => {
-    const errors = compileJsiiForErrors({
+  test('invalid Go packageName is rejected', async () => {
+    const errors = await compileJsiiForErrors({
       'index.ts': 'export * as submodule from "./subdir"',
       'subdir/index.ts': 'export class Foo { }',
       'subdir/.jsiirc.json': JSON.stringify({
@@ -344,8 +344,8 @@ describe('invalid .jsiirc.json target configuration', () => {
     );
   });
 
-  test('invalid .NET namespace is rejected', () => {
-    const errors = compileJsiiForErrors({
+  test('invalid .NET namespace is rejected', async () => {
+    const errors = await compileJsiiForErrors({
       'index.ts': 'export * as submodule from "./subdir"',
       'subdir/index.ts': 'export class Foo { }',
       'subdir/.jsiirc.json': JSON.stringify({
@@ -362,8 +362,8 @@ describe('invalid .jsiirc.json target configuration', () => {
     );
   });
 
-  test('invalid Java package is rejected', () => {
-    const errors = compileJsiiForErrors({
+  test('invalid Java package is rejected', async () => {
+    const errors = await compileJsiiForErrors({
       'index.ts': 'export * as submodule from "./subdir"',
       'subdir/index.ts': 'export class Foo { }',
       'subdir/.jsiirc.json': JSON.stringify({
@@ -383,8 +383,8 @@ describe('invalid .jsiirc.json target configuration', () => {
     );
   });
 
-  test('invalid Python module is rejected', () => {
-    const errors = compileJsiiForErrors({
+  test('invalid Python module is rejected', async () => {
+    const errors = await compileJsiiForErrors({
       'index.ts': 'export * as submodule from "./subdir"',
       'subdir/index.ts': 'export class Foo { }',
       'subdir/.jsiirc.json': JSON.stringify({
@@ -401,8 +401,8 @@ describe('invalid .jsiirc.json target configuration', () => {
     );
   });
 
-  test('invalid Python module in file-based config is rejected', () => {
-    const errors = compileJsiiForErrors({
+  test('invalid Python module in file-based config is rejected', async () => {
+    const errors = await compileJsiiForErrors({
       'index.ts': 'export * as submodule from "./subfile"',
       'subfile.ts': 'export class Foo { }',
       '.subfile.jsiirc.json': JSON.stringify({
@@ -419,8 +419,8 @@ describe('invalid .jsiirc.json target configuration', () => {
     );
   });
 
-  test('non-object target language config is rejected', () => {
-    const errors = compileJsiiForErrors({
+  test('non-object target language config is rejected', async () => {
+    const errors = await compileJsiiForErrors({
       'index.ts': 'export * as submodule from "./subfile"',
       'subfile.ts': 'export class Foo { }',
       '.subfile.jsiirc.json': JSON.stringify({
@@ -432,8 +432,8 @@ describe('invalid .jsiirc.json target configuration', () => {
     expect(errors).toContainEqual(expect.stringMatching(/jsii\.targets\.python must be an object/));
   });
 
-  test('unknown target language is rejected', () => {
-    const errors = compileJsiiForErrors({
+  test('unknown target language is rejected', async () => {
+    const errors = await compileJsiiForErrors({
       'index.ts': 'export * as submodule from "./subfile"',
       'subfile.ts': 'export class Foo { }',
       '.subfile.jsiirc.json': JSON.stringify({
@@ -445,8 +445,8 @@ describe('invalid .jsiirc.json target configuration', () => {
     expect(errors).toContainEqual(expect.stringMatching(/Unknown target language: rust/));
   });
 
-  test('unknown key in target config is rejected', () => {
-    const errors = compileJsiiForErrors({
+  test('unknown key in target config is rejected', async () => {
+    const errors = await compileJsiiForErrors({
       'index.ts': 'export * as submodule from "./subfile"',
       'subfile.ts': 'export class Foo { }',
       '.subfile.jsiirc.json': JSON.stringify({
@@ -464,8 +464,8 @@ describe('invalid .jsiirc.json target configuration', () => {
 });
 
 describe('submodule namespace conflicts', () => {
-  test('conflicting .NET namespaces produce warnings', () => {
-    const result = compileJsiiForTest(
+  test('conflicting .NET namespaces produce warnings', async () => {
+    const result = await compileJsiiForTest(
       {
         'index.ts': 'export * as sub1 from "./sub1"; export * as sub2 from "./sub2"',
         'sub1.ts': 'export class Foo { }',
@@ -485,8 +485,8 @@ describe('submodule namespace conflicts', () => {
     expect(warnings).toContainEqual(expect.stringMatching(/dotnet.*Same\.Namespace.*testpkg\.sub1.*testpkg\.sub2/));
   });
 
-  test('conflicting Java packages produce warnings', () => {
-    const result = compileJsiiForTest(
+  test('conflicting Java packages produce warnings', async () => {
+    const result = await compileJsiiForTest(
       {
         'index.ts': 'export * as sub1 from "./sub1"; export * as sub2 from "./sub2"',
         'sub1.ts': 'export class Foo { }',
@@ -506,8 +506,8 @@ describe('submodule namespace conflicts', () => {
     expect(warnings).toContainEqual(expect.stringMatching(/java.*same\.pkg.*testpkg\.sub1.*testpkg\.sub2/));
   });
 
-  test('conflicting Python modules produce warnings', () => {
-    const result = compileJsiiForTest(
+  test('conflicting Python modules produce warnings', async () => {
+    const result = await compileJsiiForTest(
       {
         'index.ts': 'export * as sub1 from "./sub1"; export * as sub2 from "./sub2"',
         'sub1.ts': 'export class Foo { }',
@@ -523,8 +523,8 @@ describe('submodule namespace conflicts', () => {
     expect(warnings).toContainEqual(expect.stringMatching(/python.*same_module.*testpkg\.sub1.*testpkg\.sub2/));
   });
 
-  test('conflicting Go packages produce warnings', () => {
-    const result = compileJsiiForTest(
+  test('conflicting Go packages produce warnings', async () => {
+    const result = await compileJsiiForTest(
       {
         'index.ts': 'export * as sub1 from "./sub1"; export * as sub2 from "./sub2"',
         'sub1.ts': 'export class Foo { }',
@@ -540,8 +540,8 @@ describe('submodule namespace conflicts', () => {
     expect(warnings).toContainEqual(expect.stringMatching(/go.*samepkg.*testpkg\.sub1.*testpkg\.sub2/));
   });
 
-  test('directory and file submodules with different configs do not conflict', () => {
-    const assembly = sourceToAssemblyHelper({
+  test('directory and file submodules with different configs do not conflict', async () => {
+    const assembly = await sourceToAssemblyHelper({
       'index.ts': 'export * as sub1 from "./subdir"; export * as sub2 from "./sub2"',
       'subdir/index.ts': 'export class Foo { }',
       'sub2.ts': 'export class Bar { }',
@@ -556,10 +556,10 @@ describe('submodule namespace conflicts', () => {
     });
   });
 
-  test('type does not conflict with submodule at a different namespace level', () => {
+  test('type does not conflict with submodule at a different namespace level', async () => {
     // A type "testpkg.Foo" should not conflict with a submodule "testpkg.sub.foo",
     // because they live at different levels in the hierarchy.
-    const assembly = sourceToAssemblyHelper({
+    const assembly = await sourceToAssemblyHelper({
       'index.ts': 'export * as sub from "./sub"; export class Foo {}',
       'sub.ts': 'export namespace foo { export class Bar {} }',
     });

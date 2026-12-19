@@ -172,9 +172,9 @@ describe('jsii diagnostics', () => {
       });
     });
 
-    test('can be recognized with isJsiiDiagnostic', () => {
+    test('can be recognized with isJsiiDiagnostic', async () => {
       // A jsii diagnostic (JSII3001) and a plain TypeScript diagnostic (TS2322) from the same compilation.
-      const { diagnostics } = compileJsiiForTest(
+      const { diagnostics } = await compileJsiiForTest(
         `
           export class Klass {
             public readonly bad: number = 'not a number';

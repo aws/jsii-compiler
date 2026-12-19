@@ -5,14 +5,14 @@ import { compileJsiiForTest, normalizeConfigPath, sourceToAssemblyHelper, TestWo
 import { captureOutput } from './output-helpers';
 
 describe('sourceToAssemblyHelper', () => {
-  test('returns the assembly of the compiled source', () => {
-    const assembly = sourceToAssemblyHelper('export class Klass {}');
+  test('returns the assembly of the compiled source', async () => {
+    const assembly = await sourceToAssemblyHelper('export class Klass {}');
 
     expect(Object.keys(assembly.types ?? {})).toEqual(['testpkg.Klass']);
   });
 
-  test('accepts a callback to modify the package.json', () => {
-    const assembly = sourceToAssemblyHelper('export class Klass {}', (pkg) => {
+  test('accepts a callback to modify the package.json', async () => {
+    const assembly = await sourceToAssemblyHelper('export class Klass {}', (pkg) => {
       pkg.name = 'renamed';
     });
 
@@ -20,33 +20,35 @@ describe('sourceToAssemblyHelper', () => {
     expect(Object.keys(assembly.types ?? {})).toEqual(['renamed.Klass']);
   });
 
-  test('fails when compilation fails and diagnostics are captured', () => {
-    expect(() => sourceToAssemblyHelper('export class Klass extends Missing {}', { captureDiagnostics: true })).toThrow(
-      'Compilation failed',
-    );
+  test('fails when compilation fails and diagnostics are captured', async () => {
+    await expect(async () =>
+      sourceToAssemblyHelper('export class Klass extends Missing {}', { captureDiagnostics: true }),
+    ).rejects.toThrow('Compilation failed');
   });
 });
 
 describe('compileJsiiForTest', () => {
-  test('logs errors to the console and throws when diagnostics are not captured', () => {
-    const { output } = captureOutput(
-      () =>
-        expect(() => compileJsiiForTest('export class Klass extends Missing {}')).toThrow('There were compiler errors'),
+  test('logs errors to the console and throws when diagnostics are not captured', async () => {
+    const { output } = await captureOutput(
+      async () =>
+        expect(async () => compileJsiiForTest('export class Klass extends Missing {}')).rejects.toThrow(
+          'There were compiler errors',
+        ),
       'error',
     );
 
     expect(output).toContain("Cannot find name 'Missing'");
   });
 
-  test('returns a failure with the diagnostics when they are captured', () => {
-    const result = compileJsiiForTest('export class Klass extends Missing {}', { captureDiagnostics: true });
+  test('returns a failure with the diagnostics when they are captured', async () => {
+    const result = await compileJsiiForTest('export class Klass extends Missing {}', { captureDiagnostics: true });
 
     expect(result.type).toBe('failure');
     expect(result.diagnostics).toContainEqual(expect.objectContaining({ messageText: "Cannot find name 'Missing'." }));
   });
 
-  test('returns the generated files, including those under the configured outDir', () => {
-    const result = compileJsiiForTest('export class Klass {}', {
+  test('returns the generated files, including those under the configured outDir', async () => {
+    const result = await compileJsiiForTest('export class Klass {}', {
       packageJson: {
         main: 'lib/index.js',
         types: 'lib/index.d.ts',
@@ -57,9 +59,9 @@ describe('compileJsiiForTest', () => {
     expect(Object.keys(result.files).sort()).toEqual(['lib/index.d.ts', 'lib/index.js']);
   });
 
-  test('compiles in the requested directory and marks the assembly as compressed on request', () => {
-    TestWorkspace.withWorkspace((workspace) => {
-      const result = compileJsiiForTest('export class Klass {}', {
+  test('compiles in the requested directory and marks the assembly as compressed on request', async () => {
+    await TestWorkspace.withWorkspace(async (workspace) => {
+      const result = await compileJsiiForTest('export class Klass {}', {
         compilationDirectory: workspace.rootDirectory,
         compressAssembly: true,
       });
@@ -69,9 +71,9 @@ describe('compileJsiiForTest', () => {
     });
   });
 
-  test('skips declaration sources, which have no emitted files, in a passing build', () => {
-    TestWorkspace.withWorkspace((workspace) => {
-      const result = compileJsiiForTest(
+  test('skips declaration sources, which have no emitted files, in a passing build', async () => {
+    await TestWorkspace.withWorkspace(async (workspace) => {
+      const result = await compileJsiiForTest(
         {
           'dep.d.ts': 'export interface IDep { readonly value: string; }',
           'index.ts':
@@ -88,16 +90,16 @@ describe('compileJsiiForTest', () => {
 });
 
 describe('TestWorkspace', () => {
-  test('refuses to add a dependency that failed to compile', () =>
-    TestWorkspace.withWorkspace((workspace) => {
-      const failure = compileJsiiForTest('export class Klass extends Missing {}', { captureDiagnostics: true });
+  test('refuses to add a dependency that failed to compile', async () =>
+    TestWorkspace.withWorkspace(async (workspace) => {
+      const failure = await compileJsiiForTest('export class Klass extends Missing {}', { captureDiagnostics: true });
 
       expect(() => workspace.addDependency(failure)).toThrow('Cannot add dependency: assembly compilation failed');
     }));
 
-  test('refuses to add the same dependency twice', () =>
-    TestWorkspace.withWorkspace((workspace) => {
-      const dependency = compileJsiiForTest('export class Klass {}', { packageJson: { name: 'dependency' } });
+  test('refuses to add the same dependency twice', async () =>
+    TestWorkspace.withWorkspace(async (workspace) => {
+      const dependency = await compileJsiiForTest('export class Klass {}', { packageJson: { name: 'dependency' } });
       workspace.addDependency(dependency);
 
       expect(() => workspace.addDependency(dependency)).toThrow(
@@ -105,16 +107,18 @@ describe('TestWorkspace', () => {
       );
     }));
 
-  test('locates the directory of an installed dependency', () =>
-    TestWorkspace.withWorkspace((workspace) => {
-      workspace.addDependency(compileJsiiForTest('export class Klass {}', { packageJson: { name: 'dependency' } }));
+  test('locates the directory of an installed dependency', async () =>
+    TestWorkspace.withWorkspace(async (workspace) => {
+      workspace.addDependency(
+        await compileJsiiForTest('export class Klass {}', { packageJson: { name: 'dependency' } }),
+      );
 
       expect(workspace.dependencyDir('dependency')).toBe(
         path.join(workspace.rootDirectory, 'node_modules', 'dependency'),
       );
     }));
 
-  test('fails to locate a dependency that was not installed', () =>
+  test('fails to locate a dependency that was not installed', async () =>
     TestWorkspace.withWorkspace((workspace) => {
       expect(() => workspace.dependencyDir('missing')).toThrow("No dependency with name 'missing' has been installed");
     }));
@@ -128,15 +132,15 @@ describe('TestWorkspace', () => {
     expect(fs.existsSync(workspace.rootDirectory)).toBe(false);
   });
 
-  test('withWorkspace cleans up even when the block throws', () => {
+  test('withWorkspace cleans up even when the block throws', async () => {
     let rootDirectory: string | undefined;
 
-    expect(() =>
+    await expect(async () =>
       TestWorkspace.withWorkspace((workspace) => {
         rootDirectory = workspace.rootDirectory;
         throw new Error('boom');
       }),
-    ).toThrow('boom');
+    ).rejects.toThrow('boom');
 
     expect(fs.existsSync(rootDirectory!)).toBe(false);
   });

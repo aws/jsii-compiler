@@ -3,13 +3,14 @@ import * as spec from '@jsii/spec';
 import { compileForDiagnostics } from './helpers';
 import { compileJsiiForTest } from '../../src/helpers';
 
-function typeOf<T extends spec.Type>(source: string, name: string, kind: spec.TypeKind): T {
-  const type = compileJsiiForTest(source).assembly.types?.[`testpkg.${name}`];
+async function typeOf<T extends spec.Type>(source: string, name: string, kind: spec.TypeKind): Promise<T> {
+  const type = (await compileJsiiForTest(source)).assembly.types?.[`testpkg.${name}`];
   expect(type?.kind).toBe(kind);
   return type as T;
 }
-const interfaceOf = (source: string, name: string) => typeOf<spec.InterfaceType>(source, name, spec.TypeKind.Interface);
-const enumOf = (source: string, name: string) => typeOf<spec.EnumType>(source, name, spec.TypeKind.Enum);
+const interfaceOf = async (source: string, name: string) =>
+  typeOf<spec.InterfaceType>(source, name, spec.TypeKind.Interface);
+const enumOf = async (source: string, name: string) => typeOf<spec.EnumType>(source, name, spec.TypeKind.Enum);
 
 describe('behavioral interfaces', () => {
   const source = `
@@ -22,15 +23,15 @@ describe('behavioral interfaces', () => {
     }
   `;
 
-  test('an interface named with the "I" prefix is a behavioral interface, not a struct', () => {
-    const greeter = interfaceOf(source, 'IGreeter');
+  test('an interface named with the "I" prefix is a behavioral interface, not a struct', async () => {
+    const greeter = await interfaceOf(source, 'IGreeter');
 
     expect(greeter.datatype).toBeUndefined();
     expect(greeter.fqn).toBe('testpkg.IGreeter');
   });
 
-  test('its members are abstract', () => {
-    const greeter = interfaceOf(source, 'IGreeter');
+  test('its members are abstract', async () => {
+    const greeter = await interfaceOf(source, 'IGreeter');
 
     expect(greeter.properties).toMatchObject([
       { name: 'language', abstract: true, immutable: true, type: { primitive: 'string' } },
@@ -45,22 +46,22 @@ describe('behavioral interfaces', () => {
     ]);
   });
 
-  test('an interface can extend another interface, and only declares its own members', () => {
-    const formal = interfaceOf(source, 'IFormalGreeter');
+  test('an interface can extend another interface, and only declares its own members', async () => {
+    const formal = await interfaceOf(source, 'IFormalGreeter');
 
     expect(formal.interfaces).toEqual(['testpkg.IGreeter']);
     expect(formal.properties).toMatchObject([{ name: 'title', optional: true, abstract: true }]);
     expect(formal.methods).toBeUndefined();
   });
 
-  test('a property that is not readonly is mutable', () => {
-    const formal = interfaceOf(source, 'IFormalGreeter');
+  test('a property that is not readonly is mutable', async () => {
+    const formal = await interfaceOf(source, 'IFormalGreeter');
 
     expect(formal.properties?.[0].immutable).toBeUndefined();
   });
 
-  test('an interface without the "I" prefix that has methods is not allowed', () => {
-    expect(compileForDiagnostics('export interface Greeter { greet(): void }')).toEqual([
+  test('an interface without the "I" prefix that has methods is not allowed', async () => {
+    expect(await compileForDiagnostics('export interface Greeter { greet(): void }')).toEqual([
       'JSII8007: Interface contains behavior. Rename "Greeter" to "IGreeter"',
     ]);
   });
@@ -79,12 +80,12 @@ describe('structs', () => {
     }
   `;
 
-  test('an interface with only readonly properties and no "I" prefix is a struct', () => {
-    expect(interfaceOf(source, 'Options').datatype).toBe(true);
+  test('an interface with only readonly properties and no "I" prefix is a struct', async () => {
+    expect((await interfaceOf(source, 'Options')).datatype).toBe(true);
   });
 
-  test('its properties are immutable, and can be optional', () => {
-    expect(interfaceOf(source, 'Options').properties).toMatchObject([
+  test('its properties are immutable, and can be optional', async () => {
+    expect((await interfaceOf(source, 'Options')).properties).toMatchObject([
       { name: 'name', immutable: true, abstract: true, type: { primitive: 'string' } },
       { name: 'count', immutable: true, optional: true, type: { primitive: 'number' } },
       {
@@ -96,20 +97,20 @@ describe('structs', () => {
     ]);
   });
 
-  test('the documentation of a property is part of the assembly', () => {
-    expect(interfaceOf(source, 'Options').properties?.[0].docs).toEqual({ summary: 'The name.' });
+  test('the documentation of a property is part of the assembly', async () => {
+    expect((await interfaceOf(source, 'Options')).properties?.[0].docs).toEqual({ summary: 'The name.' });
   });
 
-  test('a struct can extend another struct', () => {
-    const more = interfaceOf(source, 'MoreOptions');
+  test('a struct can extend another struct', async () => {
+    const more = await interfaceOf(source, 'MoreOptions');
 
     expect(more.datatype).toBe(true);
     expect(more.interfaces).toEqual(['testpkg.Options']);
     expect(more.properties?.map((p) => p.name)).toEqual(['extra']);
   });
 
-  test('a struct can be used as a method parameter', () => {
-    const klass = typeOf<spec.ClassType>(
+  test('a struct can be used as a method parameter', async () => {
+    const klass = await typeOf<spec.ClassType>(
       `${source}\nexport class Klass { public configure(_options: Options): void {} }`,
       'Klass',
       spec.TypeKind.Class,
@@ -118,8 +119,8 @@ describe('structs', () => {
     expect(klass.methods?.[0].parameters).toEqual([{ name: '_options', type: { fqn: 'testpkg.Options' } }]);
   });
 
-  test('a struct can contain other structs and enums', () => {
-    const nested = interfaceOf(
+  test('a struct can contain other structs and enums', async () => {
+    const nested = await interfaceOf(
       `
         export enum Mode { FAST, SLOW }
         export interface Inner { readonly value: string }
@@ -135,16 +136,16 @@ describe('structs', () => {
     ]);
   });
 
-  test('a mutable property is an error, unless the interface is renamed with the "I" prefix', () => {
-    expect(compileForDiagnostics('export interface Options { value: string }')).toEqual([
+  test('a mutable property is an error, unless the interface is renamed with the "I" prefix', async () => {
+    expect(await compileForDiagnostics('export interface Options { value: string }')).toEqual([
       'JSII3008: The "value" property of struct "testpkg.Options" must be "readonly". Rename "testpkg.Options" to "IOptions" if it is meant to be a behavioral interface.',
     ]);
   });
 });
 
 describe('@struct', () => {
-  test('makes an interface with methods and the "I" prefix a struct', () => {
-    const type = interfaceOf(
+  test('makes an interface with methods and the "I" prefix a struct', async () => {
+    const type = await interfaceOf(
       `
         /** @struct */
         export interface IOptions { readonly value: string }
@@ -157,14 +158,14 @@ describe('@struct', () => {
 });
 
 describe('enums', () => {
-  test('members are listed in declaration order', () => {
-    const color = enumOf('export enum Color { RED, GREEN, BLUE }', 'Color');
+  test('members are listed in declaration order', async () => {
+    const color = await enumOf('export enum Color { RED, GREEN, BLUE }', 'Color');
 
     expect(color.members.map((m) => m.name)).toEqual(['RED', 'GREEN', 'BLUE']);
   });
 
-  test('members can have documentation', () => {
-    const color = enumOf(
+  test('members can have documentation', async () => {
+    const color = await enumOf(
       `
         export enum Color {
           /** The color of fire. */
@@ -179,8 +180,8 @@ describe('enums', () => {
     expect(color.members[1].docs).toBeUndefined();
   });
 
-  test('an enum can be used as the type of a property or parameter', () => {
-    const klass = typeOf<spec.ClassType>(
+  test('an enum can be used as the type of a property or parameter', async () => {
+    const klass = await typeOf<spec.ClassType>(
       `
         export enum Color { RED, GREEN }
         export class Klass {
@@ -206,8 +207,8 @@ describe('the name of an interface without methods', () => {
     ['IonicColumnProps', true], // the second letter is not a capital
     ['Bucket', true],
     ['I', true], // too short
-  ])('%s makes it a struct: %s', (name, struct) => {
-    const type = interfaceOf(`export interface ${name} { readonly x: string; }`, name);
+  ])('%s makes it a struct: %s', async (name, struct) => {
+    const type = await interfaceOf(`export interface ${name} { readonly x: string; }`, name);
     expect(type.datatype ?? false).toBe(struct);
   });
 });

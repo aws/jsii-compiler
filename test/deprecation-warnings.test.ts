@@ -16,8 +16,8 @@ beforeEach(() => {
 });
 
 describe('Function generation', () => {
-  test('generates the print function', () => {
-    const result = compileJsiiForTest('', undefined /* callback */, {
+  test('generates the print function', async () => {
+    const result = await compileJsiiForTest('', undefined /* callback */, {
       addDeprecationWarnings: true,
     });
 
@@ -67,8 +67,8 @@ class DeprecationError extends Error {
     );
   });
 
-  test('generates validation functions only for types with deprecated members', () => {
-    const result = compileJsiiForTest(
+  test('generates validation functions only for types with deprecated members', async () => {
+    const result = await compileJsiiForTest(
       `
         export interface Foo {
           /**
@@ -88,8 +88,8 @@ class DeprecationError extends Error {
     expect(jsFile(result, '.warnings.jsii')).not.toContain('testpkg_Baz(');
   });
 
-  test('generates metadata', () => {
-    const result = compileJsiiForTest(
+  test('generates metadata', async () => {
+    const result = await compileJsiiForTest(
       `
         export interface Foo {}
         export interface Bar {}
@@ -101,8 +101,8 @@ class DeprecationError extends Error {
     expect(result.assembly.metadata?.jsii?.compiledWithDeprecationWarnings).toBe(true);
   });
 
-  test('generates a call for calling into objects with deprecated members', () => {
-    const result = compileJsiiForTest(
+  test('generates a call for calling into objects with deprecated members', async () => {
+    const result = await compileJsiiForTest(
       `
         export interface Foo {
           /**
@@ -137,8 +137,8 @@ class DeprecationError extends Error {
     `);
   });
 
-  test('generates no functions for interfaces', () => {
-    const result = compileJsiiForTest(
+  test('generates no functions for interfaces', async () => {
+    const result = await compileJsiiForTest(
       `
         export interface IFoo {
           bar(): string;
@@ -151,8 +151,8 @@ class DeprecationError extends Error {
     expect(jsFile(result, '.warnings.jsii')).not.toContain('testpkg_IFoo(');
   });
 
-  test('generates no functions for classes', () => {
-    const result = compileJsiiForTest(
+  test('generates no functions for classes', async () => {
+    const result = await compileJsiiForTest(
       `
         export class Foo {
           bar() {return 0};
@@ -165,8 +165,8 @@ class DeprecationError extends Error {
     expect(jsFile(result, '.warnings.jsii')).not.toContain(`testpkg_Foo(`);
   });
 
-  test('generates calls for recursive types', () => {
-    const result = compileJsiiForTest(
+  test('generates calls for recursive types', async () => {
+    const result = await compileJsiiForTest(
       `
         export interface Bar {readonly bar?: Bar}
         `,
@@ -190,8 +190,8 @@ class DeprecationError extends Error {
     `);
   });
 
-  test('checks array elements', () => {
-    const result = compileJsiiForTest(
+  test('checks array elements', async () => {
+    const result = await compileJsiiForTest(
       `
       export interface Used {
         /**
@@ -223,8 +223,8 @@ class DeprecationError extends Error {
     `);
   });
 
-  test('checks map elements', () => {
-    const result = compileJsiiForTest(
+  test('checks map elements', async () => {
+    const result = await compileJsiiForTest(
       `
       export interface Used {
         /**
@@ -256,8 +256,8 @@ class DeprecationError extends Error {
     `);
   });
 
-  test('generates functions for enums', () => {
-    const result = compileJsiiForTest(
+  test('generates functions for enums', async () => {
+    const result = await compileJsiiForTest(
       `
         export enum State {
           ON,
@@ -286,8 +286,8 @@ class DeprecationError extends Error {
     `);
   });
 
-  test('generates functions for enums with string values', () => {
-    const result = compileJsiiForTest(
+  test('generates functions for enums with string values', async () => {
+    const result = await compileJsiiForTest(
       `
         export enum State {
           ON = 'on',
@@ -316,8 +316,8 @@ class DeprecationError extends Error {
     `);
   });
 
-  test('checks the structs of a union', () => {
-    const result = compileJsiiForTest(
+  test('checks the structs of a union', async () => {
+    const result = await compileJsiiForTest(
       `
         export interface Inner {
           ${DEPRECATED}
@@ -335,7 +335,7 @@ class DeprecationError extends Error {
   });
 
   // https://github.com/aws/jsii-compiler/issues/3001
-  test('keeps the comments at the end of bodies that get no warnings', () => {
+  test('keeps the comments at the end of bodies that get no warnings', async () => {
     const source = `
       export class A {
         public constructor() {
@@ -364,7 +364,7 @@ class DeprecationError extends Error {
       };
     `;
 
-    const withWarnings = compileJsiiForTest(source, undefined /* callback */, { addDeprecationWarnings: true });
+    const withWarnings = await compileJsiiForTest(source, undefined /* callback */, { addDeprecationWarnings: true });
 
     for (const comment of [
       '// end of constructor',
@@ -379,8 +379,8 @@ class DeprecationError extends Error {
     }
   });
 
-  test('still injects warnings into a body next to bodies that get none', () => {
-    const result = compileJsiiForTest(
+  test('still injects warnings into a body next to bodies that get none', async () => {
+    const result = await compileJsiiForTest(
       `
         export class A {
           ${DEPRECATED}
@@ -400,8 +400,8 @@ class DeprecationError extends Error {
     expect(result.files['index.js']).toContain('// end of kept');
   });
 
-  test('generates functions for an enum with a deprecated member and a member whose name is a string literal', () => {
-    const result = compileJsiiForTest(
+  test('generates functions for an enum with a deprecated member and a member whose name is a string literal', async () => {
+    const result = await compileJsiiForTest(
       `
         export enum E {
           ON,
@@ -420,8 +420,8 @@ class DeprecationError extends Error {
     );
   });
 
-  test('generates functions for an enum with a deprecated member whose name is a computed string literal', () => {
-    const result = compileJsiiForTest(
+  test('generates functions for an enum with a deprecated member whose name is a computed string literal', async () => {
+    const result = await compileJsiiForTest(
       `
         export enum E {
           ON,
@@ -443,8 +443,8 @@ class DeprecationError extends Error {
   // A member that shares its value with another member (JSII1013) is not in the assembly, so the validator never
   // sees it. This is also why the "collision with non-deprecated enum member" branch of the transform cannot be
   // reached.
-  test('does not warn for a deprecated enum member whose value is shared with a non-deprecated member', () => {
-    const result = compileJsiiForTest(
+  test('does not warn for a deprecated enum member whose value is shared with a non-deprecated member', async () => {
+    const result = await compileJsiiForTest(
       `
         export enum State {
           ON = 1,
@@ -469,8 +469,8 @@ class DeprecationError extends Error {
     ]);
   });
 
-  test('generates calls for deprecated inherited properties', () => {
-    const result = compileJsiiForTest(
+  test('generates calls for deprecated inherited properties', async () => {
+    const result = await compileJsiiForTest(
       `
         export interface Baz {
           /** @deprecated message from Baz */
@@ -534,8 +534,8 @@ class DeprecationError extends Error {
     `);
   });
 
-  test('skips properties that are deprecated in one supertype but not the other', () => {
-    const result = compileJsiiForTest(
+  test('skips properties that are deprecated in one supertype but not the other', async () => {
+    const result = await compileJsiiForTest(
       `
         export interface Baz {
           readonly x: string;
@@ -556,8 +556,8 @@ class DeprecationError extends Error {
     expect(warningsFileContent).not.toContain(`function testpkg_Foo(p)`);
   });
 
-  test('generates calls for types with deprecated properties', () => {
-    const result = compileJsiiForTest(
+  test('generates calls for types with deprecated properties', async () => {
+    const result = await compileJsiiForTest(
       `
       export interface Bar {
         readonly x: string;
@@ -590,8 +590,8 @@ class DeprecationError extends Error {
     `);
   });
 
-  test('generates calls for each property of a deprecated type', () => {
-    const result = compileJsiiForTest(
+  test('generates calls for each property of a deprecated type', async () => {
+    const result = await compileJsiiForTest(
       `
       /** @deprecated use Bar instead */
       export interface Foo {
@@ -634,9 +634,9 @@ class DeprecationError extends Error {
     }, 120_000);
 
     test('generates calls for types in other assemblies', async () => {
-      compile(lock!, '@scope/jsii-calc-base-of-base', true);
-      const calcBaseRoot = compile(lock!, '@scope/jsii-calc-base', true);
-      compile(lock!, '@scope/jsii-calc-lib', true, 'deprecated-to-strip.txt');
+      await compile(lock!, '@scope/jsii-calc-base-of-base', true);
+      const calcBaseRoot = await compile(lock!, '@scope/jsii-calc-base', true);
+      await compile(lock!, '@scope/jsii-calc-lib', true, 'deprecated-to-strip.txt');
       const warningsFile = loadWarningsFile(calcBaseRoot);
 
       // jsii-calc-base was compiled with warnings, and references a type in jsii-calc-base-of-base.
@@ -666,8 +666,8 @@ class DeprecationError extends Error {
       `);
 
       // Recompiling without deprecation warning to leave the packages in a clean state
-      compile(lock!, '@scope/jsii-calc-base', false);
-      compile(lock!, '@scope/jsii-calc-lib', false, 'deprecated-to-strip.txt');
+      await compile(lock!, '@scope/jsii-calc-base', false);
+      await compile(lock!, '@scope/jsii-calc-lib', false, 'deprecated-to-strip.txt');
     }, 120_000);
   });
 });
@@ -685,9 +685,9 @@ describe('cross-assembly validation', () => {
     ['{ [key: string]: ForeignProps }', '{ key: { old: "value" } }', 'warn', 'present'],
     ['ForeignProps | string', '{ old: "value" }', 'warn', 'present'],
     ['ForeignProps | string', '{ old: "value" }', 'fail', 'present'],
-  ])('validates %s with %s in %s mode and %s warnings', (type, value, mode, warnings) => {
-    TestWorkspace.withWorkspace((ws) => {
-      const dependency = compileJsiiForTest(
+  ])('validates %s with %s in %s mode and %s warnings', async (type, value, mode, warnings) => {
+    await TestWorkspace.withWorkspace(async (ws) => {
+      const dependency = await compileJsiiForTest(
         `export interface ForeignProps {
           /** @deprecated use new instead */
           readonly old?: string;
@@ -696,7 +696,7 @@ describe('cross-assembly validation', () => {
         { addDeprecationWarnings: warnings !== 'disabled' },
       );
       ws.addDependency(dependency);
-      const consumer = compileJsiiForTest(
+      const consumer = await compileJsiiForTest(
         `import { ForeignProps } from 'foreign';
         export interface Props { readonly field?: ${type}; }
         export class Consumer {
@@ -744,10 +744,10 @@ describe('cross-assembly validation', () => {
 });
 
 describe('a dependency compiled with deprecation warnings whose assembly has no types', () => {
-  test('does not stop the validation of the types of the package', () => {
-    TestWorkspace.withWorkspace((ws) => {
+  test('does not stop the validation of the types of the package', async () => {
+    await TestWorkspace.withWorkspace(async (ws) => {
       ws.addDependency(
-        compileJsiiForTest(
+        await compileJsiiForTest(
           'export class Foreign {}',
           { packageJson: { name: 'foreign' } },
           { addDeprecationWarnings: true },
@@ -759,7 +759,7 @@ describe('a dependency compiled with deprecation warnings whose assembly has no 
       delete assembly.types;
       fs.writeFileSync(assemblyFile, JSON.stringify(assembly));
 
-      const consumer = compileJsiiForTest(
+      const consumer = await compileJsiiForTest(
         `export interface Inner {
           ${DEPRECATED}
           readonly old?: string;
@@ -780,8 +780,8 @@ describe('a dependency compiled with deprecation warnings whose assembly has no 
 });
 
 describe('Call injections', () => {
-  test('does not add warnings by default', () => {
-    const result = compileJsiiForTest(
+  test('does not add warnings by default', async () => {
+    const result = await compileJsiiForTest(
       `
     export class Foo {
       ${DEPRECATED}
@@ -794,8 +794,8 @@ describe('Call injections', () => {
     expect(result.assembly.metadata?.jsii?.compiledWithDeprecationWarnings).toBeFalsy();
   });
 
-  test('generates a require statement', () => {
-    const result = compileJsiiForTest(
+  test('generates a require statement', async () => {
+    const result = await compileJsiiForTest(
       {
         'index.ts': "export * from './some/folder/source'",
         'some/folder/source.ts': `
@@ -815,8 +815,8 @@ describe('Call injections', () => {
     expect(content).toContain(`const jsiiDeprecationWarnings = require("${expectedPath}")`);
   }, 60000);
 
-  test('does not generate a require statement when no calls were injected', () => {
-    const result = compileJsiiForTest(
+  test('does not generate a require statement when no calls were injected', async () => {
+    const result = await compileJsiiForTest(
       {
         'index.ts': "export * from './some/folder/handler'",
         'some/folder/handler.ts': `
@@ -833,8 +833,8 @@ describe('Call injections', () => {
     expect(content).not.toContain(`const jsiiDeprecationWarnings = require("${expectedPath}")`);
   }, 60000);
 
-  test('deprecated methods', () => {
-    const result = compileJsiiForTest(
+  test('deprecated methods', async () => {
+    const result = await compileJsiiForTest(
       `
     export class Foo {
       ${DEPRECATED}
@@ -868,8 +868,8 @@ describe('Call injections', () => {
     `);
   });
 
-  test('methods with parameters', () => {
-    const result = compileJsiiForTest(
+  test('methods with parameters', async () => {
+    const result = await compileJsiiForTest(
       `
         export interface A {readonly x: number;}
          export class Foo {
@@ -901,8 +901,8 @@ describe('Call injections', () => {
     `);
   }, 60000);
 
-  test('deprecated getters', () => {
-    const result = compileJsiiForTest(
+  test('deprecated getters', async () => {
+    const result = await compileJsiiForTest(
       `
     export class Foo {
       private _x = 0;
@@ -938,8 +938,8 @@ describe('Call injections', () => {
     `);
   });
 
-  test('deprecated setters', () => {
-    const result = compileJsiiForTest(
+  test('deprecated setters', async () => {
+    const result = await compileJsiiForTest(
       `
     export class Foo {
       private _x = 0;
@@ -986,8 +986,8 @@ describe('Call injections', () => {
     `);
   });
 
-  test('creates a new instance of error when test', () => {
-    const result = compileJsiiForTest(
+  test('creates a new instance of error when test', async () => {
+    const result = await compileJsiiForTest(
       `
     ${DEPRECATED}
     export class Foo {
@@ -1023,8 +1023,8 @@ describe('Call injections', () => {
 });
 
 describe('thrown exceptions have the expected stack trace', () => {
-  test('constructor', () => {
-    const compilation = compileJsiiForTest(
+  test('constructor', async () => {
+    const compilation = await compileJsiiForTest(
       `
       /** @deprecated for testing */
       export class DeprecatedConstructor {
@@ -1061,8 +1061,8 @@ describe('thrown exceptions have the expected stack trace', () => {
     }
   });
 
-  test('multiple calls for the same element only get reported once', () => {
-    const compilation = compileJsiiForTest(
+  test('multiple calls for the same element only get reported once', async () => {
+    const compilation = await compileJsiiForTest(
       `
       /** @deprecated for testing */
       export class DeprecatedConstructor {
@@ -1092,8 +1092,8 @@ describe('thrown exceptions have the expected stack trace', () => {
     expect(printed).toEqual([expect.stringContaining('DeprecatedConstructor is deprecated')]);
   });
 
-  test('getter', () => {
-    const compilation = compileJsiiForTest(
+  test('getter', async () => {
+    const compilation = await compileJsiiForTest(
       `
       export class DeprecatedConstructor {
         /** @deprecated for testing */
@@ -1133,8 +1133,8 @@ describe('thrown exceptions have the expected stack trace', () => {
     }
   });
 
-  test('setter', () => {
-    const compilation = compileJsiiForTest(
+  test('setter', async () => {
+    const compilation = await compileJsiiForTest(
       `
       export class DeprecatedConstructor {
         private value = 1337;
@@ -1180,8 +1180,8 @@ describe('thrown exceptions have the expected stack trace', () => {
     }
   });
 
-  test('method', () => {
-    const compilation = compileJsiiForTest(
+  test('method', async () => {
+    const compilation = await compileJsiiForTest(
       `
       export class DeprecatedConstructor {
         /** @deprecated for testing */

@@ -21,8 +21,8 @@ afterEach(() => {
   fs.rmSync(sourceDir, { recursive: true, force: true });
 });
 
-test('compiles only the given files, and lists them in the generated tsconfig', () => {
-  const result = new Compiler({ projectInfo: makeProjectInfo(sourceDir, 'chosen.d.ts') }).emit(
+test('compiles only the given files, and lists them in the generated tsconfig', async () => {
+  const result = await new Compiler({ projectInfo: makeProjectInfo(sourceDir, 'chosen.d.ts') }).emit(
     path.join(sourceDir, 'chosen.ts'),
   );
 
@@ -32,14 +32,14 @@ test('compiles only the given files, and lists them in the generated tsconfig', 
   expect(tsconfig.include).toBeUndefined();
 });
 
-test('rejects explicit files together with a user-provided tsconfig', () => {
+test('rejects explicit files together with a user-provided tsconfig', async () => {
   fs.writeFileSync(path.join(sourceDir, 'tsconfig.dev.json'), JSON.stringify({ compilerOptions: {} }));
   const compiler = new Compiler({
     projectInfo: makeProjectInfo(sourceDir, 'chosen.d.ts'),
     typeScriptConfig: 'tsconfig.dev.json',
   });
 
-  expect(() => compiler.emit(path.join(sourceDir, 'chosen.ts'))).toThrow(
+  await expect(async () => compiler.emit(path.join(sourceDir, 'chosen.ts'))).rejects.toThrow(
     'Explicit source files cannot be combined with a user-provided tsconfig',
   );
 });

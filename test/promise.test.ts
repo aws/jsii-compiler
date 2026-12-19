@@ -1,8 +1,8 @@
 import { sourceToAssemblyHelper } from '../src';
 
 // ----------------------------------------------------------------------
-test('Promise<void> is a valid return type', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('Promise<void> is a valid return type', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export class PromiseMaker {
       public static staticPromise(): Promise<void> {
         return Promise.resolve();

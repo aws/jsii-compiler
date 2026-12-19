@@ -2,8 +2,8 @@ import { CollectionKind, PrimitiveType, Type, TypeKind } from '@jsii/spec';
 import { sourceToAssemblyHelper } from '../src';
 
 // ----------------------------------------------------------------------
-test('test parsing string literal type with enum interpolation', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('test parsing string literal type with enum interpolation', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export enum Foo {
       BAR,
       BAZ,
@@ -40,8 +40,8 @@ test('test parsing string literal type with enum interpolation', () => {
 });
 
 // ----------------------------------------------------------------------
-test('test parsing string literal type with number interpolation', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('test parsing string literal type with number interpolation', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export interface UsesSTT {
       readonly foo: \`foo - \${number}\`
     }
@@ -73,8 +73,8 @@ test('test parsing string literal type with number interpolation', () => {
 });
 
 // ----------------------------------------------------------------------
-test('test parsing string literal type in index signature', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('test parsing string literal type in index signature', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export interface UsesSTT {
       readonly foo: { [key: \`foo - \${number}\`]: boolean };
     }

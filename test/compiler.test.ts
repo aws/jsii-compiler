@@ -159,8 +159,8 @@ describe('the generated tsconfig', () => {
     }
   });
 
-  test('emits a declaration map when jsii.tsc.declarationMap is set', () => {
-    compileJsiiForTest(
+  test('emits a declaration map when jsii.tsc.declarationMap is set', async () => {
+    await compileJsiiForTest(
       'export class MarkerA {}',
       { compilationDirectory: sourceDir, packageJson: { jsii: { tsc: { declarationMap: true } } } as any },
       { generateTypeScriptConfig: 'tsconfig.jsii.json' },
@@ -181,15 +181,15 @@ describe('the generated tsconfig', () => {
       lock = undefined;
     }, 120_000);
 
-    test('can resolve project references', () => {
+    test('can resolve project references', async () => {
       // link the composite package
       const fixture = '@fixtures/jsii-composite';
-      const fixtureLocation = compile(lock!, fixture, false);
+      const fixtureLocation = await compile(lock!, fixture, false);
       const linkLocation = join(sourceDir, 'node_modules', fixture);
       mkdirSync(dirname(linkLocation), { recursive: true });
       symlinkSync(fixtureLocation, linkLocation, 'dir');
 
-      compileJsiiForTest(
+      await compileJsiiForTest(
         { 'index.ts': 'export class MarkerA {}', 'README.md': '# Test Package' },
         { compilationDirectory: sourceDir, packageJson: { devDependencies: { '@fixtures/jsii-composite': '*' } } },
         { projectReferences: true },
@@ -206,8 +206,8 @@ describe('the generated tsconfig', () => {
 describe('a user-provided tsconfig', () => {
   const tsconfigPath = 'tsconfig.dev.json';
 
-  test('is used', () => {
-    const result = compileJsiiForTest(
+  test('is used', async () => {
+    const result = await compileJsiiForTest(
       {
         'index.ts': 'export class MarkerA {}',
         'README.md': '# Test Package',
@@ -225,9 +225,9 @@ describe('a user-provided tsconfig', () => {
   });
 
   // TypeScript 7 writes no build info file (TYPESCRIPT-7.md: "`tsconfig.tsbuildinfo` is not written").
-  test.skip('derives the build info path from an incremental user config', () => {
+  test.skip('derives the build info path from an incremental user config', async () => {
     const config = tsconfigForNode18Strict();
-    compileJsiiForTest(
+    await compileJsiiForTest(
       {
         'index.ts': 'export class MarkerA {}',
         'README.md': '# Test Package',
@@ -317,8 +317,8 @@ describe('Compiler', () => {
         source:
           'export interface Props { readonly name: string; }\nexport class Foo { public constructor(_props: Props) {} }',
       },
-    ])('reports a package name that contains a dot ($desc)', ({ name, source }) => {
-      const result = compileJsiiForTest(source, { captureDiagnostics: true, projectInfo: { name } });
+    ])('reports a package name that contains a dot ($desc)', async ({ name, source }) => {
+      const result = await compileJsiiForTest(source, { captureDiagnostics: true, projectInfo: { name } });
 
       // Only the package name is reported, not the types that jsii looked up by name.
       const errors = result.diagnostics
@@ -330,8 +330,8 @@ describe('Compiler', () => {
       );
     });
 
-    test('does not report a package name without a dot', () => {
-      const result = compileJsiiForTest('export class Foo {}', {
+    test('does not report a package name without a dot', async () => {
+      const result = await compileJsiiForTest('export class Foo {}', {
         captureDiagnostics: true,
         projectInfo: { name: '@foo/example-jsii-dot-error' },
       });
@@ -373,8 +373,8 @@ const ARRAY_OF_STRING = {
 };
 
 describe('readonly arrays', () => {
-  test('mutable string[] control compiles as an array collection', () => {
-    const result = compileJsiiForTest(`
+  test('mutable string[] control compiles as an array collection', async () => {
+    const result = await compileJsiiForTest(`
       export interface Props {
         readonly values: string[];
       }
@@ -396,8 +396,8 @@ describe('readonly arrays', () => {
     expect(result.files['index.d.ts']).toContain('readonly values: string[]');
   });
 
-  test('readonly string[] compiles as an array collection', () => {
-    const result = compileJsiiForTest(`
+  test('readonly string[] compiles as an array collection', async () => {
+    const result = await compileJsiiForTest(`
       export interface Props {
         readonly values: readonly string[];
       }
@@ -419,8 +419,8 @@ describe('readonly arrays', () => {
     expect(result.files['index.d.ts']).toContain('readonly values: readonly string[]');
   });
 
-  test('ReadonlyArray<string> compiles as an array collection', () => {
-    const result = compileJsiiForTest(`
+  test('ReadonlyArray<string> compiles as an array collection', async () => {
+    const result = await compileJsiiForTest(`
       export interface Props {
         readonly values: ReadonlyArray<string>;
       }
@@ -442,8 +442,8 @@ describe('readonly arrays', () => {
     expect(result.files['index.d.ts']).toContain('readonly values: ReadonlyArray<string>');
   });
 
-  test('readonly arrays recursively validate element types', () => {
-    const result = compileJsiiForTest(`
+  test('readonly arrays recursively validate element types', async () => {
+    const result = await compileJsiiForTest(`
       export interface Item {
         readonly n: number;
       }
@@ -470,8 +470,8 @@ describe('readonly arrays', () => {
     );
   });
 
-  test('constructor parameter and inferred return value of readonly arrays compile', () => {
-    const result = compileJsiiForTest(`
+  test('constructor parameter and inferred return value of readonly arrays compile', async () => {
+    const result = await compileJsiiForTest(`
       export interface Props {
         readonly p: readonly string[];
       }
@@ -520,9 +520,9 @@ describe('readonly arrays', () => {
     expect(result.files['index.d.ts']).toMatch(/f\(\):\s*readonly string\[\]/);
   });
 
-  test('tuple types remain unsupported', () => {
+  test('tuple types remain unsupported', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface Props {
           readonly pair: [string, number];
         }
@@ -530,9 +530,9 @@ describe('readonly arrays', () => {
     ).toContainEqual('Tuple types are not supported in jsii APIs. Consider using arrays instead.');
   });
 
-  test('readonly tuple types remain unsupported', () => {
+  test('readonly tuple types remain unsupported', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface Props {
           readonly pair: readonly [string, number];
         }
@@ -540,8 +540,8 @@ describe('readonly arrays', () => {
     ).toContainEqual('Tuple types are not supported in jsii APIs. Consider using arrays instead.');
   });
 
-  test('user-defined type named ReadonlyArray is not treated as an array', () => {
-    const result = compileJsiiForTest(`
+  test('user-defined type named ReadonlyArray is not treated as an array', async () => {
+    const result = await compileJsiiForTest(`
       export class ReadonlyArray {
         public readonly marker = true;
       }

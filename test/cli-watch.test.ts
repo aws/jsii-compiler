@@ -136,8 +136,8 @@ describe('jsii --watch', () => {
         peerDependencies: { dependency: '^0.0.1' },
       }),
     );
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'dependency' } }));
+    await TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'dependency' } }));
       fs.cpSync(ws.dependencyDir('dependency'), path.join(dir, 'node_modules', 'dependency'), { recursive: true });
     });
 

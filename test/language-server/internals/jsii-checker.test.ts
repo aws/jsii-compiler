@@ -58,28 +58,32 @@ afterEach(() => {
   fs.rmSync(projectRoot, { recursive: true, force: true });
 });
 
-test('checks the text of open files, and the disk again once they are closed', () => {
-  const checker = JsiiChecker.open(projectRoot);
+test('checks the text of open files, and the disk again once they are closed', async () => {
+  const checker = await JsiiChecker.open(projectRoot);
   try {
-    expect(checker.check({}, []).size).toBe(0);
+    expect((await checker.check({}, [])).size).toBe(0);
 
-    const edited = checker.check({ [file]: 'export class Greeter {\n  public readonly default = "x";\n}\n' }, [file]);
+    const edited = await checker.check({ [file]: 'export class Greeter {\n  public readonly default = "x";\n}\n' }, [
+      file,
+    ]);
     expect([...edited.keys()]).toEqual([pathToFileURL(file).href]);
     expect(edited.get(pathToFileURL(file).href)).toEqual([
       expect.objectContaining({ code: 'JSII5018', source: 'jsii', range: expect.anything() }),
     ]);
 
-    expect(checker.check({}, [file]).size).toBe(0);
+    expect((await checker.check({}, [file])).size).toBe(0);
   } finally {
-    checker.close();
+    await checker.close();
   }
 });
 
-test('gives silenced warnings as hints, and gives nothing without an entry point', () => {
+test('gives silenced warnings as hints, and gives nothing without an entry point', async () => {
   silencedWarnings.add(5018);
-  const checker = JsiiChecker.open(projectRoot);
+  const checker = await JsiiChecker.open(projectRoot);
   try {
-    const edited = checker.check({ [file]: 'export class Greeter {\n  public readonly default = "x";\n}\n' }, [file]);
+    const edited = await checker.check({ [file]: 'export class Greeter {\n  public readonly default = "x";\n}\n' }, [
+      file,
+    ]);
     expect(edited.get(pathToFileURL(file).href)).toEqual([
       expect.objectContaining({
         code: 'JSII5018',
@@ -94,14 +98,14 @@ test('gives silenced warnings as hints, and gives nothing without an entry point
       }),
     ]);
   } finally {
-    checker.close();
+    await checker.close();
   }
   fs.renameSync(file, path.join(projectRoot, 'other.ts'));
-  const noEntry = JsiiChecker.open(projectRoot);
+  const noEntry = await JsiiChecker.open(projectRoot);
   try {
-    expect(noEntry.check({}, []).size).toBe(0);
+    expect((await noEntry.check({}, [])).size).toBe(0);
   } finally {
-    noEntry.close();
+    await noEntry.close();
   }
 });
 
@@ -112,12 +116,12 @@ test('isJsiiProject needs a package.json with a jsii field', () => {
   expect(isJsiiProject(projectRoot)).toBe(false);
 });
 
-test('the range of a doc tag ends right after the tag, not on the next line', () => {
-  const checker = JsiiChecker.open(projectRoot);
+test('the range of a doc tag ends right after the tag, not on the next line', async () => {
+  const checker = await JsiiChecker.open(projectRoot);
   try {
     const text =
       'export interface Props { readonly a: string; }\n/**\n * Docs.\n * @struct\n */\nexport class Greeter {}\n';
-    const items = checker.check({ [file]: text }, [file]).get(pathToFileURL(file).href);
+    const items = (await checker.check({ [file]: text }, [file])).get(pathToFileURL(file).href);
     expect(items).toEqual([
       expect.objectContaining({
         code: 'JSII7001',
@@ -125,7 +129,7 @@ test('the range of a doc tag ends right after the tag, not on the next line', ()
       }),
     ]);
   } finally {
-    checker.close();
+    await checker.close();
   }
 });
 
@@ -191,10 +195,10 @@ describe('a check after an edit', () => {
    * Edit one file, one change after the other. After each change, the result must be the one of a fresh full pass.
    * Gives the last result, and the kinds of run the checker made.
    */
-  function checkAfterEdits(name: string, ...changes: Array<(text: string) => string>) {
+  async function checkAfterEdits(name: string, ...changes: Array<(text: string) => string>) {
     let text = sources[name];
     return checkAfterSteps(
-      changes.map((change) => (checker) => {
+      changes.map((change) => async (checker) => {
         text = change(text);
         return checker.check({ [fileOf(name)]: text }, [fileOf(name)]);
       }),
@@ -206,13 +210,13 @@ describe('a check after an edit', () => {
    * Make each step with a checker that ran a full pass first. After each step, the result must be the one of a fresh
    * full pass with the text of `overlay`. Gives the last result, and the kinds of run the checker made.
    */
-  function checkAfterSteps(
-    steps: Array<(checker: JsiiChecker) => JsiiDiagnosticsByUri>,
+  async function checkAfterSteps(
+    steps: Array<(checker: JsiiChecker) => Promise<JsiiDiagnosticsByUri>>,
     overlay: () => Record<string, string> = () => ({}),
   ) {
     const runs: string[] = [];
     const run = (JsiiChecker.prototype as any).run;
-    const checker = JsiiChecker.open(projectRoot);
+    const checker = await JsiiChecker.open(projectRoot);
     const spy = jest.spyOn(JsiiChecker.prototype as any, 'run').mockImplementation(function (this: any, ...args) {
       if (this === checker) {
         runs.push(args[2] == null ? 'full' : 'partial');
@@ -220,28 +224,28 @@ describe('a check after an edit', () => {
       return run.apply(this, args);
     });
     try {
-      checker.check({}, []);
+      await checker.check({}, []);
       let result: JsiiDiagnosticsByUri = new Map();
       for (const step of steps) {
-        result = step(checker);
-        const fresh = JsiiChecker.open(projectRoot);
+        result = await step(checker);
+        const fresh = await JsiiChecker.open(projectRoot);
         try {
-          expect(result).toEqual(fresh.check(overlay(), Object.keys(overlay())));
+          expect(result).toEqual(await fresh.check(overlay(), Object.keys(overlay())));
         } finally {
-          fresh.close();
+          await fresh.close();
         }
       }
       return { result, runs };
     } finally {
-      checker.close();
+      await checker.close();
       spy.mockRestore();
     }
   }
   const codesIn = (result: JsiiDiagnosticsByUri, name: string) =>
     (result.get(pathToFileURL(fileOf(name)).href) ?? []).map((d) => d.code);
 
-  test('of a type visits only the files the edit can change', () => {
-    const { result, runs } = checkAfterEdits(
+  test('of a type visits only the files the edit can change', async () => {
+    const { result, runs } = await checkAfterEdits(
       'a.ts',
       (text) => text.replace('readonly name', 'readonly default'),
       (text) => text.replace('IThing {', 'IThing {\n  /** Docs. */'),
@@ -251,28 +255,34 @@ describe('a check after an edit', () => {
     expect(codesIn(result, 'c.ts')).toEqual(['JSII5018']);
   });
 
-  test('of a base class reports what it breaks in the class that extends it', () => {
-    const { result, runs } = checkAfterEdits('a.ts', (text) => text.replace("size: string = 'x'", 'size: number = 1'));
+  test('of a base class reports what it breaks in the class that extends it', async () => {
+    const { result, runs } = await checkAfterEdits('a.ts', (text) =>
+      text.replace("size: string = 'x'", 'size: number = 1'),
+    );
     expect(runs).toEqual(['full', 'partial']);
     expect(codesIn(result, 'b.ts')).toEqual(['JSII5004']);
   });
 
-  test('that removes the export of a type used by another file reports it there', () => {
-    const removed = checkAfterEdits('index.ts', (text) => text.replace('Base, IThing', 'Base'));
+  test('that removes the export of a type used by another file reports it there', async () => {
+    const removed = await checkAfterEdits('index.ts', (text) => text.replace('Base, IThing', 'Base'));
     expect(removed.runs).toEqual(['full', 'partial']);
     expect(codesIn(removed.result, 'b.ts')).toEqual(['JSII3000']);
 
     // Without `export`, the import fails in `b.ts`, which TypeScript reports.
-    const unexported = checkAfterEdits('a.ts', (text) => text.replace('export interface IThing', 'interface IThing'));
+    const unexported = await checkAfterEdits('a.ts', (text) =>
+      text.replace('export interface IThing', 'interface IThing'),
+    );
     expect(unexported.runs).toEqual(['full', 'partial']);
   });
 
-  test('that exports a type checks again the types in other files that extend it', () => {
-    const exported = checkAfterEdits('index.ts', (text) => text.replace('{ FromHidden }', '{ FromHidden, Hidden }'));
+  test('that exports a type checks again the types in other files that extend it', async () => {
+    const exported = await checkAfterEdits('index.ts', (text) =>
+      text.replace('{ FromHidden }', '{ FromHidden, Hidden }'),
+    );
     expect(exported.runs).toEqual(['full', 'partial']);
     expect(codesIn(exported.result, 'e.ts')).toEqual(['JSII5009']);
 
-    const exportedAndRemoved = checkAfterEdits(
+    const exportedAndRemoved = await checkAfterEdits(
       'index.ts',
       (text) => text.replace('{ FromHidden }', '{ FromHidden, Hidden }'),
       (text) => text.replace('{ FromHidden, Hidden }', '{ FromHidden }'),
@@ -281,13 +291,13 @@ describe('a check after an edit', () => {
     expect(codesIn(exportedAndRemoved.result, 'e.ts')).toEqual([]);
   });
 
-  test('outside the jsii types, such as a type alias another file uses, makes a full pass', () => {
-    const { runs } = checkAfterEdits('a.ts', (text) => text.replace('type Name = string', 'type Name = number'));
+  test('outside the jsii types, such as a type alias another file uses, makes a full pass', async () => {
+    const { runs } = await checkAfterEdits('a.ts', (text) => text.replace('type Name = string', 'type Name = number'));
     expect(runs).toEqual(['full', 'partial', 'full']);
   });
 
-  test('that adds an error and then fixes it makes a full pass for the fix', () => {
-    const { result, runs } = checkAfterEdits(
+  test('that adds an error and then fixes it makes a full pass for the fix', async () => {
+    const { result, runs } = await checkAfterEdits(
       'a.ts',
       (text) => text.replace('readonly size', 'readonly equals'),
       (text) => text.replace('readonly equals', 'readonly size'),
@@ -297,10 +307,10 @@ describe('a check after an edit', () => {
     expect(codesIn(result, 'c.ts')).toEqual(['JSII5018']);
   });
 
-  test('inside the members of a type keeps the walk over the exports, and one of its docs walks them again', () => {
+  test('inside the members of a type keeps the walk over the exports, and one of its docs walks them again', async () => {
     const takeWalk = jest.spyOn(Assembler.prototype as any, '_takeExportWalk');
     try {
-      const { runs } = checkAfterEdits(
+      const { runs } = await checkAfterEdits(
         'b.ts',
         (text) => text.replace("size: string = 'y'", "size: string = 'z'"),
         (text) => text.replace('export class User', '/** @internal */\nexport class User'),
@@ -312,8 +322,8 @@ describe('a check after an edit', () => {
     }
   });
 
-  test('that exports an existing declaration checks it as a new type', () => {
-    const { result, runs } = checkAfterEdits(
+  test('that exports an existing declaration checks it as a new type', async () => {
+    const { result, runs } = await checkAfterEdits(
       'c.ts',
       (text) => text.replace('class Helper', 'export class Helper'),
       (text) => text.replace('export class Helper', 'class Helper'),
@@ -322,19 +332,19 @@ describe('a check after an edit', () => {
     expect(codesIn(result, 'c.ts')).toEqual(['JSII5018']);
   });
 
-  test('that adds a submodule makes a full pass', () => {
-    const { runs } = checkAfterEdits('index.ts', (text) => `${text}export * as other from './c';\n`);
+  test('that adds a submodule makes a full pass', async () => {
+    const { runs } = await checkAfterEdits('index.ts', (text) => `${text}export * as other from './c';\n`);
     expect(runs).toEqual(['full', 'partial', 'full']);
   });
 
-  test('of package.json makes a full pass only when a field the types depend on changes', () => {
+  test('of package.json makes a full pass only when a field the types depend on changes', async () => {
     const packageJsonFile = path.join(projectRoot, 'package.json');
     const original = JSON.parse(fs.readFileSync(packageJsonFile, 'utf8'));
-    const writePackageJson = (json: object) => (checker: JsiiChecker) => {
+    const writePackageJson = (json: object) => async (checker: JsiiChecker) => {
       fs.writeFileSync(packageJsonFile, JSON.stringify(json));
       return checker.check({}, []);
     };
-    const { result, runs } = checkAfterSteps([
+    const { result, runs } = await checkAfterSteps([
       writePackageJson({ ...original, description: 'Changed.', keywords: ['x'] }),
       writePackageJson({ ...original, jsii: { diagnostics: { JSII5018: 'error' } } }),
       writePackageJson(original),
@@ -344,7 +354,7 @@ describe('a check after an edit', () => {
   });
 });
 
-test('strips deprecated APIs as jsii run without flags does, also when package.json has cdk-build.stripDeprecated', () => {
+test('strips deprecated APIs as jsii run without flags does, also when package.json has cdk-build.stripDeprecated', async () => {
   const source =
     '/** @deprecated use something else */\nexport interface IOld {}\nexport class User {\n  public readonly old?: IOld;\n}\n';
   const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
@@ -352,19 +362,21 @@ test('strips deprecated APIs as jsii run without flags does, also when package.j
     path.join(projectRoot, 'package.json'),
     JSON.stringify({ ...packageJson, 'cdk-build': { stripDeprecated: true } }),
   );
-  const checker = JsiiChecker.open(projectRoot);
+  const checker = await JsiiChecker.open(projectRoot);
   let codes: Array<string | number>;
   try {
-    codes = [...checker.check({ [file]: source }, [file]).values()].flat().map((d) => d.code);
+    codes = [...(await checker.check({ [file]: source }, [file])).values()].flat().map((d) => d.code);
   } finally {
-    checker.close();
+    await checker.close();
   }
   const cdkBuild = { packageJson: { 'cdk-build': { stripDeprecated: true } }, captureDiagnostics: true } as const;
-  const jsiiCodes = (stripDeprecated: boolean) =>
-    compileJsiiForTest(source, cdkBuild, { stripDeprecated }).diagnostics.map((d) => `JSII${(d as any).jsiiCode}`);
+  const jsiiCodes = async (stripDeprecated: boolean) =>
+    (await compileJsiiForTest(source, cdkBuild, { stripDeprecated })).diagnostics.map(
+      (d) => `JSII${(d as any).jsiiCode}`,
+    );
   // `jsii` without flags gives `stripDeprecated: false`, and `jsii --strip-deprecated` gives true.
-  expect(jsiiCodes(true)).toContain('JSII3999');
-  expect(jsiiCodes(false)).not.toContain('JSII3999');
+  expect(await jsiiCodes(true)).toContain('JSII3999');
+  expect(await jsiiCodes(false)).not.toContain('JSII3999');
   expect(codes).not.toContain('JSII3999');
 });
 
@@ -389,13 +401,13 @@ describe('the cache of the checks', () => {
       ].join('\n'),
     );
     // A checker runs a full pass and writes the cache, as the check process does once it is idle.
-    const checker = JsiiChecker.open(projectRoot);
+    const checker = await JsiiChecker.open(projectRoot);
     try {
-      checker.check({}, []);
-      checker.addFileHashes(await hashFiles(checker.programFiles()));
+      await checker.check({}, []);
+      checker.addFileHashes(await hashFiles(await checker.programFiles()));
       expect(await writeCache(projectRoot, checker.cacheContents()!, () => false)).toBe(true);
     } finally {
-      checker.close();
+      await checker.close();
     }
   });
 
@@ -408,7 +420,7 @@ describe('the cache of the checks', () => {
    */
   async function checkFromCache() {
     const cache = readTheCache();
-    const checker = JsiiChecker.open(projectRoot);
+    const checker = await JsiiChecker.open(projectRoot);
     const runs: string[] = [];
     const run = (JsiiChecker.prototype as any).run;
     const spy = jest.spyOn(JsiiChecker.prototype as any, 'run').mockImplementation(function (this: any, ...args) {
@@ -416,19 +428,19 @@ describe('the cache of the checks', () => {
       return run.apply(this, args);
     });
     try {
-      const changed = cache && checker.seed(cache, await hashFiles(cache.files.map((f) => f.file)));
-      const result = checker.check({}, changed ?? []);
+      const changed = cache && (await checker.seed(cache, await hashFiles(cache.files.map((f) => f.file))));
+      const result = await checker.check({}, changed ?? []);
       spy.mockRestore();
-      const fresh = JsiiChecker.open(projectRoot);
+      const fresh = await JsiiChecker.open(projectRoot);
       try {
-        expect(result).toEqual(fresh.check({}, []));
+        expect(result).toEqual(await fresh.check({}, []));
       } finally {
-        fresh.close();
+        await fresh.close();
       }
       return { result, runs, seeded: changed != null, changed };
     } finally {
       spy.mockRestore();
-      checker.close();
+      await checker.close();
     }
   }
 
@@ -524,10 +536,10 @@ describe('a change of a declaration file outside the project', () => {
   });
 
   /** A full pass, then a check after `changedFile` changed on disk, which must give the result of a fresh full pass. */
-  function checkAfterChange(changedFile: string, text: string) {
+  async function checkAfterChange(changedFile: string, text: string) {
     const runs: string[] = [];
     const run = (JsiiChecker.prototype as any).run;
-    const checker = JsiiChecker.open(projectRoot);
+    const checker = await JsiiChecker.open(projectRoot);
     const spy = jest.spyOn(JsiiChecker.prototype as any, 'run').mockImplementation(function (this: any, ...args) {
       if (this === checker) {
         runs.push(args[2] == null ? 'full' : 'partial');
@@ -535,18 +547,18 @@ describe('a change of a declaration file outside the project', () => {
       return run.apply(this, args);
     });
     try {
-      checker.check({}, []);
+      await checker.check({}, []);
       fs.writeFileSync(changedFile, text);
-      const result = checker.check({}, [changedFile]);
-      const fresh = JsiiChecker.open(projectRoot);
+      const result = await checker.check({}, [changedFile]);
+      const fresh = await JsiiChecker.open(projectRoot);
       try {
-        expect(result).toEqual(fresh.check({}, []));
+        expect(result).toEqual(await fresh.check({}, []));
       } finally {
-        fresh.close();
+        await fresh.close();
       }
       return { result, runs };
     } finally {
-      checker.close();
+      await checker.close();
       spy.mockRestore();
     }
   }
@@ -556,37 +568,37 @@ describe('a change of a declaration file outside the project', () => {
       .map(([uri]) => path.basename(uri))
       .sort();
 
-  test('checks again the files that import its package, directly or through other files', () => {
-    const { result, runs } = checkAfterChange(depFile(), 'export type DepName = symbol;\n');
+  test('checks again the files that import its package, directly or through other files', async () => {
+    const { result, runs } = await checkAfterChange(depFile(), 'export type DepName = symbol;\n');
     expect(runs).toEqual(['full', 'partial']);
     expect(filesWithItems(result)).toEqual(['a.ts', 'b.ts', 'c.ts']);
   });
 
   test('while the server was down is found from the cache', async () => {
-    const first = JsiiChecker.open(projectRoot);
+    const first = await JsiiChecker.open(projectRoot);
     try {
-      first.check({}, []);
-      first.addFileHashes(await hashFiles(first.programFiles()));
+      await first.check({}, []);
+      first.addFileHashes(await hashFiles(await first.programFiles()));
       await writeCache(projectRoot, first.cacheContents()!, () => false);
     } finally {
-      first.close();
+      await first.close();
     }
     fs.writeFileSync(depFile(), 'export type DepName = symbol;\n');
     const cache = readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot)))!;
-    const checker = JsiiChecker.open(projectRoot);
-    const fresh = JsiiChecker.open(projectRoot);
+    const checker = await JsiiChecker.open(projectRoot);
+    const fresh = await JsiiChecker.open(projectRoot);
     try {
-      const changed = checker.seed(cache, await hashFiles(cache.files.map((f) => f.file)));
+      const changed = await checker.seed(cache, await hashFiles(cache.files.map((f) => f.file)));
       expect(changed).toEqual([posixPath(depFile())]);
-      expect(checker.check({}, changed!)).toEqual(fresh.check({}, []));
+      expect(await checker.check({}, changed!)).toEqual(await fresh.check({}, []));
     } finally {
-      checker.close();
-      fresh.close();
+      await checker.close();
+      await fresh.close();
     }
   });
 
-  test('that declares global names makes a full pass', () => {
-    const { runs } = checkAfterChange(globalsFile(), 'declare type GlobalName = symbol;\n');
+  test('that declares global names makes a full pass', async () => {
+    const { runs } = await checkAfterChange(globalsFile(), 'declare type GlobalName = symbol;\n');
     expect(runs).toEqual(['full', 'full']);
   });
 });
@@ -605,9 +617,9 @@ describe('suppressed warnings', () => {
   ].join('\n');
 
   test('are hints at their place, a directive that suppresses nothing is faded, and package.json counts them', async () => {
-    const checker = JsiiChecker.open(projectRoot);
+    const checker = await JsiiChecker.open(projectRoot);
     try {
-      const items = checker.check({ [file]: source }, [file]);
+      const items = await checker.check({ [file]: source }, [file]);
       expect(items.get(pathToFileURL(file).href)).toEqual([
         expect.objectContaining({
           code: 'JSII5018',
@@ -631,7 +643,7 @@ describe('suppressed warnings', () => {
         },
       ]);
       // The cache gives the same items.
-      checker.addFileHashes(await hashFiles(checker.programFiles()));
+      checker.addFileHashes(await hashFiles(await checker.programFiles()));
       await writeCache(projectRoot, checker.cacheContents()!, () => false);
       const cache = readCache(projectRoot, settingsKey(projectRoot, loadProjectInfo(projectRoot)))!;
       expect(itemsOf(cache, projectRoot)).toEqual(items);
@@ -661,7 +673,7 @@ describe('suppressed warnings', () => {
         }),
       ]);
     } finally {
-      checker.close();
+      await checker.close();
     }
   });
 
@@ -708,17 +720,17 @@ describe('suppressed warnings', () => {
     expect(related[200]).toEqual({ location: { uri: packageJsonUri, range: note.range }, message: '... and 1 more' });
   });
 
-  test('give the result of a full pass after an edit', () => {
-    const checker = JsiiChecker.open(projectRoot);
+  test('give the result of a full pass after an edit', async () => {
+    const checker = await JsiiChecker.open(projectRoot);
     try {
-      checker.check({ [file]: source }, [file]);
+      await checker.check({ [file]: source }, [file]);
       const edited = source.replace('readonly default', 'readonly fallback');
-      const result = checker.check({ [file]: edited }, [file]);
-      const fresh = JsiiChecker.open(projectRoot);
+      const result = await checker.check({ [file]: edited }, [file]);
+      const fresh = await JsiiChecker.open(projectRoot);
       try {
-        expect(result).toEqual(fresh.check({ [file]: edited }, [file]));
+        expect(result).toEqual(await fresh.check({ [file]: edited }, [file]));
       } finally {
-        fresh.close();
+        await fresh.close();
       }
       // The first directive now suppresses nothing.
       expect(
@@ -728,7 +740,7 @@ describe('suppressed warnings', () => {
           .map((d) => d.code),
       ).toEqual(['JSII5018', 'JSII5019']);
     } finally {
-      checker.close();
+      await checker.close();
     }
   });
 
@@ -740,18 +752,18 @@ describe('suppressed warnings', () => {
       'a parameter of a method',
       'export class Greeter {\n  public greet(default_: string, string: string) {\n    return default_ + string;\n  }\n}\n',
     ],
-  ])('the quick fix on %s turns the warning into a suppressed hint', (_, text) => {
-    const checker = JsiiChecker.open(projectRoot);
+  ])('the quick fix on %s turns the warning into a suppressed hint', async (_, text) => {
+    const checker = await JsiiChecker.open(projectRoot);
     try {
       const uri = pathToFileURL(file).href;
-      const [warning] = checker.check({ [file]: text }, [file]).get(uri)!;
+      const [warning] = (await checker.check({ [file]: text }, [file])).get(uri)!;
       expect(warning).toMatchObject({ code: 'JSII5018', severity: 2, data: { declarationStart: expect.anything() } });
 
       const [fix] = jsiiQuickFixes(uri, text, [warning], warning.range, { snippets: false, resolves: false }) as any[];
       const fixed = applyContentChanges(text, [
         { range: fix.edit.changes[uri][0].range, text: fix.edit.changes[uri][0].newText },
       ]);
-      expect(checker.check({ [file]: fixed }, [file]).get(uri)).toEqual([
+      expect((await checker.check({ [file]: fixed }, [file])).get(uri)).toEqual([
         expect.objectContaining({
           code: 'JSII5018',
           severity: 4,
@@ -759,7 +771,7 @@ describe('suppressed warnings', () => {
         }),
       ]);
     } finally {
-      checker.close();
+      await checker.close();
     }
   });
 });
@@ -821,27 +833,27 @@ describe('the quick fixes of errors', () => {
     ['JSII8003', 'export class Foo {\n  public static readonly some_value = 1;\n}\n', 'Rename to "SOME_VALUE"'],
     ['JSII8006', 'export class Foo {\n  public _hidden = 1;\n}\n', 'Mark as @internal'],
     ['JSII8007', 'export interface Greeter {\n  greet(): void;\n}\n', 'Rename to "IGreeter"'],
-  ])('%s: "%s" with its fix gives no item of the code, and no new items', (code, text, title) => {
+  ])('%s: "%s" with its fix gives no item of the code, and no new items', async (code, text, title) => {
     void title;
-    const checker = JsiiChecker.open(projectRoot);
+    const checker = await JsiiChecker.open(projectRoot);
     try {
       const uri = pathToFileURL(file).href;
-      const before = checker.check({ [file]: text }, [file]).get(uri) ?? [];
+      const before = (await checker.check({ [file]: text }, [file])).get(uri) ?? [];
       const item = before.find((i) => i.code === code);
       const fix = (item?.data as JsiiItemData | undefined)?.fixes?.[0];
       expect(fix?.title).toBe(title);
 
       const fixed = applyFix(text, fix!);
-      const after = checker.check({ [file]: fixed }, [file]).get(uri) ?? [];
+      const after = (await checker.check({ [file]: fixed }, [file])).get(uri) ?? [];
       expect(after.map((i) => i.code)).not.toContain(code);
       expect(after.filter((i) => !before.some((b) => b.code === i.code)).map((i) => i.code)).toEqual([]);
     } finally {
-      checker.close();
+      await checker.close();
     }
   });
 });
 
-test('fix all on a file with several problems leaves only those that need a rename', () => {
+test('fix all on a file with several problems leaves only those that need a rename', async () => {
   const text = [
     'export const enum Color {',
     '  RED = 0,',
@@ -862,10 +874,10 @@ test('fix all on a file with several problems leaves only those that need a rena
     'export class bar {}',
     '',
   ].join('\n');
-  const checker = JsiiChecker.open(projectRoot);
+  const checker = await JsiiChecker.open(projectRoot);
   try {
     const uri = pathToFileURL(file).href;
-    const before = checker.check({ [file]: text }, [file]).get(uri) ?? [];
+    const before = (await checker.check({ [file]: text }, [file])).get(uri) ?? [];
     expect([...new Set(before.map((i) => i.code))].sort()).toEqual([
       'JSII1000',
       'JSII3008',
@@ -882,11 +894,11 @@ test('fix all on a file with several problems leaves only those that need a rena
       text,
       sorted.map((e) => ({ range: e.range, text: e.newText })),
     );
-    const after = checker.check({ [file]: fixed }, [file]).get(uri) ?? [];
+    const after = (await checker.check({ [file]: fixed }, [file])).get(uri) ?? [];
     // The rename of `bar` is left to the user.
     expect(after.map((i) => i.code)).toEqual(['JSII8000']);
   } finally {
-    checker.close();
+    await checker.close();
   }
 });
 

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type { Checker, Symbol as TypeScriptSymbol } from '#typescript/sync';
 
 import { compileJsiiForTest, normalizePath, symbolIdentifier } from '../../src';
+import { mapInOrder } from '../../src/async-iteration';
 import { loadTypeScriptApi } from '../../src/compiler-host';
 
 let tmpDir: string;
@@ -14,8 +15,8 @@ beforeEach(() => {
   tmpDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-symbol-id-')));
 });
 
-afterEach(() => {
-  api?.close();
+afterEach(async () => {
+  await api?.close();
   api = undefined;
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -29,7 +30,7 @@ interface Project {
 /**
  * Write the given files into the temporary directory and open a TypeScript 7 program for them.
  */
-function createProject(files: Record<string, string>): Project {
+async function createProject(files: Record<string, string>): Promise<Project> {
   const names = Object.keys(files).map((name) => {
     const fullPath = path.join(tmpDir, name);
     fs.mkdirSync(path.dirname(fullPath), { recursive: true });
@@ -46,9 +47,12 @@ function createProject(files: Record<string, string>): Project {
   );
 
   api = new (loadTypeScriptApi().API)({ cwd: tmpDir });
-  const { program, checker } = api.createSnapshot({ openProjects: [tsconfig] }).getConfiguredProject(tsconfig);
+  const { program, checker } = (await api.createSnapshot({ openProjects: [tsconfig] })).getConfiguredProject(tsconfig);
   const sources = Object.fromEntries(
-    names.filter((n) => n.endsWith('.ts')).map((n) => [n, program.getSourceFile(path.join(tmpDir, n))]),
+    await mapInOrder(
+      names.filter((n) => n.endsWith('.ts')),
+      async (n) => [n, await program.getSourceFile(path.join(tmpDir, n))],
+    ),
   );
   return { checker, sources };
 }
@@ -59,29 +63,29 @@ function symbolOf(project: Project, file: string, name: string): TypeScriptSymbo
 }
 
 describe('symbolIdentifier', () => {
-  test('returns undefined without a symbol', () => {
-    const project = createProject({ 'package.json': '{}', 'index.ts': 'export class Foo {}' });
+  test('returns undefined without a symbol', async () => {
+    const project = await createProject({ 'package.json': '{}', 'index.ts': 'export class Foo {}' });
 
     expect(symbolIdentifier(project.checker, undefined)).toBeUndefined();
   });
 
-  test('identifies a type by its source file and name', () => {
-    const project = createProject({ 'package.json': '{}', 'lib/index.ts': 'export class Foo {}' });
+  test('identifies a type by its source file and name', async () => {
+    const project = await createProject({ 'package.json': '{}', 'lib/index.ts': 'export class Foo {}' });
 
     expect(symbolIdentifier(project.checker, symbolOf(project, 'lib/index.ts', 'Foo'))).toBe('lib/index:Foo');
   });
 
-  test('is exported by the "jsii/common" entry point of the package', () => {
+  test('is exported by the "jsii/common" entry point of the package', async () => {
     // package.json exports it there, so that tools can use it without loading the whole compiler.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const common: typeof import('../../src/common') = require('jsii/common');
-    const project = createProject({ 'package.json': '{}', 'lib/index.ts': 'export class Foo {}' });
+    const project = await createProject({ 'package.json': '{}', 'lib/index.ts': 'export class Foo {}' });
 
     expect(common.symbolIdentifier(project.checker, symbolOf(project, 'lib/index.ts', 'Foo'))).toBe('lib/index:Foo');
   });
 
-  test('identifies members with a # separator', () => {
-    const project = createProject({
+  test('identifies members with a # separator', async () => {
+    const project = await createProject({
       'package.json': '{}',
       'index.ts': 'export class Foo { public bar(): void {} public baz = 1; }\nexport enum Color { Red }',
     });
@@ -93,8 +97,8 @@ describe('symbolIdentifier', () => {
     expect(symbolIdentifier(project.checker, color.getExports().get('Red' as any))).toBe('index:Color#Red');
   });
 
-  test('resolves aliases to the symbol they refer to', () => {
-    const project = createProject({
+  test('resolves aliases to the symbol they refer to', async () => {
+    const project = await createProject({
       'package.json': '{}',
       'original.ts': 'export class Original {}',
       'index.ts': 'export { Original as Renamed } from "./original";',
@@ -106,8 +110,8 @@ describe('symbolIdentifier', () => {
     expect(symbolIdentifier(project.checker, alias)).toBe('original:Original');
   });
 
-  test('returns undefined when the symbol does not have a module-qualified name', () => {
-    const project = createProject({
+  test('returns undefined when the symbol does not have a module-qualified name', async () => {
+    const project = await createProject({
       'package.json': '{}',
       'index.ts': 'export function f() { class Local {} return Local; }',
     });
@@ -118,15 +122,15 @@ describe('symbolIdentifier', () => {
     expect(symbolIdentifier(project.checker, sym)).toBeUndefined();
   });
 
-  test('returns undefined when the file is not inside a package', () => {
+  test('returns undefined when the file is not inside a package', async () => {
     // No package.json is written, and none exists above the OS temp directory.
-    const project = createProject({ 'index.ts': 'export class Foo {}' });
+    const project = await createProject({ 'index.ts': 'export class Foo {}' });
 
     expect(symbolIdentifier(project.checker, symbolOf(project, 'index.ts', 'Foo'))).toBeUndefined();
   });
 
-  test('strips the jsii outdir prefix from the source path', () => {
-    const project = createProject({
+  test('strips the jsii outdir prefix from the source path', async () => {
+    const project = await createProject({
       'package.json': JSON.stringify({ jsii: { outdir: 'dist' } }),
       'dist/lib/index.ts': 'export class Foo {}',
     });
@@ -134,32 +138,32 @@ describe('symbolIdentifier', () => {
     expect(symbolIdentifier(project.checker, symbolOf(project, 'dist/lib/index.ts', 'Foo'))).toBe('lib/index:Foo');
   });
 
-  test('maps compiled output paths back to the source directory using the assembly metadata', () => {
-    const project = createProject({
+  test('maps compiled output paths back to the source directory using the assembly metadata', async () => {
+    const project = await createProject({
       'package.json': '{}',
       'dist/lib/index.ts': 'export class Foo {}',
     });
-    const assembly = withMetadata({ tscRootDir: 'src', tscOutDir: 'dist' });
+    const assembly = await withMetadata({ tscRootDir: 'src', tscOutDir: 'dist' });
 
     expect(symbolIdentifier(project.checker, symbolOf(project, 'dist/lib/index.ts', 'Foo'), { assembly })).toBe(
       'src/lib/index:Foo',
     );
   });
 
-  test('prefers the tsc configuration in package.json over assembly metadata', () => {
-    const project = createProject({
+  test('prefers the tsc configuration in package.json over assembly metadata', async () => {
+    const project = await createProject({
       'package.json': JSON.stringify({ jsii: { tsc: { rootDir: 'ts', outDir: 'js' } } }),
       'js/index.ts': 'export class Foo {}',
     });
-    const assembly = withMetadata({ tscRootDir: 'src', tscOutDir: 'dist' });
+    const assembly = await withMetadata({ tscRootDir: 'src', tscOutDir: 'dist' });
 
     expect(symbolIdentifier(project.checker, symbolOf(project, 'js/index.ts', 'Foo'), { assembly })).toBe(
       'ts/index:Foo',
     );
   });
 
-  test('strips the .d.ts extension', () => {
-    const project = createProject({
+  test('strips the .d.ts extension', async () => {
+    const project = await createProject({
       'package.json': '{}',
       'index.d.ts': 'export declare class Foo {}',
     });
@@ -196,6 +200,6 @@ describe('normalizePath', () => {
 });
 
 /** An assembly that was produced by the compiler, whose metadata is replaced. */
-function withMetadata(metadata: Record<string, unknown>) {
-  return { ...compileJsiiForTest('export class Foo {}').assembly, metadata };
+async function withMetadata(metadata: Record<string, unknown>) {
+  return { ...(await compileJsiiForTest('export class Foo {}')).assembly, metadata };
 }

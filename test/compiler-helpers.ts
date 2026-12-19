@@ -3,12 +3,12 @@ import { compileJsiiForTest, JsiiDiagnostic, TestCompilationOptions } from '../s
 
 type CompilerOptions = NonNullable<Parameters<typeof compileJsiiForTest>[2]>;
 
-export function compileJsiiForErrors<O extends Omit<TestCompilationOptions, 'captureDiagnostics'>>(
+export async function compileJsiiForErrors<O extends Omit<TestCompilationOptions, 'captureDiagnostics'>>(
   source: string | { 'index.ts': string; [name: string]: string },
   options?: O,
   compilerOptions?: CompilerOptions,
-): string[] {
-  const r = compileJsiiForTest(source, { ...options, captureDiagnostics: true }, compilerOptions);
+): Promise<string[]> {
+  const r = await compileJsiiForTest(source, { ...options, captureDiagnostics: true }, compilerOptions);
   return errors(r.diagnostics);
 }
 
@@ -20,11 +20,11 @@ export function errors(xs: readonly Diagnostic[]) {
  * Compiles the given source and returns the jsii diagnostics (as opposed to
  * plain TypeScript diagnostics) that were reported, regardless of category.
  */
-export function compileJsiiForDiagnostics(
+export async function compileJsiiForDiagnostics(
   source: string | { 'index.ts': string; [name: string]: string },
   options?: Omit<TestCompilationOptions, 'captureDiagnostics'>,
   compilerOptions?: CompilerOptions,
-): JsiiDiagnostic[] {
-  const r = compileJsiiForTest(source, { ...options, captureDiagnostics: true }, compilerOptions);
+): Promise<JsiiDiagnostic[]> {
+  const r = await compileJsiiForTest(source, { ...options, captureDiagnostics: true }, compilerOptions);
   return r.diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic);
 }

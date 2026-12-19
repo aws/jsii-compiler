@@ -15,8 +15,8 @@ const RTTI = Symbol.for('jsii.rtti');
 const NAME = 'runtime-info-test';
 const VERSION = '1.2.3';
 
-test('a file without classes has no runtime type info', () => {
-  withCompiled(
+test('a file without classes has no runtime type info', async () => {
+  await withCompiled(
     `
       export interface IFoo {
         readonly foobar: string;
@@ -31,8 +31,8 @@ test('a file without classes has no runtime type info', () => {
   );
 });
 
-test('an exported class gets its fqn and the assembly version', () => {
-  withCompiled(
+test('an exported class gets its fqn and the assembly version', async () => {
+  await withCompiled(
     `
       export class Foo {
         constructor(public readonly bar: string) {}
@@ -46,8 +46,8 @@ test('an exported class gets its fqn and the assembly version', () => {
   );
 });
 
-test('each exported class gets its own entry', () => {
-  withCompiled(
+test('each exported class gets its own entry', async () => {
+  await withCompiled(
     {
       'index.ts': `
         export * as sub from './sub';
@@ -86,8 +86,8 @@ test('each exported class gets its own entry', () => {
   );
 });
 
-test('a class that is not in the assembly gets no entry', () => {
-  withCompiled(
+test('a class that is not in the assembly gets no entry', async () => {
+  await withCompiled(
     {
       'index.ts': `
         import { Exported } from './hidden';
@@ -131,8 +131,8 @@ test('a class that is not in the assembly gets no entry', () => {
   );
 });
 
-test('an existing JSII_RTTI_SYMBOL_1 in the file makes jsii use JSII_RTTI_SYMBOL_2', () => {
-  withCompiled(
+test('an existing JSII_RTTI_SYMBOL_1 in the file makes jsii use JSII_RTTI_SYMBOL_2', async () => {
+  await withCompiled(
     `
       const JSII_RTTI_SYMBOL_1 = 42;
 
@@ -153,16 +153,16 @@ test('an existing JSII_RTTI_SYMBOL_1 in the file makes jsii use JSII_RTTI_SYMBOL
 /**
  * Compile the source as a jsii project, then load the emitted `index.js` in Node.
  */
-function withCompiled(
+async function withCompiled(
   source: Parameters<typeof compileJsiiForTest>[0],
   block: (out: { files: HelperCompilationResult['files']; mod: any }) => void,
 ) {
-  const result = compileJsiiForTest(source, { packageJson: { name: NAME, version: VERSION } });
+  const result = await compileJsiiForTest(source, { packageJson: { name: NAME, version: VERSION } });
   expect(result.assembly.name).toBe(NAME);
   expect(result.assembly.version).toBe(VERSION);
 
   // Write out only the emitted .js: with the .ts sources beside it, Jest would load `./sub` from `sub.ts`.
-  TestWorkspace.withWorkspace((ws) => {
+  await TestWorkspace.withWorkspace((ws) => {
     for (const [fileName, content] of Object.entries(result.files)) {
       if (fileName.endsWith('.js')) {
         fs.writeFileSync(path.join(ws.rootDirectory, fileName), content);

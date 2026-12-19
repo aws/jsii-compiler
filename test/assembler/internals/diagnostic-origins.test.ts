@@ -39,18 +39,18 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
-  host?.close();
+afterEach(async () => {
+  await host?.close();
   host = undefined;
   fs.rmSync(projectRoot, { recursive: true, force: true });
 });
 
 /** The assembler of the project with `source` as its `index.ts`, after it assembled it. */
-function assembled(source: string): Assembler {
+async function assembled(source: string): Promise<Assembler> {
   fs.writeFileSync(path.join(projectRoot, 'index.ts'), source);
   const projectInfo = loadProjectInfo(projectRoot);
-  host?.close();
-  host = CompilerHost.open(projectRoot);
+  await host?.close();
+  host = await CompilerHost.open(projectRoot);
   const project = host.getProject();
   const layout = outputLayout({ projectRoot, projectInfo }, project);
   const assembler = new Assembler(host.ts, project, {
@@ -64,7 +64,7 @@ function assembled(source: string): Assembler {
     tscOutDir: layout.tscOutDir,
     hasTypeScriptErrors: () => false,
   });
-  assembler.assemble();
+  await assembler.assemble();
   return assembler;
 }
 
@@ -74,8 +74,8 @@ function byCode(assembler: Assembler, code: number): JsiiDiagnostic[] {
   ) as JsiiDiagnostic[];
 }
 
-test('a warning knows its node, its type, and the @jsii suppress that suppressed it', () => {
-  const assembler = assembled(
+test('a warning knows its node, its type, and the @jsii suppress that suppressed it', async () => {
+  const assembler = await assembled(
     [
       'export class Greeter {',
       '  /** @jsii suppress JSII5018 the name is intentional */',
@@ -95,8 +95,8 @@ test('a warning knows its node, its type, and the @jsii suppress that suppressed
   expect(assembler.isFromValidation(open)).toBe(false);
 });
 
-test('a diagnostic of a deferred check belongs to the type that deferred it, and the validator says so', () => {
-  const assembler = assembled(
+test('a diagnostic of a deferred check belongs to the type that deferred it, and the validator says so', async () => {
+  const assembler = await assembled(
     ['export interface IBase {', '  greet(): void;', '}', 'export interface Greeter extends IBase {}', ''].join('\n'),
   );
   // An interface that has behavior only through its base: its name is checked once all types are visited.
@@ -104,7 +104,7 @@ test('a diagnostic of a deferred check belongs to the type that deferred it, and
   expect(assembler.ownerOf(deferred)).toBe('origins.Greeter');
   expect(assembler.isFromValidation(deferred)).toBe(false);
   // A member name that is not camelCase: reported by the validator, when the type model has no error.
-  const assemblerWithoutErrors = assembled('export class Foo {\n  public Bar = 1;\n}\n');
+  const assemblerWithoutErrors = await assembled('export class Foo {\n  public Bar = 1;\n}\n');
   const [validation] = byCode(assemblerWithoutErrors, 8002);
   expect(assemblerWithoutErrors.isFromValidation(validation)).toBe(true);
   expect(assemblerWithoutErrors.nodeOf(validation).getText()).toBe('Bar');

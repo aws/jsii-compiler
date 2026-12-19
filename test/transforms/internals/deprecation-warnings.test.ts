@@ -20,8 +20,8 @@ beforeEach(() => {
   projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-deprecation-warnings-internals-'));
 });
 
-afterEach(() => {
-  host?.close();
+afterEach(async () => {
+  await host?.close();
   host = undefined;
   fs.rmSync(projectRoot, { recursive: true, force: true });
 });
@@ -30,7 +30,7 @@ describe('validators', () => {
   test.each([
     ['property', { properties: [{ name: 'missing', type: { fqn: 'test.Missing' } }] }],
     ['super-interface', { interfaces: ['test.Missing'] }],
-  ])('cannot be rendered when a %s is not found in the assembly', (_, members) => {
+  ])('cannot be rendered when a %s is not found in the assembly', async (_, members) => {
     const injector = new DeprecationWarningsInjector(loadTypeScriptApi(), undefined as any, new Map());
     const assembly = {
       name: 'test',
@@ -46,7 +46,7 @@ describe('validators', () => {
       },
     } as unknown as spec.Assembly;
 
-    expect(() => injector.process(assembly, { projectRoot } as ProjectInfo)).toThrow(
+    await expect(async () => injector.process(assembly, { projectRoot } as ProjectInfo)).rejects.toThrow(
       'Could not find type in same assembly: test.Missing',
     );
   });
@@ -56,15 +56,15 @@ describe('enums', () => {
   // The assembler keeps only the first member of each value (JSII1004, JSII1013), so the assembly is built by hand
   // here. The member declarations come from a TypeScript 7 project, the way the assembler hands them over
   // (`Assembler.enumMemberDeclarations`).
-  test('deprecated members sharing their value with a non-deprecated member produce no warning', () => {
+  test('deprecated members sharing their value with a non-deprecated member produce no warning', async () => {
     fs.writeFileSync(path.join(projectRoot, 'index.ts'), 'export enum State { ON = 1, LEGACY_ON = 1, OFF = 2 }');
     fs.writeFileSync(path.join(projectRoot, 'tsconfig.json'), JSON.stringify({ files: ['index.ts'] }));
-    host = CompilerHost.open(projectRoot);
+    host = await CompilerHost.open(projectRoot);
     const project = host.getProject();
     const { SyntaxKind } = host.ts;
-    const enumDecl = project.program
-      .getSourceFile(path.join(projectRoot, 'index.ts'))
-      .statements.find((s: any) => s.kind === SyntaxKind.EnumDeclaration);
+    const enumDecl = (await project.program.getSourceFile(path.join(projectRoot, 'index.ts'))).statements.find(
+      (s: any) => s.kind === SyntaxKind.EnumDeclaration,
+    );
     const members = new Map<string, any>(enumDecl.members.map((m: any) => [m.name.text, { resolve: () => m }]));
 
     const deprecatedDocs = (deprecated: string) => ({ stability: spec.Stability.Deprecated, deprecated });
@@ -86,7 +86,7 @@ describe('enums', () => {
       },
     } as unknown as spec.Assembly;
 
-    new DeprecationWarningsInjector(host.ts, project, new Map([['test.State', members]])).process(assembly, {
+    await new DeprecationWarningsInjector(host.ts, project, new Map([['test.State', members]])).process(assembly, {
       projectRoot,
       dependencyClosure: [],
     } as unknown as ProjectInfo);
@@ -109,8 +109,8 @@ describe('a deprecated class without a constructor of its own', () => {
   test.each([
     ['one the emit made up', { target: 'es2020' }],
     ['none in the emit', { target: 'es2022' }],
-  ])('warns when it is created, with %s', (_, compilerOptions) => {
-    const compilation = compileJsiiForTest(
+  ])('warns when it is created, with %s', async (_, compilerOptions) => {
+    const compilation = await compileJsiiForTest(
       {
         'index.ts': SOURCE,
         'tsconfig.json': JSON.stringify({

@@ -16,10 +16,10 @@ afterEach(() => {
 });
 
 /** The lines of the readme of the assembly, when the README.md is `readme` and `example.lit.ts` has `lines`. */
-function readmeWith(lines: string[], readme = ['[included here](example.lit.ts)']): string[] {
+async function readmeWith(lines: string[], readme = ['[included here](example.lit.ts)']): Promise<string[]> {
   // The example is next to the project, and not part of the package.
   fs.writeFileSync(path.join(dir, 'example.lit.ts'), lines.join('\n'));
-  const { assembly } = compileJsiiForTest(
+  const { assembly } = await compileJsiiForTest(
     { 'index.ts': 'export class Foo {}', 'README.md': readme.join('\n') },
     { compilationDirectory: dir, packageJson: { jsii: { excludeTypescript: ['example.lit.ts'] } } as any },
   );
@@ -28,36 +28,36 @@ function readmeWith(lines: string[], readme = ['[included here](example.lit.ts)'
 
 const TS = '```ts lit=example.lit.ts';
 
-test('a simple file is wrapped in fences', () => {
-  expect(readmeWith(['const x = 1;', 'console.log(x);'])).toEqual([TS, 'const x = 1;', 'console.log(x);', '```']);
+test('a simple file is wrapped in fences', async () => {
+  expect(await readmeWith(['const x = 1;', 'console.log(x);'])).toEqual([TS, 'const x = 1;', 'console.log(x);', '```']);
 });
 
-test('the code can be switched on and off', () => {
-  expect(readmeWith(['const x = 1;', '/// !show', 'console.log(x);', '/// !hide', 'console.log("It worked")'])).toEqual(
-    [TS, 'console.log(x);', '```'],
-  );
-});
-
-test('whitespace that the lines of a block share is stripped', () => {
+test('the code can be switched on and off', async () => {
   expect(
-    readmeWith(['const x = 1;', 'if (x) {', '    /// !show', '    console.log(x);', '    /// !hide', '}']),
+    await readmeWith(['const x = 1;', '/// !show', 'console.log(x);', '/// !hide', 'console.log("It worked")']),
   ).toEqual([TS, 'console.log(x);', '```']);
 });
 
-test('indented markdown is rendered', () => {
+test('whitespace that the lines of a block share is stripped', async () => {
   expect(
-    readmeWith(['const x = 1;', 'if (x) {', '    /// This is how we render x', '    console.log(x);', '}']),
+    await readmeWith(['const x = 1;', 'if (x) {', '    /// !show', '    console.log(x);', '    /// !hide', '}']),
+  ).toEqual([TS, 'console.log(x);', '```']);
+});
+
+test('indented markdown is rendered', async () => {
+  expect(
+    await readmeWith(['const x = 1;', 'if (x) {', '    /// This is how we render x', '    console.log(x);', '}']),
   ).toEqual([TS, 'const x = 1;', 'if (x) {', '```', 'This is how we render x', TS, '    console.log(x);', '}', '```']);
 });
 
-test('code blocks that follow each other are joined', () => {
+test('code blocks that follow each other are joined', async () => {
   expect(
-    readmeWith(['/// !show', 'let x = 1;', '/// !hide', 'x += 1;', '/// !show', 'console.log(x);', '/// !hide']),
+    await readmeWith(['/// !show', 'let x = 1;', '/// !hide', 'x += 1;', '/// !show', 'console.log(x);', '/// !hide']),
   ).toEqual([TS, 'let x = 1;', 'console.log(x);', '```']);
 });
 
-test('markdown splits the code', () => {
-  expect(readmeWith(['const x = 1;', '/// This is how we print x', 'console.log(x);'])).toEqual([
+test('markdown splits the code', async () => {
+  expect(await readmeWith(['const x = 1;', '/// This is how we print x', 'console.log(x);'])).toEqual([
     TS,
     'const x = 1;',
     '```',
@@ -68,9 +68,9 @@ test('markdown splits the code', () => {
   ]);
 });
 
-test('the text around the link stays', () => {
+test('the text around the link stays', async () => {
   expect(
-    readmeWith(
+    await readmeWith(
       ['const x = 1;', '/// This is how we print x', 'console.log(x);'],
       ['This is a preamble', '[included here](example.lit.ts)', 'This is a postamble'],
     ),
