@@ -1,3 +1,4 @@
+import { DiagnosticCategory } from 'typescript';
 import { compileJsiiForDiagnostics } from '../compiler-helpers';
 
 describe('JSII7000 documentation/non-existent-parameter', () => {
@@ -23,9 +24,31 @@ describe('JSII7000 documentation/non-existent-parameter', () => {
     );
   });
 
+  test('warns only for unknown @param names on constructors', () => {
+    const diagnostics = compileJsiiForDiagnostics(`
+      export class Klass {
+        /**
+         * @param scopee the scope
+         * @param id the identifier
+         */
+        public constructor(scope: string, id: string) {}
+      }
+    `);
+
+    expect(diagnostics.filter((d) => d.jsiiCode === 7000)).toEqual([
+      expect.objectContaining({
+        category: DiagnosticCategory.Warning,
+        messageText: 'Documentation for constructor refers to non-existent @param "scopee"',
+      }),
+    ]);
+  });
+
   test('is not reported when every @param exists', () => {
     const diagnostics = compileJsiiForDiagnostics(`
       export class Klass {
+        /** @param name the name */
+        public constructor(name: string) {}
+
         /**
          * @param actual the parameter
          */
