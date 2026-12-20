@@ -34,10 +34,13 @@ export class OutputCapture {
 }
 
 /** Runs `block`, and returns what it wrote with the console next to its result. */
-export function captureOutput<T>(block: () => T, ...methods: ConsoleMethod[]): { result: T; output: string } {
+export async function captureOutput<T>(
+  block: () => T | Promise<T>,
+  ...methods: ConsoleMethod[]
+): Promise<{ result: T; output: string }> {
   const capture = new OutputCapture(...methods);
   try {
-    const result = block();
+    const result = await block();
     return { result, output: capture.output };
   } finally {
     capture.stop();

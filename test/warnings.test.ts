@@ -119,8 +119,8 @@ describe('Code.lookupByPartialName', () => {
 });
 
 describe('inline @jsii suppress', () => {
-  test('suppresses by JSII code on a method', () => {
-    const result = compileJsiiForTest(
+  test('suppresses by JSII code on a method', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       export class Foo {
         /** @jsii suppress JSII5019 */
@@ -133,8 +133,8 @@ describe('inline @jsii suppress', () => {
     expect(result.type).toBe('success');
   });
 
-  test('suppresses by JSII code on a property', () => {
-    const result = compileJsiiForTest(
+  test('suppresses by JSII code on a property', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       export class Foo {
         /** @jsii suppress JSII5019 */
@@ -147,8 +147,8 @@ describe('inline @jsii suppress', () => {
     expect(result.type).toBe('success');
   });
 
-  test('suppresses by plain number', () => {
-    const result = compileJsiiForTest(
+  test('suppresses by plain number', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       export class Foo {
         /** @jsii suppress 5019 */
@@ -161,8 +161,8 @@ describe('inline @jsii suppress', () => {
     expect(result.type).toBe('success');
   });
 
-  test('suppresses by diagnostic name', () => {
-    const result = compileJsiiForTest(
+  test('suppresses by diagnostic name', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       export class Foo {
         /** @jsii suppress member-name-conflicts-with-type-name */
@@ -175,8 +175,8 @@ describe('inline @jsii suppress', () => {
     expect(result.type).toBe('success');
   });
 
-  test('suppresses by category name', () => {
-    const result = compileJsiiForTest(
+  test('suppresses by category name', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       export class Foo {
         /** @jsii suppress language-compatibility */
@@ -189,8 +189,8 @@ describe('inline @jsii suppress', () => {
     expect(result.type).toBe('success');
   });
 
-  test('ignores explanation text after the code', () => {
-    const result = compileJsiiForTest(
+  test('ignores explanation text after the code', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       export class Foo {
         /** @jsii suppress JSII5019 this name is intentional */
@@ -203,8 +203,8 @@ describe('inline @jsii suppress', () => {
     expect(result.type).toBe('success');
   });
 
-  test('multiple tags suppress multiple warnings', () => {
-    const result = compileJsiiForTest(
+  test('multiple tags suppress multiple warnings', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       export class Do {
         /**
@@ -220,8 +220,8 @@ describe('inline @jsii suppress', () => {
     expect(result.type).toBe('success');
   });
 
-  test('does not suppress a different warning code', () => {
-    const result = compileJsiiForTest(
+  test('does not suppress a different warning code', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       export class Foo {
         /** @jsii suppress JSII9999 */
@@ -234,8 +234,8 @@ describe('inline @jsii suppress', () => {
     expect(result.type).toBe('failure');
   });
 
-  test('diagnostic is still emitted when suppressed', () => {
-    const result = compileJsiiForTest(
+  test('diagnostic is still emitted when suppressed', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       export class Foo {
         /** @jsii suppress JSII5019 */
@@ -250,8 +250,8 @@ describe('inline @jsii suppress', () => {
     expect(diags5019.length).toBeGreaterThan(0);
   });
 
-  test('class-level suppression applies to members', () => {
-    const result = compileJsiiForTest(
+  test('class-level suppression applies to members', async () => {
+    const result = await compileJsiiForTest(
       withReadme(`
       /** @jsii suppress JSII5019 */
       export class Foo {

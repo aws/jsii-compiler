@@ -3,8 +3,8 @@ import { InterfaceType, TypeKind } from '@jsii/spec';
 import { sourceToAssemblyHelper } from '../src';
 
 describe('@struct', () => {
-  test('causes behavioral-named interfaces to be structs', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('causes behavioral-named interfaces to be structs', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       /** @struct */
       export interface IPSet {
         readonly cidr: string;
@@ -15,8 +15,8 @@ describe('@struct', () => {
     expect((assembly.types!['testpkg.IPSet'] as InterfaceType).datatype).toBe(true);
   });
 
-  test('can be used on any struct', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('can be used on any struct', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       /** @struct */
       export interface Struct {
         readonly cidr: string;

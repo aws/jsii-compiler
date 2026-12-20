@@ -1,5 +1,5 @@
-import { loadTypeScriptApi } from '../../../src/compiler-host';
 import { compileJsiiForTest } from '../../../src/helpers';
+import { PipeTransport } from '../../../src/pipe-transport';
 
 // The assembler reads types, members, docs and exports ahead in large batches, to ask the TypeScript process less
 // often. A batch that fails only means that nothing was read ahead: each answer is then asked for on its own.
@@ -50,15 +50,19 @@ const SOURCE = {
 
 // Compiles a project (public input); only the failure of the batches is injected: input does not make the TypeScript
 // process fail a request, so the spy is how the fallback is reached.
-test('the assembly is the same when no batch can be read ahead', () => {
-  const normal = compileJsiiForTest(SOURCE).assembly;
+test('the assembly is the same when no batch can be read ahead', async () => {
+  const normal = (await compileJsiiForTest(SOURCE)).assembly;
 
-  const { API } = loadTypeScriptApi();
-  const batch = jest.spyOn(API.prototype, 'batch').mockImplementation(() => {
-    throw new Error('batch failed');
+  // The async client sends the requests made at the same time as one batch request. The large ones are read-aheads.
+  const request = PipeTransport.prototype.request;
+  const batch = jest.spyOn(PipeTransport.prototype, 'request').mockImplementation(async function (this: any, ...args) {
+    if (args[0] === 'batchRequests' && JSON.parse(args[1]).requests.length >= 10) {
+      throw new Error('batch failed');
+    }
+    return request.apply(this, args);
   });
   try {
-    const withoutBatches = compileJsiiForTest(SOURCE).assembly;
+    const withoutBatches = (await compileJsiiForTest(SOURCE)).assembly;
 
     expect(batch).toHaveBeenCalled();
     expect(withoutBatches).toEqual(normal);

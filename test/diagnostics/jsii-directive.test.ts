@@ -30,8 +30,8 @@ describe('JSII7001 "@jsii struct" on a non-interface', () => {
       'export class Klass {\n  public constructor(\n    /** @jsii struct */\n    public readonly a: string,\n  ) {}\n}',
       'a',
     ],
-  ])('is reported as an error for "@jsii struct" on %s', (_, source, annotated) => {
-    const all = compileJsiiForDiagnostics(source);
+  ])('is reported as an error for "@jsii struct" on %s', async (_, source, annotated) => {
+    const all = await compileJsiiForDiagnostics(source);
     const codes = all.map((d) => d.jsiiCode);
     expect(codes).not.toContain(2100);
     expect(codes).not.toContain(2999);
@@ -48,26 +48,26 @@ describe('JSII7001 "@jsii struct" on a non-interface', () => {
     expect(related.file?.text.slice(related.start, related.start! + related.length!)).toBe(annotated);
   });
 
-  test('is reported with the same code and category as the "@struct" hint on a class', () => {
-    const report = (tag: string) =>
-      compileJsiiForDiagnostics(`/** ${tag} */ export class Klass {}`)
+  test('is reported with the same code and category as the "@struct" hint on a class', async () => {
+    const report = async (tag: string) =>
+      (await compileJsiiForDiagnostics(`/** ${tag} */ export class Klass {}`))
         .filter((d) => d.jsiiCode === 2100 || d.jsiiCode === 7001)
         .map((d) => ({ code: d.jsiiCode, category: d.category, message: d.messageText }));
 
-    expect(report('@struct')).toEqual([
+    expect(await report('@struct')).toEqual([
       { code: 7001, category: DiagnosticCategory.Error, message: STRUCT_HINT_MESSAGE },
     ]);
-    expect(report('@jsii struct')).toEqual([
+    expect(await report('@jsii struct')).toEqual([
       { code: 7001, category: DiagnosticCategory.Error, message: STRUCT_DIRECTIVE_MESSAGE },
     ]);
   });
 });
 
 describe('@jsii struct', () => {
-  test('on an interface works like the @struct hint', () => {
+  test('on an interface works like the @struct hint', async () => {
     // Without the hint, an interface whose name starts with "I" is not a struct.
-    const compile = (tag: string) => {
-      const result = compileJsiiForTest(`/** ${tag} */ export interface IConfig { readonly a: string }`, {
+    const compile = async (tag: string) => {
+      const result = await compileJsiiForTest(`/** ${tag} */ export interface IConfig { readonly a: string }`, {
         captureDiagnostics: true,
       });
       if (result.type !== 'success') {
@@ -75,8 +75,8 @@ describe('@jsii struct', () => {
       }
       return result;
     };
-    const hint = compile('@struct');
-    const directive = compile('@jsii struct');
+    const hint = await compile('@struct');
+    const directive = await compile('@jsii struct');
 
     expect(directive.assembly.types?.['testpkg.IConfig']).toMatchObject({ datatype: true });
     expect(directive.assembly.types).toEqual(hint.assembly.types);
@@ -87,10 +87,10 @@ describe('@jsii struct', () => {
   test.each([
     ['@jsii struct', STRUCT_DIRECTIVE_MESSAGE],
     ['@struct', STRUCT_HINT_MESSAGE],
-  ])('%s on an interface with a method reports JSII7001 at the tag', (tag, message) => {
-    const diagnostics = compileJsiiForDiagnostics(`/** ${tag} */ export interface IConfig { method(): void }`).filter(
-      (d) => d.jsiiCode === 7001,
-    );
+  ])('%s on an interface with a method reports JSII7001 at the tag', async (tag, message) => {
+    const diagnostics = (
+      await compileJsiiForDiagnostics(`/** ${tag} */ export interface IConfig { method(): void }`)
+    ).filter((d) => d.jsiiCode === 7001);
 
     expect(diagnostics).toHaveLength(1);
     const [diag] = diagnostics;
@@ -99,9 +99,11 @@ describe('@jsii struct', () => {
     expect(diag.file?.text.slice(diag.start, diag.start! + diag.length!)).toContain(tag);
   });
 
-  test('on a later declaration of a merged interface with a method reports JSII7001 at the directive', () => {
-    const diagnostics = compileJsiiForDiagnostics(
-      'export interface IConfig { readonly a: string }\n/** @jsii struct */\nexport interface IConfig { method(): void }',
+  test('on a later declaration of a merged interface with a method reports JSII7001 at the directive', async () => {
+    const diagnostics = (
+      await compileJsiiForDiagnostics(
+        'export interface IConfig { readonly a: string }\n/** @jsii struct */\nexport interface IConfig { method(): void }',
+      )
     ).filter((d) => d.jsiiCode === 7001);
 
     expect(diagnostics).toHaveLength(1);
@@ -113,52 +115,52 @@ describe('@jsii struct', () => {
 
 describe('@jsii with a list of directives', () => {
   // Several directives can be given in one tag, separated by commas or new lines.
-  test('empty entries in the list are skipped', () => {
+  test('empty entries in the list are skipped', async () => {
     const source = '/** @jsii ignore,, */ export class Klass {}';
 
-    expect(compileJsiiForTest(source).assembly.types ?? {}).toEqual({});
-    const codes = compileJsiiForDiagnostics(source).map((d) => d.jsiiCode);
+    expect((await compileJsiiForTest(source)).assembly.types ?? {}).toEqual({});
+    const codes = (await compileJsiiForDiagnostics(source)).map((d) => d.jsiiCode);
     expect(codes).not.toContain(2000);
     expect(codes).not.toContain(2999);
   });
 
-  test('JSII2000 is reported when the list only has empty entries', () => {
-    const codes = compileJsiiForDiagnostics('/** @jsii , */ export class Klass {}').map((d) => d.jsiiCode);
+  test('JSII2000 is reported when the list only has empty entries', async () => {
+    const codes = (await compileJsiiForDiagnostics('/** @jsii , */ export class Klass {}')).map((d) => d.jsiiCode);
 
     expect(codes).toContain(2000);
   });
 });
 
 describe('@jsii with inline {@link} tags in the comment', () => {
-  function compileWithDirective(directive: string) {
-    const diagnostics = compileJsiiForDiagnostics(`
+  async function compileWithDirective(directive: string) {
+    const diagnostics = await compileJsiiForDiagnostics(`
       ${directive}
       export class Klass {}
     `);
     return diagnostics.filter((d) => d.jsiiCode === 2999).map((d) => `${d.messageText}`);
   }
 
-  test('the text parts are still interpreted as directives', () => {
+  test('the text parts are still interpreted as directives', async () => {
     // The class is ignored, the link itself is not a valid directive
-    const result = compileJsiiForTest('/** @jsii ignore {@link Foo} */ export class Klass {}');
+    const result = await compileJsiiForTest('/** @jsii ignore {@link Foo} */ export class Klass {}');
     expect(result.assembly.types ?? {}).toEqual({});
-    expect(compileWithDirective('/** @jsii ignore {@link Foo} */')).toEqual([]);
+    expect(await compileWithDirective('/** @jsii ignore {@link Foo} */')).toEqual([]);
   });
 
-  test('a link with a name is reported as an unknown directive, including the link text', () => {
-    expect(compileWithDirective('/** @jsii {@link Foo some text} */')).toEqual([
+  test('a link with a name is reported as an unknown directive, including the link text', async () => {
+    expect(await compileWithDirective('/** @jsii {@link Foo some text} */')).toEqual([
       expect.stringContaining('Unknown @jsii directive: "{@link Foo some text}"'),
     ]);
   });
 
-  test.each(['{@linkcode Foo some text}', '{@linkplain Foo some text}'])('%s is handled like {@link}', (link) => {
-    expect(compileWithDirective(`/** @jsii ${link} */`)).toEqual([
+  test.each(['{@linkcode Foo some text}', '{@linkplain Foo some text}'])('%s is handled like {@link}', async (link) => {
+    expect(await compileWithDirective(`/** @jsii ${link} */`)).toEqual([
       expect.stringContaining(`Unknown @jsii directive: "${link}"`),
     ]);
   });
 
-  test('an empty link is part of the text of the directive', () => {
-    expect(compileWithDirective('/** @jsii {@link } ignore */')).toEqual([
+  test('an empty link is part of the text of the directive', async () => {
+    expect(await compileWithDirective('/** @jsii {@link } ignore */')).toEqual([
       expect.stringContaining('Unknown @jsii directive: "{@link } ignore"'),
     ]);
   });
@@ -178,9 +180,14 @@ describe('directives on overloads', () => {
       )}  public m(a: string): void;\n  public m(_a?: string): void {}\n}`,
   };
 
-  function diagnosticsFor(kind: keyof typeof overloads, comment: string, code: number, annotated: readonly number[]) {
+  async function diagnosticsFor(
+    kind: keyof typeof overloads,
+    comment: string,
+    code: number,
+    annotated: readonly number[],
+  ) {
     const source = overloads[kind]((n) => (annotated.includes(n) ? `  /** ${comment} */\n` : ''));
-    return compileJsiiForDiagnostics(source)
+    return (await compileJsiiForDiagnostics(source))
       .filter((d) => d.jsiiCode === code)
       .map((d) => ({
         text: d.file?.text.slice(d.start, d.start! + d.length!).trim(),
@@ -197,32 +204,36 @@ describe('directives on overloads', () => {
       ['@jsii struct', 7001],
       ['@jsii bogus', 2999],
       ['@struct', 7001],
-    ])('%s on the first overload is reported at the comment', (comment, code) => {
-      expect(diagnosticsFor(kind, comment, code, [0])).toEqual([expect.objectContaining({ text: comment, line: 2 })]);
+    ])('%s on the first overload is reported at the comment', async (comment, code) => {
+      expect(await diagnosticsFor(kind, comment, code, [0])).toEqual([
+        expect.objectContaining({ text: comment, line: 2 }),
+      ]);
     });
 
     test.each([
       ['@jsii struct', 7001],
       ['@jsii bogus', 2999],
       ['@struct', 7001],
-    ])('%s on a later overload is reported at the comment', (comment, code) => {
-      expect(diagnosticsFor(kind, comment, code, [1])).toEqual([expect.objectContaining({ text: comment, line: 3 })]);
+    ])('%s on a later overload is reported at the comment', async (comment, code) => {
+      expect(await diagnosticsFor(kind, comment, code, [1])).toEqual([
+        expect.objectContaining({ text: comment, line: 3 }),
+      ]);
     });
 
     test.each([
       ['@jsii struct', 7001],
       ['@struct', 7001],
-    ])('%s points at the overload it annotates', (comment, code) => {
-      expect(diagnosticsFor(kind, comment, code, [1])).toEqual([expect.objectContaining({ related: [later] })]);
-      expect(diagnosticsFor(kind, comment, code, [0])).toEqual([expect.objectContaining({ related: [first] })]);
+    ])('%s points at the overload it annotates', async (comment, code) => {
+      expect(await diagnosticsFor(kind, comment, code, [1])).toEqual([expect.objectContaining({ related: [later] })]);
+      expect(await diagnosticsFor(kind, comment, code, [0])).toEqual([expect.objectContaining({ related: [first] })]);
     });
 
     test.each([
       ['@jsii struct', 7001],
       ['@jsii bogus', 2999],
       ['@struct', 7001],
-    ])('%s on two overloads is reported once for each', (comment, code) => {
-      expect(diagnosticsFor(kind, comment, code, [0, 1])).toEqual([
+    ])('%s on two overloads is reported once for each', async (comment, code) => {
+      expect(await diagnosticsFor(kind, comment, code, [0, 1])).toEqual([
         expect.objectContaining({ text: comment, line: 2 }),
         expect.objectContaining({ text: comment, line: 4 }),
       ]);

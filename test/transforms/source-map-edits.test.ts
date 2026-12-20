@@ -4,31 +4,33 @@ import { compileJsiiForTest } from '../../src';
 // project with each kind of source map and check that the map still points each line of the edited file to the line of
 // the source it comes from.
 
-function compile(source: string, compilerOptions: Record<string, unknown>): Record<string, string> {
-  return compileJsiiForTest(
-    {
-      'index.ts': source,
-      'tsconfig.json': JSON.stringify({
-        compilerOptions: {
-          alwaysStrict: true,
-          declaration: true,
-          lib: ['es2020'],
-          module: 'commonjs',
-          newLine: 'lf',
-          noEmitOnError: true,
-          strict: true,
-          outDir: '.',
-          target: 'es2022',
-          ...compilerOptions,
-        },
-        include: ['**/*.ts'],
-        exclude: ['node_modules'],
-      }),
-      // Listed so that the helper returns the file the compiler writes over it.
-      'index.js.map': '{}',
-    },
-    undefined,
-    { typeScriptConfig: 'tsconfig.json', validateTypeScriptConfig: 'off' as any },
+async function compile(source: string, compilerOptions: Record<string, unknown>): Promise<Record<string, string>> {
+  return (
+    await compileJsiiForTest(
+      {
+        'index.ts': source,
+        'tsconfig.json': JSON.stringify({
+          compilerOptions: {
+            alwaysStrict: true,
+            declaration: true,
+            lib: ['es2020'],
+            module: 'commonjs',
+            newLine: 'lf',
+            noEmitOnError: true,
+            strict: true,
+            outDir: '.',
+            target: 'es2022',
+            ...compilerOptions,
+          },
+          include: ['**/*.ts'],
+          exclude: ['node_modules'],
+        }),
+        // Listed so that the helper returns the file the compiler writes over it.
+        'index.js.map': '{}',
+      },
+      undefined,
+      { typeScriptConfig: 'tsconfig.json', validateTypeScriptConfig: 'off' as any },
+    )
   ).files;
 }
 
@@ -70,8 +72,8 @@ function pointsTo(js: string, mappings: string, text: string): number | undefine
 
 const SOURCE = 'export class Foo {\n  public readonly label = "label";\n  // the end\n}\n';
 
-test('the source map file of the emitted file is updated', () => {
-  const files = compile(SOURCE, { sourceMap: true });
+test('the source map file of the emitted file is updated', async () => {
+  const files = await compile(SOURCE, { sourceMap: true });
 
   expect(files['index.js']).toContain('jsii.rtti');
   expect(files['index.js']).toMatch(/\/\/# sourceMappingURL=index\.js\.map\n?$/);
@@ -80,8 +82,8 @@ test('the source map file of the emitted file is updated', () => {
   expect(pointsTo(files['index.js'], map.mappings, 'class Foo')).toBe(0);
 });
 
-test('the inline source map is updated', () => {
-  const files = compile(SOURCE, { inlineSourceMap: true });
+test('the inline source map is updated', async () => {
+  const files = await compile(SOURCE, { inlineSourceMap: true });
 
   const [js, url] = files['index.js'].split('//# sourceMappingURL=data:application/json;base64,');
   expect(js).toContain('jsii.rtti');
@@ -89,8 +91,8 @@ test('the inline source map is updated', () => {
   expect(pointsTo(js, map.mappings, 'class Foo')).toBe(0);
 });
 
-test('a file without a source map is edited as it is', () => {
-  const files = compile(SOURCE, { sourceMap: false });
+test('a file without a source map is edited as it is', async () => {
+  const files = await compile(SOURCE, { sourceMap: false });
 
   expect(files['index.js']).toContain('jsii.rtti');
   expect(files['index.js']).not.toContain('sourceMappingURL');
@@ -99,8 +101,8 @@ test('a file without a source map is edited as it is', () => {
 test.each([
   ['assignments', { target: 'es2020' }],
   ['static blocks', { target: 'es2022', useDefineForClassFields: false }],
-])('the comments before the closing brace are kept and the map follows (%s form)', (_form, options) => {
-  const files = compile(SOURCE, { sourceMap: true, ...options });
+])('the comments before the closing brace are kept and the map follows (%s form)', async (_form, options) => {
+  const files = await compile(SOURCE, { sourceMap: true, ...options });
 
   expect(files['index.js']).toContain('jsii.rtti');
   expect(files['index.js']).toContain('// the end');

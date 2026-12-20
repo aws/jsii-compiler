@@ -14,6 +14,7 @@
     "../src/tsconfig/validator.ts",
     "../src/tsconfig/rulesets/*.ts",
     "../src/compiler-host.ts",
+    "../src/pipe-transport.ts",
     "../src/tsconfig/index.ts",
     "../build-tools/code-gen.ts"
   ],

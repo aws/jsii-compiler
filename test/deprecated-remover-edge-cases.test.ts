@@ -4,17 +4,17 @@ import { compileJsiiForTest, TestWorkspace } from '../src';
 
 const DEPRECATED = '/** @deprecated stripped */';
 
-function strip(source: Parameters<typeof compileJsiiForTest>[0]) {
+async function strip(source: Parameters<typeof compileJsiiForTest>[0]) {
   return compileJsiiForTest(source, undefined /* callback */, { stripDeprecated: true });
 }
 
-function declarations(result: ReturnType<typeof strip>, file = 'index.d.ts') {
+function declarations(result: Awaited<ReturnType<typeof strip>>, file = 'index.d.ts') {
   return result.files[file];
 }
 
 describe('deprecated interfaces in the inheritance chain', () => {
-  test('are replaced by the interfaces they extend', () => {
-    const result = strip(`
+  test('are replaced by the interfaces they extend', async () => {
+    const result = await strip(`
       export interface IBase {}
       ${DEPRECATED}
       export interface IMid extends IBase {}
@@ -46,8 +46,8 @@ describe('deprecated interfaces in the inheritance chain', () => {
     `);
   });
 
-  test('are replaced while preserving the other interfaces that were already declared', () => {
-    const result = strip(`
+  test('are replaced while preserving the other interfaces that were already declared', async () => {
+    const result = await strip(`
       export interface IA {}
       export interface IB {}
       ${DEPRECATED}
@@ -76,8 +76,8 @@ describe('deprecated interfaces in the inheritance chain', () => {
     `);
   });
 
-  test('are removed when they do not extend anything', () => {
-    const result = strip(`
+  test('are removed when they do not extend anything', async () => {
+    const result = await strip(`
       ${DEPRECATED}
       export interface IMid {}
       export interface ILeaf extends IMid {}
@@ -96,8 +96,8 @@ describe('deprecated interfaces in the inheritance chain', () => {
     `);
   });
 
-  test('imports of the deprecated type are removed while other named imports are kept', () => {
-    const result = strip({
+  test('imports of the deprecated type are removed while other named imports are kept', async () => {
+    const result = await strip({
       'index.ts': `
         export * from './types';
         export * from './impl';
@@ -123,8 +123,8 @@ describe('deprecated interfaces in the inheritance chain', () => {
 });
 
 describe('deprecated classes in the inheritance chain', () => {
-  test('are replaced by their base class', () => {
-    const result = strip(`
+  test('are replaced by their base class', async () => {
+    const result = await strip(`
       export class Base {}
       ${DEPRECATED}
       export class Mid extends Base {}
@@ -141,8 +141,8 @@ describe('deprecated classes in the inheritance chain', () => {
     `);
   });
 
-  test('are removed when they have no base class', () => {
-    const result = strip(`
+  test('are removed when they have no base class', async () => {
+    const result = await strip(`
       ${DEPRECATED}
       export class Mid {}
       export class Leaf extends Mid {}
@@ -156,8 +156,8 @@ describe('deprecated classes in the inheritance chain', () => {
     `);
   });
 
-  test('are replaced by their base class when the subclass also implements an interface', () => {
-    const result = strip(`
+  test('are replaced by their base class when the subclass also implements an interface', async () => {
+    const result = await strip(`
       export class Base {}
       export interface IThing {}
       ${DEPRECATED}
@@ -177,8 +177,8 @@ describe('deprecated classes in the inheritance chain', () => {
     `);
   });
 
-  test('are replaced in a merged class and interface that extends them', () => {
-    const result = strip(`
+  test('are replaced in a merged class and interface that extends them', async () => {
+    const result = await strip(`
       export class Base {}
       export interface IThing {}
       ${DEPRECATED}
@@ -201,10 +201,13 @@ describe('deprecated classes in the inheritance chain', () => {
   });
 
   describe('that extend types from a dependency', () => {
-    function compileWithDependency(callback: (consumer: ReturnType<typeof strip>) => void, dependencyName = 'foreign') {
-      TestWorkspace.withWorkspace((ws) => {
+    async function compileWithDependency(
+      callback: (consumer: Awaited<ReturnType<typeof strip>>) => void,
+      dependencyName = 'foreign',
+    ) {
+      await TestWorkspace.withWorkspace(async (ws) => {
         ws.addDependency(
-          compileJsiiForTest(
+          await compileJsiiForTest(
             `
               export class ForeignBase {}
               export interface IForeign {}
@@ -212,7 +215,7 @@ describe('deprecated classes in the inheritance chain', () => {
             { packageJson: { name: dependencyName } },
           ),
         );
-        const consumer = compileJsiiForTest(
+        const consumer = await compileJsiiForTest(
           `
             import { ForeignBase, IForeign } from '${dependencyName}';
             ${DEPRECATED}
@@ -230,8 +233,8 @@ describe('deprecated classes in the inheritance chain', () => {
       });
     }
 
-    test('are replaced by the types from the dependency in the assembly', () => {
-      compileWithDependency((consumer) => {
+    test('are replaced by the types from the dependency in the assembly', async () => {
+      await compileWithDependency((consumer) => {
         expect(Object.keys(consumer.assembly.types!).sort()).toEqual(['testpkg.Leaf', 'testpkg.OnlyInterface']);
         expect(consumer.assembly.types!['testpkg.Leaf']).toHaveProperty('base', 'foreign.ForeignBase');
         expect(consumer.assembly.types!['testpkg.Leaf']).toHaveProperty('interfaces', ['foreign.IForeign']);
@@ -241,8 +244,8 @@ describe('deprecated classes in the inheritance chain', () => {
     test.each([
       ['base class', /extends (\w+)\.ForeignBase/],
       ['interface', /implements (\w+)\.IForeign/],
-    ])('get a synthetic import for the %s from the dependency', (_, reference) => {
-      compileWithDependency((consumer) => {
+    ])('get a synthetic import for the %s from the dependency', async (_, reference) => {
+      await compileWithDependency((consumer) => {
         const dts = declarations(consumer);
         const namespace = reference.exec(dts)?.[1];
         expect(namespace).toBeDefined();
@@ -250,8 +253,8 @@ describe('deprecated classes in the inheritance chain', () => {
       });
     });
 
-    test('get a valid namespace name for a scoped package', () => {
-      compileWithDependency((consumer) => {
+    test('get a valid namespace name for a scoped package', async () => {
+      await compileWithDependency((consumer) => {
         const dts = declarations(consumer);
         expect(dts).toContain('import * as scope_foreign_1 from "@scope/foreign";');
         expect(dts).toContain('export declare class Leaf extends scope_foreign_1.ForeignBase');
@@ -259,8 +262,8 @@ describe('deprecated classes in the inheritance chain', () => {
     });
   });
 
-  test('get a valid namespace name for a base class from a file whose name is not an identifier', () => {
-    const result = strip({
+  test('get a valid namespace name for a base class from a file whose name is not an identifier', async () => {
+    const result = await strip({
       'index.ts': `
         import { Base } from './my-base';
         export * from './my-base';
@@ -278,8 +281,8 @@ describe('deprecated classes in the inheritance chain', () => {
 });
 
 describe('leftover usage of deprecated types', () => {
-  function leftoverDiagnostics(source: string) {
-    const result = compileJsiiForTest(source, { captureDiagnostics: true }, { stripDeprecated: true });
+  async function leftoverDiagnostics(source: string) {
+    const result = await compileJsiiForTest(source, { captureDiagnostics: true }, { stripDeprecated: true });
     return result.diagnostics.filter(
       (d) => d.category === DiagnosticCategory.Error && `${d.messageText}`.includes('erased by --strip-deprecated'),
     );
@@ -301,8 +304,8 @@ describe('leftover usage of deprecated types', () => {
     ['union member in a parameter', 'public method(x: string | IOld) { Array.isArray(x); }', 'Parameter'],
     ['union member in a return type', 'public method(): IOld | string { return ""; }', 'Method'],
     ['intersection member', 'public method(x: IOther & IOld) { Array.isArray(x); }', 'Parameter'],
-  ])('%s', (_, member, expectedPrefix) => {
-    const diagnostics = leftoverDiagnostics(`
+  ])('%s', async (_, member, expectedPrefix) => {
+    const diagnostics = await leftoverDiagnostics(`
       ${PRELUDE}
       export class Klass {
         ${member}
@@ -314,8 +317,8 @@ describe('leftover usage of deprecated types', () => {
     );
   });
 
-  test('is reported on the method when its return type is inferred', () => {
-    const [diagnostic] = leftoverDiagnostics(`
+  test('is reported on the method when its return type is inferred', async () => {
+    const [diagnostic] = await leftoverDiagnostics(`
       ${PRELUDE}
       export class Klass {
         public method() { return {} as IOld; }
@@ -330,8 +333,8 @@ describe('leftover usage of deprecated types', () => {
     );
   });
 
-  test('refers to the declaration of the deprecated type', () => {
-    const [diagnostic] = leftoverDiagnostics(`
+  test('refers to the declaration of the deprecated type', async () => {
+    const [diagnostic] = await leftoverDiagnostics(`
       ${PRELUDE}
       export class Klass {
         public method(x: IOld) { Array.isArray(x); }
@@ -343,8 +346,8 @@ describe('leftover usage of deprecated types', () => {
     ]);
   });
 
-  test('is not reported for primitives, or for types that are not deprecated', () => {
-    const diagnostics = leftoverDiagnostics(`
+  test('is not reported for primitives, or for types that are not deprecated', async () => {
+    const diagnostics = await leftoverDiagnostics(`
       ${PRELUDE}
       export class Klass {
         public method(x: string, y: IOther): number { Array.isArray(y); return x.length; }
@@ -393,8 +396,8 @@ describe('a class merged with an interface', () => {
       'class Klass {',
       'interface Klass {',
     ],
-  ])('strips %s', (_, source, classDeclaration, interfaceDeclaration) => {
-    const output = declarations(strip(source));
+  ])('strips %s', async (_, source, classDeclaration, interfaceDeclaration) => {
+    const output = declarations(await strip(source));
     expect(output).toContain(classDeclaration);
     expect(output).toContain(interfaceDeclaration);
     expect(output).not.toMatch(/\bBase\b/);
@@ -408,17 +411,17 @@ describe('leftover usage of deprecated types, together with deprecation warnings
     export interface Props { readonly old: IOld }
   `;
 
-  test('is reported with the type it uses when only --strip-deprecated is used', () => {
-    const result = compileJsiiForTest(source, { captureDiagnostics: true }, { stripDeprecated: true });
+  test('is reported with the type it uses when only --strip-deprecated is used', async () => {
+    const result = await compileJsiiForTest(source, { captureDiagnostics: true }, { stripDeprecated: true });
 
     expect(result.diagnostics.map((d) => `${d.messageText}`)).toContain(
       'Property has @deprecated type testpkg.IOld, and it is erased by --strip-deprecated.',
     );
   });
 
-  test('is reported the same way when --add-deprecation-warnings is used as well', () => {
-    const stripOnly = compileJsiiForTest(source, { captureDiagnostics: true }, { stripDeprecated: true });
-    const result = compileJsiiForTest(
+  test('is reported the same way when --add-deprecation-warnings is used as well', async () => {
+    const stripOnly = await compileJsiiForTest(source, { captureDiagnostics: true }, { stripDeprecated: true });
+    const result = await compileJsiiForTest(
       source,
       { captureDiagnostics: true },
       { stripDeprecated: true, addDeprecationWarnings: true },
@@ -433,8 +436,8 @@ describe('leftover usage of deprecated types, together with deprecation warnings
     );
   });
 
-  test('still adds deprecation warnings when no public API uses a stripped type', () => {
-    const result = compileJsiiForTest(
+  test('still adds deprecation warnings when no public API uses a stripped type', async () => {
+    const result = await compileJsiiForTest(
       `
         ${DEPRECATED}
         export interface IOld { readonly a: string }

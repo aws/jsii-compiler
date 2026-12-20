@@ -5,8 +5,8 @@ import { sourceToAssemblyHelper } from '../src';
 // A base declared in another file has to be exported from that file, so whether it is erased must not depend on the
 // "export" keyword alone.
 
-test('interface base from a file that is not exported from the entry point is erased', () => {
-  const assembly = sourceToAssemblyHelper({
+test('interface base from a file that is not exported from the entry point is erased', async () => {
+  const assembly = await sourceToAssemblyHelper({
     'index.ts': `
       import { IBase } from './private/base';
       export interface IDerived extends IBase {
@@ -26,8 +26,8 @@ test('interface base from a file that is not exported from the entry point is er
   expect(derived.properties?.map((prop) => prop.name)).toEqual(['base', 'derived']);
 });
 
-test('class base from a file that is not exported from the entry point is erased', () => {
-  const assembly = sourceToAssemblyHelper({
+test('class base from a file that is not exported from the entry point is erased', async () => {
+  const assembly = await sourceToAssemblyHelper({
     'index.ts': `
       import { Base } from './private/base';
       export class Derived extends Base {
@@ -47,8 +47,8 @@ test('class base from a file that is not exported from the entry point is erased
   expect(derived.methods?.map((method) => method.name)).toEqual(['base', 'derived']);
 });
 
-test('erasure stops at bases that are exported from the entry point', () => {
-  const assembly = sourceToAssemblyHelper({
+test('erasure stops at bases that are exported from the entry point', async () => {
+  const assembly = await sourceToAssemblyHelper({
     'index.ts': `
       import { IMiddle } from './private/middle';
       export * from './root';
@@ -74,8 +74,8 @@ test('erasure stops at bases that are exported from the entry point', () => {
   expect(derived.properties?.map((prop) => prop.name)).toEqual(['derived', 'middle']);
 });
 
-test('bases re-exported from the entry point are not erased', () => {
-  const assembly = sourceToAssemblyHelper({
+test('bases re-exported from the entry point are not erased', async () => {
+  const assembly = await sourceToAssemblyHelper({
     'index.ts': `
       import { IBase } from './private/base';
       export { IBase } from './private/base';

@@ -21,7 +21,7 @@ export const FIXTURES_ROOT = resolve(__dirname, '..', 'fixtures');
  *
  * @returns the root directory of the fixture module.
  */
-export function compile(_lock: Lock, name: string, addDeprecationWarnings: boolean, stripDeprecated?: string) {
+export async function compile(_lock: Lock, name: string, addDeprecationWarnings: boolean, stripDeprecated?: string) {
   const projectRoot = join(FIXTURES_ROOT, name);
 
   expect(existsSync(projectRoot)).toBeTruthy();
@@ -35,7 +35,7 @@ export function compile(_lock: Lock, name: string, addDeprecationWarnings: boole
     stripDeprecatedAllowListFile: stripDeprecated && resolve(projectRoot, stripDeprecated),
   });
 
-  const result = compiler.emit();
+  const result = await compiler.emit();
   expect(
     result.diagnostics
       .filter((diag) => diag.category === DiagnosticCategory.Error)

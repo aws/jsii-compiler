@@ -2,8 +2,8 @@ import { PrimitiveType, Type, TypeKind } from '@jsii/spec';
 import { sourceToAssemblyHelper } from '../src';
 
 // ----------------------------------------------------------------------
-test('type aliases with awaited and promise types', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('type aliases with awaited and promise types', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     type AwaitedPromiseString = Awaited<Promise<string>>;
     type AwaitedPromisePromiseNumber = Awaited<Promise<Promise<number>>>;
     type AwaitedBooleanOrPromiseNumber = Awaited<boolean | Promise<number>>;

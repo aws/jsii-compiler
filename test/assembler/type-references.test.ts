@@ -7,9 +7,9 @@ describe('JSII3999 type-model/incoherent-type-model', () => {
   test.each([
     { where: 'the type of a promise', type: 'Promise<string | undefined>', body: 'return Promise.resolve(undefined);' },
     { where: 'the element type of an array', type: 'Array<string | undefined>', body: 'return [];' },
-  ])('is reported for an optional value as $where', ({ type, body }) => {
+  ])('is reported for an optional value as $where', async ({ type, body }) => {
     expect(
-      compileForDiagnostics(`
+      await compileForDiagnostics(`
         export class Klass {
           public method(): ${type} {
             ${body}
@@ -21,8 +21,8 @@ describe('JSII3999 type-model/incoherent-type-model', () => {
 });
 
 describe('union types', () => {
-  test('list their members in a fixed order: primitives, named types, collections, each sorted by name', () => {
-    const result = compileJsiiForTest(`
+  test('list their members in a fixed order: primitives, named types, collections, each sorted by name', async () => {
+    const result = await compileJsiiForTest(`
       export class Zebra {}
       export class Apple {}
       export interface Props {
@@ -36,8 +36,8 @@ describe('union types', () => {
     );
   });
 
-  test('list an intersection of types after the other kinds of members', () => {
-    const result = compileJsiiForTest(`
+  test('list an intersection of types after the other kinds of members', async () => {
+    const result = await compileJsiiForTest(`
       export interface IA { readonly a: string }
       export interface IB { readonly b: string }
       export class Consumer {

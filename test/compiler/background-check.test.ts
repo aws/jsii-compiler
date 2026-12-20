@@ -46,15 +46,15 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('a big project is checked and emitted', () => {
-  const result = compileJsiiForTest({ ...SOURCE, ...FILLERS }, { compilationDirectory: dir });
+test('a big project is checked and emitted', async () => {
+  const result = await compileJsiiForTest({ ...SOURCE, ...FILLERS }, { compilationDirectory: dir });
 
   expect(Object.keys(result.assembly.types ?? {}).sort()).toEqual(['testpkg.A', 'testpkg.B', 'testpkg.C']);
   expect(fs.existsSync(path.join(dir, 'filler', 'f199.js'))).toBe(true);
 });
 
-test('the type errors of a big project are reported, and it is not emitted', () => {
-  const result = compileJsiiForTest(
+test('the type errors of a big project are reported, and it is not emitted', async () => {
+  const result = await compileJsiiForTest(
     { ...SOURCE, ...FILLERS, 'filler/f0.ts': 'export const x: number = "a";\n' },
     { compilationDirectory: dir, captureDiagnostics: true },
   );
@@ -64,7 +64,7 @@ test('the type errors of a big project are reported, and it is not emitted', () 
   expect(fs.existsSync(path.join(dir, 'filler', 'f1.js'))).toBe(false);
 });
 
-test('a big project with a type error is emitted when its tsconfig does not have noEmitOnError', () => {
+test('a big project with a type error is emitted when its tsconfig does not have noEmitOnError', async () => {
   const tsconfig = {
     compilerOptions: {
       target: 'es2022',
@@ -77,7 +77,7 @@ test('a big project with a type error is emitted when its tsconfig does not have
     include: ['**/*.ts'],
     exclude: ['node_modules'],
   };
-  const result = compileJsiiForTest(
+  const result = await compileJsiiForTest(
     {
       ...SOURCE,
       ...FILLERS,
@@ -93,9 +93,9 @@ test('a big project with a type error is emitted when its tsconfig does not have
   expect(fs.existsSync(path.join(dir, 'filler', 'f1.js'))).toBe(true);
 });
 
-test('the emitted files and the assembly are the same as for a small project', () => {
-  const small = compileJsiiForTest(SOURCE, undefined, { addDeprecationWarnings: true });
-  const big = compileJsiiForTest({ ...SOURCE, ...FILLERS }, undefined, { addDeprecationWarnings: true });
+test('the emitted files and the assembly are the same as for a small project', async () => {
+  const small = await compileJsiiForTest(SOURCE, undefined, { addDeprecationWarnings: true });
+  const big = await compileJsiiForTest({ ...SOURCE, ...FILLERS }, undefined, { addDeprecationWarnings: true });
 
   for (const file of Object.keys(small.files)) {
     expect([file, big.files[file]]).toEqual([file, small.files[file]]);

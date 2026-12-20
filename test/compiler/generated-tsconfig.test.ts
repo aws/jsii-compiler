@@ -15,18 +15,18 @@ afterEach(() => {
 });
 
 /** Compiles a small project, and returns the tsconfig.json that jsii generated for it. */
-function generatedTsconfig(
+async function generatedTsconfig(
   jsii: Record<string, unknown> = {},
   source = 'export class Klass {}',
   packageJson: Record<string, unknown> = {},
 ) {
-  compileJsiiForTest(source, { compilationDirectory: dir, packageJson: { ...packageJson, jsii } as any });
+  await compileJsiiForTest(source, { compilationDirectory: dir, packageJson: { ...packageJson, jsii } as any });
   return JSON.parse(fs.readFileSync(path.join(dir, 'tsconfig.json'), 'utf-8'));
 }
 
 describe('the generated tsconfig.json', () => {
-  test('has the compiler options that jsii requires', () => {
-    expect(generatedTsconfig().compilerOptions).toMatchObject({
+  test('has the compiler options that jsii requires', async () => {
+    expect((await generatedTsconfig()).compilerOptions).toMatchObject({
       declaration: true,
       strict: true,
       noEmitOnError: true,
@@ -40,23 +40,23 @@ describe('the generated tsconfig.json', () => {
     });
   });
 
-  test('includes all TypeScript files, and excludes node_modules', () => {
-    const tsconfig = generatedTsconfig();
+  test('includes all TypeScript files, and excludes node_modules', async () => {
+    const tsconfig = await generatedTsconfig();
 
     expect(tsconfig.include).toEqual(['**/*.ts']);
     expect(tsconfig.exclude).toEqual(['node_modules']);
   });
 
-  test('excludes the files of jsii.excludeTypescript', () => {
-    expect(generatedTsconfig({ excludeTypescript: ['scripts/**', 'test/**'] }).exclude).toEqual([
+  test('excludes the files of jsii.excludeTypescript', async () => {
+    expect((await generatedTsconfig({ excludeTypescript: ['scripts/**', 'test/**'] })).exclude).toEqual([
       'node_modules',
       'scripts/**',
       'test/**',
     ]);
   });
 
-  test('compiles into jsii.tsc.outDir, and leaves the compiled files out of the sources', () => {
-    const tsconfig = generatedTsconfig({ tsc: { outDir: 'lib' } }, 'export class Klass {}', {
+  test('compiles into jsii.tsc.outDir, and leaves the compiled files out of the sources', async () => {
+    const tsconfig = await generatedTsconfig({ tsc: { outDir: 'lib' } }, 'export class Klass {}', {
       main: 'lib/index.js',
       types: 'lib/index.d.ts',
     });
@@ -65,16 +65,18 @@ describe('the generated tsconfig.json', () => {
     expect(tsconfig.exclude).toEqual(['node_modules', 'lib/**/*.ts']);
   });
 
-  test('passes the optional jsii.tsc settings to TypeScript', () => {
+  test('passes the optional jsii.tsc settings to TypeScript', async () => {
     expect(
-      generatedTsconfig({
-        tsc: {
-          forceConsistentCasingInFileNames: true,
-          noImplicitOverride: true,
-          noPropertyAccessFromIndexSignature: true,
-          noUncheckedIndexedAccess: true,
-        },
-      }).compilerOptions,
+      (
+        await generatedTsconfig({
+          tsc: {
+            forceConsistentCasingInFileNames: true,
+            noImplicitOverride: true,
+            noPropertyAccessFromIndexSignature: true,
+            noUncheckedIndexedAccess: true,
+          },
+        })
+      ).compilerOptions,
     ).toMatchObject({
       forceConsistentCasingInFileNames: true,
       noImplicitOverride: true,
@@ -83,8 +85,8 @@ describe('the generated tsconfig.json', () => {
     });
   });
 
-  test('does not set the optional jsii.tsc settings that were not given', () => {
-    const options = generatedTsconfig().compilerOptions;
+  test('does not set the optional jsii.tsc settings that were not given', async () => {
+    const options = (await generatedTsconfig()).compilerOptions;
 
     for (const option of [
       'noImplicitOverride',
@@ -98,19 +100,19 @@ describe('the generated tsconfig.json', () => {
     }
   });
 
-  test('embeds the source maps in the compiled files by default', () => {
-    const options = generatedTsconfig().compilerOptions;
+  test('embeds the source maps in the compiled files by default', async () => {
+    const options = (await generatedTsconfig()).compilerOptions;
 
     expect(options).toMatchObject({ inlineSourceMap: true, inlineSources: true });
     expect(options.sourceMap).toBeUndefined();
   });
 
-  test('is not a composite project by default', () => {
-    expect(generatedTsconfig().compilerOptions.composite).toBe(false);
+  test('is not a composite project by default', async () => {
+    expect((await generatedTsconfig()).compilerOptions.composite).toBe(false);
   });
 
-  test('is a composite project when jsii.projectReferences is set', () => {
-    expect(generatedTsconfig({ projectReferences: true }).compilerOptions.composite).toBe(true);
+  test('is a composite project when jsii.projectReferences is set', async () => {
+    expect((await generatedTsconfig({ projectReferences: true })).compilerOptions.composite).toBe(true);
   });
 });
 
@@ -128,10 +130,10 @@ describe('an existing tsconfig.json', () => {
     ['comments', `{ // line\n "a": 1, /* block */ "b": [2 /* in */, ], ${MARKER} }`],
     ['a trailing comma after a comment', `{ "a": [1, // last\n ], ${MARKER} }`],
     ['a block comment that is never closed', `{ ${MARKER} } /* open`],
-  ])('with %s is replaced when jsii generated it', (_name, text) => {
+  ])('with %s is replaced when jsii generated it', async (_name, text) => {
     fs.writeFileSync(path.join(dir, 'tsconfig.json'), text);
 
-    compileJsiiForTest('export class Klass {}', { compilationDirectory: dir });
+    await compileJsiiForTest('export class Klass {}', { compilationDirectory: dir });
 
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'tsconfig.json'), 'utf-8'))).toMatchObject({
       _generated_by_jsii_: expect.stringContaining('Generated by jsii'),
@@ -142,12 +144,12 @@ describe('an existing tsconfig.json', () => {
     ['a string with ",}" in it', '{ "compilerOptions": { "outDir": "a,}b" } }'],
     ['an escaped quote in a string', '{ "a": "say \\"hi\\" _generated_by_jsii_" }'],
     ['comments', '{ // "_generated_by_jsii_": 1\n "a": 1, /* "_generated_by_jsii_": 2 */ }'],
-  ])('with %s is not replaced when jsii did not generate it', (_name, text) => {
+  ])('with %s is not replaced when jsii did not generate it', async (_name, text) => {
     fs.writeFileSync(path.join(dir, 'tsconfig.json'), text);
 
-    expect(() => compileJsiiForTest('export class Klass {}', { compilationDirectory: dir })).toThrow(
-      /Aborting instead of overwriting/,
-    );
+    await expect(async () =>
+      compileJsiiForTest('export class Klass {}', { compilationDirectory: dir }),
+    ).rejects.toThrow(/Aborting instead of overwriting/);
     expect(fs.readFileSync(path.join(dir, 'tsconfig.json'), 'utf-8')).toBe(text);
   });
 });

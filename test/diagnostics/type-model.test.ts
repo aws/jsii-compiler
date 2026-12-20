@@ -5,16 +5,16 @@ import { TestWorkspace, compileJsiiForTest } from '../../src/helpers';
 import { compileJsiiForDiagnostics } from '../compiler-helpers';
 
 describe('JSII3002 type-model/unexported-foreign-type', () => {
-  test('is reported when a type from a dependency is not part of its assembly', () =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest('export class Exported {}', { packageJson: { name: 'dependency' } }));
+  test('is reported when a type from a dependency is not part of its assembly', async () =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest('export class Exported {}', { packageJson: { name: 'dependency' } }));
 
       // Add a type to the dependency's declarations that is absent from its jsii assembly.
       const dependencyDir = ws.dependencyDir('dependency');
       fs.appendFileSync(path.join(dependencyDir, 'index.d.ts'), '\nexport declare class Hidden {}\n');
       fs.appendFileSync(path.join(dependencyDir, 'index.js'), '\nexports.Hidden = class Hidden {};\n');
 
-      const diagnostics = compileJsiiForDiagnostics(
+      const diagnostics = await compileJsiiForDiagnostics(
         `
           import { Hidden } from 'dependency';
           export class Klass {
@@ -55,8 +55,8 @@ describe('JSII3004 type-model/invalid-supertype', () => {
       'export interface IPub { readonly y: string }\ninterface IOther { readonly z: string }\n' +
         'interface IHidden extends IOther, IPub { readonly x: string }\ndeclare const Base: { new (): IHidden };',
     ],
-  ])('is reported when a class extends a constructor-typed value of a non-exported interface (%s)', (_, base) => {
-    const diagnostics = compileJsiiForDiagnostics(`${base}\nexport class Klass extends Base {}`);
+  ])('is reported when a class extends a constructor-typed value of a non-exported interface (%s)', async (_, base) => {
+    const diagnostics = await compileJsiiForDiagnostics(`${base}\nexport class Klass extends Base {}`);
 
     expect(diagnostics).toContainEqual(
       expect.objectContaining({
@@ -67,8 +67,8 @@ describe('JSII3004 type-model/invalid-supertype', () => {
     expect(diagnostics).not.toContainEqual(expect.objectContaining({ jsiiCode: 9997 }));
   });
 
-  test('is not reported for a non-exported base class, which is erased', () => {
-    const result = compileJsiiForTest(`
+  test('is not reported for a non-exported base class, which is erased', async () => {
+    const result = await compileJsiiForTest(`
       class Hidden<T> { public constructor(public readonly value: T) {} }
       export class Klass extends Hidden<string> {}
     `);
@@ -81,8 +81,8 @@ describe('JSII3004 type-model/invalid-supertype', () => {
 });
 
 describe('JSII3006 type-model/type-used-as-class', () => {
-  test('is reported when a class extends a non-class type', () => {
-    const diagnostics = compileJsiiForDiagnostics('export class Klass extends Array<string> {}');
+  test('is reported when a class extends a non-class type', async () => {
+    const diagnostics = await compileJsiiForDiagnostics('export class Klass extends Array<string> {}');
 
     expect(diagnostics).toContainEqual(
       expect.objectContaining({
@@ -93,8 +93,8 @@ describe('JSII3006 type-model/type-used-as-class', () => {
   });
 
   // https://github.com/aws/jsii-compiler/issues/2943
-  test('is reported, instead of an unknown error, when a class extends a constructor-typed interface value', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('is reported, instead of an unknown error, when a class extends a constructor-typed interface value', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export interface IFoo { readonly x: string }
       declare const Base: { new (): IFoo };
       export class Klass extends Base {}
@@ -111,9 +111,9 @@ describe('JSII3006 type-model/type-used-as-class', () => {
   });
 
   // https://github.com/aws/jsii-compiler/issues/2943
-  test('is reported, instead of an unknown error, when other types are checked before the class', () => {
+  test('is reported, instead of an unknown error, when other types are checked before the class', async () => {
     // The unrelated interface changes the order in which the compiler checks the types.
-    const diagnostics = compileJsiiForDiagnostics(`
+    const diagnostics = await compileJsiiForDiagnostics(`
       export interface I { readonly x: string }
       export interface IOther extends I { readonly y: string }
       declare const C: { new(): I };

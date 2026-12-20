@@ -7,11 +7,11 @@ import { JsiiDiagnostic } from '../../src/jsii-diagnostic';
  *
  * The warnings about missing package metadata (JSII0001 to JSII0003) that every test package gets are left out.
  */
-export function compileForDiagnostics(
+export async function compileForDiagnostics(
   source: string | { 'index.ts': string; [name: string]: string },
   options?: Omit<TestCompilationOptions, 'captureDiagnostics'>,
-): string[] {
-  const result = compileJsiiForTest(source, { ...options, captureDiagnostics: true });
+): Promise<string[]> {
+  const result = await compileJsiiForTest(source, { ...options, captureDiagnostics: true });
   return result.diagnostics.filter((d) => !JsiiDiagnostic.isJsiiDiagnostic(d) || d.jsiiCode > 3).map(format);
 }
 

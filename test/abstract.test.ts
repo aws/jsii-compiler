@@ -3,9 +3,9 @@ import { sourceToAssemblyHelper } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
 
 // ----------------------------------------------------------------------
-test('Abstract member cant be marked async', () => {
+test('Abstract member cant be marked async', async () => {
   expect(
-    compileJsiiForErrors(`
+    await compileJsiiForErrors(`
       export abstract class AbstractClass {
         public abstract async abstractMethod(): Promise<void>;
     }
@@ -13,8 +13,8 @@ test('Abstract member cant be marked async', () => {
   ).toContainEqual(expect.stringMatching(/'async' modifier cannot be used with 'abstract' modifier/));
 });
 
-test('Abstract member can have a Promise<void> return type', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('Abstract member can have a Promise<void> return type', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export abstract class AbstractClass {
         public abstract abstractMethod(): Promise<void>;
     }
@@ -40,8 +40,8 @@ test('Abstract member can have a Promise<void> return type', () => {
   } satisfies Type);
 });
 
-test('Abstract member can have a Promise<String> return type', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('Abstract member can have a Promise<String> return type', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export abstract class AbstractClass {
         public abstract abstractMethod(): Promise<String>;
     }

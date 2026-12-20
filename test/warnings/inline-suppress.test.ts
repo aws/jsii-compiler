@@ -1,8 +1,8 @@
 import { compileJsiiForTest, JsiiDiagnostic } from '../../src';
 
 describe('@jsii suppress', () => {
-  test('ignores an unknown identifier and does not suppress anything', () => {
-    const result = compileJsiiForTest(
+  test('ignores an unknown identifier and does not suppress anything', async () => {
+    const result = await compileJsiiForTest(
       {
         'index.ts': `
       export class Foo {

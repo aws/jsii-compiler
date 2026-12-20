@@ -2,8 +2,8 @@ import { sourceToAssemblyHelper } from '../src';
 import { compileJsiiForErrors } from './compiler-helpers';
 
 // ----------------------------------------------------------------------
-test('Class properties are inferred from the constructor', () => {
-  const assembly = sourceToAssemblyHelper(`
+test('Class properties are inferred from the constructor', async () => {
+  const assembly = await sourceToAssemblyHelper(`
     export class Dog {
         ageInDogYears;
         breed;
@@ -58,9 +58,9 @@ test('Class properties are inferred from the constructor', () => {
   });
 });
 
-test('Class property can not be inferred if property is potentially undefinied', () => {
+test('Class property can not be inferred if property is potentially undefinied', async () => {
   expect(
-    compileJsiiForErrors(
+    await compileJsiiForErrors(
       `
       class Square {
         sideLength;

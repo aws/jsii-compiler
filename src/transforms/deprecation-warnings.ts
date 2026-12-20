@@ -27,6 +27,7 @@ import { ProjectInfo } from '../project-info';
 import { EmittedFile, indentationAt, indentLines, normalizeRel, statementInsertion } from './emitted-js';
 import { hasConstructor } from './runtime-info';
 import { Insertion } from './source-map';
+import { mapInOrder } from '../async-iteration';
 
 export const WARNINGSCODE_FILE_NAME = '.warnings.jsii.js';
 const WARNING_FUNCTION_NAME = 'print';
@@ -65,14 +66,14 @@ export class DeprecationWarningsInjector {
   /**
    * Write `.warnings.jsii.js` to the project root.
    */
-  public process(assembly: Assembly, projectInfo: ProjectInfo) {
+  public async process(assembly: Assembly, projectInfo: ProjectInfo) {
     const f = this.f;
     const projectRoot = projectInfo.projectRoot;
     const validationFunctions: any[] = [];
 
     const types = assembly.types ?? {};
     for (const type of Object.values(types)) {
-      const fnStatements = this.generateTypeValidation(type, assembly, projectInfo, types);
+      const fnStatements = await this.generateTypeValidation(type, assembly, projectInfo, types);
       if (fnStatements.length === 0) {
         continue;
       }
@@ -108,7 +109,7 @@ export class DeprecationWarningsInjector {
       ),
     );
 
-    const declarations = [this.project.api.printer.printNode(validators)];
+    const declarations = [await this.project.api.printer.printNode(validators)];
     const content = declarations.concat(WARNINGS_FILE_RUNTIME).join('\n');
     fs.writeFileSync(path.join(projectRoot, WARNINGSCODE_FILE_NAME), content);
   }
@@ -119,11 +120,11 @@ export class DeprecationWarningsInjector {
    * are any. A class is the jsii type with the same source file and in-file
    * name (the part of its `symbolId` after `:`).
    */
-  public callInsertions(
+  public async callInsertions(
     file: EmittedFile,
     assembly: Assembly,
     projectRoot: string,
-  ): { readonly edits: Insertion[]; readonly prepend?: string } {
+  ): Promise<{ readonly edits: Insertion[]; readonly prepend?: string }> {
     const k = this.k;
     const { jsText, jsSource, tsFile } = file;
     const typesHere = this.classesOf(assembly, projectRoot).get(normalizeRel(path.relative(projectRoot, tsFile)));
@@ -185,8 +186,8 @@ export class DeprecationWarningsInjector {
     if (pending.length === 0) {
       return { edits: [] };
     }
-    const printed: string[] = this.project.api.batch(
-      ...pending.map((p) => this.project.api.printer.printNode.gen(p.statement)),
+    const printed: string[] = await Promise.all(
+      pending.map(async (p) => this.project.api.printer.printNode(p.statement)),
     );
 
     const importDir = path.relative(path.dirname(tsFile), projectRoot);
@@ -402,12 +403,12 @@ export class DeprecationWarningsInjector {
     }
   }
 
-  private generateTypeValidation(
+  private async generateTypeValidation(
     type: spec.Type,
     assembly: Assembly,
     projectInfo: ProjectInfo,
     types: Record<string, spec.Type>,
-  ): any[] {
+  ): Promise<any[]> {
     const f = this.f;
     if (!this.shouldRenderValidator(type, assembly)) {
       return [];
@@ -444,16 +445,19 @@ export class DeprecationWarningsInjector {
       // One complication: two enum members can have the same value (shouldn't, but can!) where
       // one symbolic name is deprecated but the other isn't. In that case we don't treat it as deprecated.
       const memDecls = this.enumMembers.get(type.fqn) ?? new Map<string, any>();
-      const constantValue = (name: string): string | number =>
-        this.project.checker.getConstantValue(memDecls.get(name)?.resolve(this.project));
+      const constantValue = async (name: string): Promise<string | number> =>
+        await this.project.checker.getConstantValue(await memDecls.get(name)?.resolve(this.project));
 
       const nonDeprecatedValues = new Set(
-        (type.members ?? []).filter((m) => !spec.isDeprecated(m)).map((m) => constantValue(m.name)),
+        await mapInOrder(
+          (type.members ?? []).filter((m) => !spec.isDeprecated(m)),
+          async (m) => constantValue(m.name),
+        ),
       );
       const deprecatedMembers = (type.members ?? []).filter(spec.isDeprecated);
 
       for (const member of deprecatedMembers) {
-        const value = constantValue(member.name);
+        const value = await constantValue(member.name);
         if (nonDeprecatedValues.has(value)) {
           // Collission with non-deprecated enum member
           continue;

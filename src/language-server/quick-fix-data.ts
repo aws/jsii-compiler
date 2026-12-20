@@ -29,7 +29,7 @@ export interface FixContext {
 }
 
 /** The fixes of each code that has some. */
-const FIXES: Record<number, (context: FixContext) => FixData[]> = {
+const FIXES: Record<number, (context: FixContext) => FixData[] | Promise<FixData[]>> = {
   1000: removeConstOfEnum,
   7001: removeStructMarker,
   3000: exportHiddenType,
@@ -48,7 +48,7 @@ const FIXES: Record<number, (context: FixContext) => FixData[]> = {
  * The data of the quick fixes of a diagnostic that was not suppressed and points at a node, if it has any: where
  * `@jsii suppress` goes for a warning, and the fixes of its code.
  */
-export function quickFixData(context: Omit<FixContext, 'text'>): JsiiItemData | undefined {
+export async function quickFixData(context: Omit<FixContext, 'text'>): Promise<JsiiItemData | undefined> {
   const { diagnostic, node } = context;
   const file = diagnostic.file;
   if (node == null || file == null || node.getSourceFile?.()?.fileName !== file.fileName) {
@@ -59,7 +59,7 @@ export function quickFixData(context: Omit<FixContext, 'text'>): JsiiItemData | 
   const declarationStart = declaration != null ? positionAt(file.text, startOf(declaration)) : undefined;
   let fixes: FixData[] = [];
   try {
-    fixes = FIXES[diagnostic.jsiiCode]?.({ ...context, text: file.text }) ?? [];
+    fixes = (await FIXES[diagnostic.jsiiCode]?.({ ...context, text: file.text })) ?? [];
   } catch {
     // A fix that cannot be made, such as when TypeScript's process is gone, is left out.
   }
@@ -200,10 +200,10 @@ function removeStructMarker({ diagnostic, node, text }: FixContext): FixData[] {
  * project without `export` and without `@internal`. In a file that the entry point does not export, the type stays
  * unexported from the package, and the item stays too.
  */
-function exportHiddenType({ node, ts, project, projectRoot }: FixContext): FixData[] {
+async function exportHiddenType({ node, ts, project, projectRoot }: FixContext): Promise<FixData[]> {
   const { SyntaxKind } = ts;
-  const symbol = project.checker.getSymbolAtLocation(node.typeName ?? node);
-  const declaration = symbol?.declarations?.[0]?.resolve(project);
+  const symbol = await project.checker.getSymbolAtLocation(node.typeName ?? node);
+  const declaration = await symbol?.declarations?.[0]?.resolve(project);
   const sourceFile = declaration?.getSourceFile();
   const fileName: string | undefined = sourceFile?.fileName;
   const exportable = [

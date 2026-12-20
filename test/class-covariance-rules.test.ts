@@ -17,7 +17,7 @@ const TYPES = `
   export class Other {}
 `;
 
-function overrideReturning(superType: string, subType: string) {
+async function overrideReturning(superType: string, subType: string) {
   return compileJsiiForErrors(`
     ${TYPES}
     export class A { public m(): ${superType} { return undefined as any; } }
@@ -25,7 +25,7 @@ function overrideReturning(superType: string, subType: string) {
   `);
 }
 
-function overrideProperty(superType: string, subType: string) {
+async function overrideProperty(superType: string, subType: string) {
   return compileJsiiForErrors(`
     ${TYPES}
     export class A { public readonly p: ${superType} = undefined as any; }
@@ -40,14 +40,14 @@ describe('allowed', () => {
     ['an array of a subclass', 'Sup[]', 'Sub[]'],
     ['an interface that extends it', 'IBase', 'IDerived'],
     ['a class that implements the interface', 'IBase', 'Sub'],
-  ])('overriding with %s', (_, superType, subType) => {
-    expect(overrideReturning(superType, subType)).toEqual([]);
-    expect(overrideProperty(superType, subType)).toEqual([]);
+  ])('overriding with %s', async (_, superType, subType) => {
+    expect(await overrideReturning(superType, subType)).toEqual([]);
+    expect(await overrideProperty(superType, subType)).toEqual([]);
   });
 
-  test('overriding with a class that implements the interface through its base class', () => {
+  test('overriding with a class that implements the interface through its base class', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface IBase {}
         export class Mid implements IBase {}
         export class Leaf extends Mid {}
@@ -57,9 +57,9 @@ describe('allowed', () => {
     ).toEqual([]);
   });
 
-  test('overriding with a class that implements an interface that extends the interface', () => {
+  test('overriding with a class that implements an interface that extends the interface', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface IA {}
         export interface IB extends IA {}
         export interface IC extends IB {}
@@ -72,9 +72,9 @@ describe('allowed', () => {
 });
 
 describe('allowed, with other differences', () => {
-  test('overriding an optional return value with a required one of the same type', () => {
+  test('overriding an optional return value with a required one of the same type', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export class Sup {}
         export class A { public m(): Sup | undefined { return undefined; } }
         export class B extends A { public m(): Sup { return new Sup(); } }
@@ -82,9 +82,9 @@ describe('allowed, with other differences', () => {
     ).toEqual([]);
   });
 
-  test('overriding an interface with a class that implements it directly', () => {
+  test('overriding an interface with a class that implements it directly', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface IBase {}
         export class Impl implements IBase {}
         export class A { public m(): IBase { return new Impl(); } }
@@ -93,9 +93,9 @@ describe('allowed, with other differences', () => {
     ).toEqual([]);
   });
 
-  test('overriding an interface with an interface that extends it through another interface', () => {
+  test('overriding an interface with an interface that extends it through another interface', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface IA {}
         export interface IB extends IA {}
         export interface IC extends IB {}
@@ -108,9 +108,9 @@ describe('allowed, with other differences', () => {
 });
 
 describe('not allowed, although TypeScript allows it (it compares the shape of types)', () => {
-  test('a required property in place of an optional one', () => {
+  test('a required property in place of an optional one', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export class Sup {}
         export class A { public readonly p?: Sup; }
         export class B extends A { public readonly p: Sup = new Sup(); }
@@ -118,9 +118,9 @@ describe('not allowed, although TypeScript allows it (it compares the shape of t
     ).toEqual(['"testpkg.B#p" turns required when overriding testpkg.A. Make it optional']);
   });
 
-  test('an interface that does not extend the interface it is compared to', () => {
+  test('an interface that does not extend the interface it is compared to', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface IA {}
         export interface IB {}
         export class A { public m(): IA { return undefined as any; } }
@@ -131,9 +131,9 @@ describe('not allowed, although TypeScript allows it (it compares the shape of t
     ]);
   });
 
-  test('an interface that extends another interface than the one it is compared to', () => {
+  test('an interface that extends another interface than the one it is compared to', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface IX {}
         export interface IA {}
         export interface IB extends IX {}
@@ -145,9 +145,9 @@ describe('not allowed, although TypeScript allows it (it compares the shape of t
     ]);
   });
 
-  test('an intersection in place of an interface, which is also not allowed as a return type', () => {
+  test('an intersection in place of an interface, which is also not allowed as a return type', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface IA { readonly a: string; }
         export interface IB { readonly b: string; }
         export class A { public m(): IA { return undefined as any; } }
@@ -158,9 +158,9 @@ describe('not allowed, although TypeScript allows it (it compares the shape of t
     ]);
   });
 
-  test('an array in place of a class without members', () => {
+  test('an array in place of a class without members', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export class Sup {}
         export class A { public m(): Sup { return undefined as any; } }
         export class B extends A { public m(): Sup[] { return undefined as any; } }
@@ -170,9 +170,9 @@ describe('not allowed, although TypeScript allows it (it compares the shape of t
     ]);
   });
 
-  test('an interface instead of a class', () => {
+  test('an interface instead of a class', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export class Klass {}
         export interface IKlass {}
         export class A { public m(): Klass { return undefined as any; } }
@@ -183,9 +183,9 @@ describe('not allowed, although TypeScript allows it (it compares the shape of t
     ]);
   });
 
-  test('a class that implements an interface that does not extend the interface it is compared to', () => {
+  test('a class that implements an interface that does not extend the interface it is compared to', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export interface IA {}
         export interface IB {}
         export class Impl implements IB {}
@@ -199,10 +199,10 @@ describe('not allowed, although TypeScript allows it (it compares the shape of t
 });
 
 describe('types from a dependency', () => {
-  function overrideWithForeignTypes(subType: string) {
-    return TestWorkspace.withWorkspace((ws) => {
+  async function overrideWithForeignTypes(subType: string) {
+    return TestWorkspace.withWorkspace(async (ws) => {
       ws.addDependency(
-        compileJsiiForTest('export class ForeignBase {} export class ForeignDerived extends ForeignBase {}', {
+        await compileJsiiForTest('export class ForeignBase {} export class ForeignDerived extends ForeignBase {}', {
           packageJson: { name: 'dependency' },
         }),
       );
@@ -222,22 +222,22 @@ describe('types from a dependency', () => {
     });
   }
 
-  test('can be narrowed to a subclass', () => {
-    expect(overrideWithForeignTypes('ForeignDerived')).toEqual([]);
+  test('can be narrowed to a subclass', async () => {
+    expect(await overrideWithForeignTypes('ForeignDerived')).toEqual([]);
   });
 
-  test('cannot be changed to an unrelated class', () => {
-    expect(overrideWithForeignTypes('Other')).toEqual([
+  test('cannot be changed to an unrelated class', async () => {
+    expect(await overrideWithForeignTypes('Other')).toEqual([
       '"testpkg.B#m" changes the return type to "testpkg.Other" when overriding testpkg.A. Change it to "dependency.ForeignBase"',
     ]);
   });
 
   // The assembly of the dependency is edited so that a type is missing from it, as with a dependency that is installed
   // in another version than the one it was compiled against.
-  function withTypeMissingFromDependency(missing: string, source: string) {
-    return TestWorkspace.withWorkspace((ws) => {
+  async function withTypeMissingFromDependency(missing: string, source: string) {
+    return TestWorkspace.withWorkspace(async (ws) => {
       ws.addDependency(
-        compileJsiiForTest(
+        await compileJsiiForTest(
           'export interface IA { readonly a?: string; }\nexport class ForeignBase {}\nexport class ForeignDerived extends ForeignBase {}',
           { packageJson: { name: 'dependency' } },
         ),
@@ -253,8 +253,8 @@ describe('types from a dependency', () => {
     });
   }
 
-  test('that the assembly of the dependency does not have are reported, not compared', () => {
-    const errors = withTypeMissingFromDependency(
+  test('that the assembly of the dependency does not have are reported, not compared', async () => {
+    const errors = await withTypeMissingFromDependency(
       'IA',
       `
         import { IA } from 'dependency';
@@ -268,9 +268,9 @@ describe('types from a dependency', () => {
     expect(errors).not.toContainEqual(expect.stringContaining('changes the return type'));
   });
 
-  test('cannot be changed to a class whose bases the assembly of the dependency does not have', () => {
+  test('cannot be changed to a class whose bases the assembly of the dependency does not have', async () => {
     expect(
-      withTypeMissingFromDependency(
+      await withTypeMissingFromDependency(
         'ForeignBase',
         `
           import { ForeignDerived } from 'dependency';
@@ -286,48 +286,48 @@ describe('types from a dependency', () => {
 });
 
 describe('not allowed', () => {
-  test('returning a value where the overridden method returns nothing', () => {
-    expect(overrideReturning('void', 'string')).toEqual([
+  test('returning a value where the overridden method returns nothing', async () => {
+    expect(await overrideReturning('void', 'string')).toEqual([
       '"testpkg.B#m" changes the return type to "string" when overriding testpkg.A. Change it to "void"',
     ]);
   });
 
-  test('an array of an unrelated class', () => {
-    expect(overrideReturning('Sup[]', 'Other[]')).toEqual([
+  test('an array of an unrelated class', async () => {
+    expect(await overrideReturning('Sup[]', 'Other[]')).toEqual([
       '"testpkg.B#m" changes the return type to "array<testpkg.Other>" when overriding testpkg.A. Change it to "array<testpkg.Sup>"',
     ]);
   });
 
-  test('a map of a subclass', () => {
-    expect(overrideReturning('Record<string, Sup>', 'Record<string, Sub>')).toEqual([
+  test('a map of a subclass', async () => {
+    expect(await overrideReturning('Record<string, Sup>', 'Record<string, Sub>')).toEqual([
       '"testpkg.B#m" changes the return type to "map<testpkg.Sub>" when overriding testpkg.A. Change it to "map<testpkg.Sup>"',
     ]);
   });
 
-  test('a narrower union', () => {
-    expect(overrideReturning('Sup | string', 'Sup')).toEqual([
+  test('a narrower union', async () => {
+    expect(await overrideReturning('Sup | string', 'Sup')).toEqual([
       '"testpkg.B#m" changes the return type to "testpkg.Sup" when overriding testpkg.A. Change it to "string | testpkg.Sup"',
     ]);
-    expect(overrideProperty('Sup | string', 'Sup')).toEqual([
+    expect(await overrideProperty('Sup | string', 'Sup')).toEqual([
       '"testpkg.B#p" changes the property type to "testpkg.Sup" when overriding testpkg.A. Change it to "string | testpkg.Sup"',
     ]);
   });
 
-  test('a different primitive', () => {
-    expect(overrideReturning('string | number', 'string')).toEqual([
+  test('a different primitive', async () => {
+    expect(await overrideReturning('string | number', 'string')).toEqual([
       '"testpkg.B#m" changes the return type to "string" when overriding testpkg.A. Change it to "number | string"',
     ]);
   });
 
-  test('an unrelated class instead of an interface', () => {
-    expect(overrideReturning('IBase', 'Other')).toEqual([
+  test('an unrelated class instead of an interface', async () => {
+    expect(await overrideReturning('IBase', 'Other')).toEqual([
       '"testpkg.B#m" changes the return type to "testpkg.Other" when overriding testpkg.A. Change it to "testpkg.IBase"',
     ]);
   });
 
-  test('a class that does not extend the overridden class, even when it has the same shape', () => {
+  test('a class that does not extend the overridden class, even when it has the same shape', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export class X {}
         export class Y {}
         export class A { public m(): X { return new X(); } }
@@ -348,8 +348,8 @@ describe('re-declaring an interface member (JSII5015)', () => {
     ['a different return type', 'm(): string[]', 'm(): number[]'],
     ['a different parameter type', 'm(x: string): void', 'm(x: number): void'],
     ['a different map type', 'm(): Record<string, string>', 'm(): Record<string, number>'],
-  ])('is reported for %s', (_, inherited, redeclared) => {
-    const errors = compileJsiiForErrors(`
+  ])('is reported for %s', async (_, inherited, redeclared) => {
+    const errors = await compileJsiiForErrors(`
       export interface IA { ${inherited}; }
       export interface IB extends IA { ${redeclared}; }
     `);
@@ -359,9 +359,9 @@ describe('re-declaring an interface member (JSII5015)', () => {
 });
 
 describe('static members and nested types', () => {
-  test('an enum can share its name with a namespace of nested types', () => {
+  test('an enum can share its name with a namespace of nested types', async () => {
     expect(
-      compileJsiiForErrors(`
+      await compileJsiiForErrors(`
         export enum Color { RED, GREEN }
         export namespace Color { export class Red {} }
       `),

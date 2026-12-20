@@ -4,8 +4,8 @@ import { compileJsiiForErrors } from './compiler-helpers';
 
 describe('Covariant overrides in classes are allowed', () => {
   describe('Class properties can be narrowed (covariant)', () => {
-    test('direct subclass property override', () => {
-      const result = compileJsiiForTest(`
+    test('direct subclass property override', async () => {
+      const result = await compileJsiiForTest(`
         export class Superclass {}
         export class Subclass extends Superclass {}
 
@@ -39,8 +39,8 @@ describe('Covariant overrides in classes are allowed', () => {
       );
     });
 
-    test('multi-level inheritance property override', () => {
-      const result = compileJsiiForTest(`
+    test('multi-level inheritance property override', async () => {
+      const result = await compileJsiiForTest(`
         export class Superclass {}
         export class Subclass extends Superclass {}
         export class SubSubclass extends Subclass {}
@@ -75,8 +75,8 @@ describe('Covariant overrides in classes are allowed', () => {
   });
 
   describe('Method return types can be narrowed (covariant)', () => {
-    test('method return type override', () => {
-      const result = compileJsiiForTest(`
+    test('method return type override', async () => {
+      const result = await compileJsiiForTest(`
         export class Superclass {}
         export class Subclass extends Superclass {}
 
@@ -109,9 +109,9 @@ describe('Covariant overrides in classes are allowed', () => {
   });
 
   describe('Interface implementation cannot be covariant', () => {
-    test('property implementation with narrower type', () => {
+    test('property implementation with narrower type', async () => {
       expect(
-        compileJsiiForErrors(`
+        await compileJsiiForErrors(`
         export class Superclass {}
         export class Subclass extends Superclass {}
 
@@ -128,9 +128,9 @@ describe('Covariant overrides in classes are allowed', () => {
       );
     });
 
-    test('method implementation with narrower return type', () => {
+    test('method implementation with narrower return type', async () => {
       expect(
-        compileJsiiForErrors(`
+        await compileJsiiForErrors(`
         export class Superclass {}
         export class Subclass extends Superclass {}
 
@@ -151,9 +151,9 @@ describe('Covariant overrides in classes are allowed', () => {
   });
 
   describe('Static members cannot be covariant', () => {
-    test('static properties must have exact same type', () => {
+    test('static properties must have exact same type', async () => {
       expect(
-        compileJsiiForErrors(`
+        await compileJsiiForErrors(`
           export class Superclass {}
           export class Subclass extends Superclass {}
 
@@ -170,9 +170,9 @@ describe('Covariant overrides in classes are allowed', () => {
       );
     });
 
-    test('static methods must have exact same return type', () => {
+    test('static methods must have exact same return type', async () => {
       expect(
-        compileJsiiForErrors(`
+        await compileJsiiForErrors(`
           export class Superclass {}
           export class Subclass extends Superclass {}
 
@@ -195,9 +195,9 @@ describe('Covariant overrides in classes are allowed', () => {
   });
 
   describe('Parameter types cannot be contravariant', () => {
-    test('method parameters cannot widen types in overrides', () => {
+    test('method parameters cannot widen types in overrides', async () => {
       expect(
-        compileJsiiForErrors(`
+        await compileJsiiForErrors(`
           export class Superclass {}
           export class Subclass extends Superclass {}
 
@@ -216,9 +216,9 @@ describe('Covariant overrides in classes are allowed', () => {
       );
     });
 
-    test('method parameters cannot widen types in implementations', () => {
+    test('method parameters cannot widen types in implementations', async () => {
       expect(
-        compileJsiiForErrors(`
+        await compileJsiiForErrors(`
           export class Superclass {}
           export class Subclass extends Superclass {}
 
@@ -240,8 +240,8 @@ describe('Covariant overrides in classes are allowed', () => {
 
   describe('Covariant overrides in collections', () => {
     describe('Lists support covariant overrides', () => {
-      test('property with list type can be narrowed', () => {
-        const result = compileJsiiForTest(`
+      test('property with list type can be narrowed', async () => {
+        const result = await compileJsiiForTest(`
           export class Superclass {}
           export class Subclass extends Superclass {}
 
@@ -273,8 +273,8 @@ describe('Covariant overrides in classes are allowed', () => {
         );
       });
 
-      test('method return with list type can be narrowed', () => {
-        const result = compileJsiiForTest(`
+      test('method return with list type can be narrowed', async () => {
+        const result = await compileJsiiForTest(`
           export class Superclass {}
           export class Subclass extends Superclass {}
 
@@ -314,9 +314,9 @@ describe('Covariant overrides in classes are allowed', () => {
     });
 
     describe('Record mappings do not support covariant overrides', () => {
-      test('property with Record<string, T> type cannot be narrowed', () => {
+      test('property with Record<string, T> type cannot be narrowed', async () => {
         expect(
-          compileJsiiForErrors(`
+          await compileJsiiForErrors(`
             export class Superclass {}
             export class Subclass extends Superclass {}
 
@@ -333,9 +333,9 @@ describe('Covariant overrides in classes are allowed', () => {
         );
       });
 
-      test('method return with Record<string, T> type cannot be narrowed', () => {
+      test('method return with Record<string, T> type cannot be narrowed', async () => {
         expect(
-          compileJsiiForErrors(`
+          await compileJsiiForErrors(`
             export class Superclass {}
             export class Subclass extends Superclass {}
 

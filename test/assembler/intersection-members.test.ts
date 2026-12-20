@@ -99,30 +99,30 @@ describe('JSII1011 typescript-restriction/intersection-member-different', () => 
       b: 'member(): string',
       reasons: ['async', 'not async'],
     },
-  ])('is reported when the types disagree on $what', ({ a, b, reasons: [reasonA, reasonB] }) => {
-    expect(compileIntersection(a, b)).toEqual([
+  ])('is reported when the types disagree on $what', async ({ a, b, reasons: [reasonA, reasonB] }) => {
+    expect(await compileIntersection(a, b)).toEqual([
       `JSII1011: Member member is different between types in a type intersection: IA (${reasonA}) and IB (${reasonB})`,
     ]);
   });
 
-  test('is not reported for members that only one of the types declares', () => {
+  test('is not reported for members that only one of the types declares', async () => {
     expect(
-      compileIntersection('readonly prop: string; method(): void', 'readonly other: string; other2(): void'),
+      await compileIntersection('readonly prop: string; method(): void', 'readonly other: string; other2(): void'),
     ).toEqual([]);
   });
 
-  test('is not reported for a parameter that is an intersection, declared identically', () => {
-    expect(compileIntersection('member(x: IX & IY): void', 'member(x: IX & IY): void')).toEqual([]);
+  test('is not reported for a parameter that is an intersection, declared identically', async () => {
+    expect(await compileIntersection('member(x: IX & IY): void', 'member(x: IX & IY): void')).toEqual([]);
   });
 
-  test('is not reported for members declared identically', () => {
-    expect(compileIntersection('method(x?: string): number', 'method(x?: string): number')).toEqual([]);
+  test('is not reported for members declared identically', async () => {
+    expect(await compileIntersection('method(x?: string): number', 'method(x?: string): number')).toEqual([]);
   });
 
   test.each(['string[]', 'Record<string, string>', 'string | number', 'Other', 'Other[]', 'Array<string | Other>'])(
     'is not reported for a property of type %s declared identically',
-    (type) => {
-      expect(compileIntersection(`readonly member: ${type}`, `readonly member: ${type}`)).toEqual([]);
+    async (type) => {
+      expect(await compileIntersection(`readonly member: ${type}`, `readonly member: ${type}`)).toEqual([]);
     },
   );
 });
@@ -130,7 +130,7 @@ describe('JSII1011 typescript-restriction/intersection-member-different', () => 
 /**
  * Compiles two behavioral interfaces with the given members and a method that accepts their intersection.
  */
-function compileIntersection(membersOfA: string, membersOfB: string): string[] {
+async function compileIntersection(membersOfA: string, membersOfB: string): Promise<string[]> {
   return compileForDiagnostics(`
     export class Other {}
     export interface IX { readonly x: string }

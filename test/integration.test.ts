@@ -19,11 +19,11 @@ afterAll(async () => {
 // Note: Tests will run in this order, which is required for the v1
 // compatibility test to succeed...
 
-test('integration test', () => {
-  const calcBaseOfBaseRoot = compile(lock!, '@scope/jsii-calc-base-of-base', false);
-  const calcBaseRoot = compile(lock!, '@scope/jsii-calc-base', true);
-  const calcLibRoot = compile(lock!, '@scope/jsii-calc-lib', true, 'deprecated-to-strip.txt');
-  const calcRoot = compile(lock!, 'jsii-calc', true);
+test('integration test', async () => {
+  const calcBaseOfBaseRoot = await compile(lock!, '@scope/jsii-calc-base-of-base', false);
+  const calcBaseRoot = await compile(lock!, '@scope/jsii-calc-base', true);
+  const calcLibRoot = await compile(lock!, '@scope/jsii-calc-lib', true, 'deprecated-to-strip.txt');
+  const calcRoot = await compile(lock!, 'jsii-calc', true);
 
   expect(loadAssemblyFromPath(calcBaseOfBaseRoot)).toMatchSnapshot(
     { ...DEFAULT_MATCHER },

@@ -2,8 +2,8 @@ import { compileJsiiForTest, JsiiDiagnostic, sourceToAssemblyHelper } from '../s
 import { compileJsiiForErrors } from './compiler-helpers';
 
 /** The types of the assembly of `source`, and its jsii diagnostics that are about the source. */
-function compile(source: string) {
-  const result = compileJsiiForTest(source, { captureDiagnostics: true });
+async function compile(source: string) {
+  const result = await compileJsiiForTest(source, { captureDiagnostics: true });
   // JSII0001 to JSII0003 are about the package.json and README.md of the test package.
   const diagnostics = result.diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic).filter((d) => d.jsiiCode > 3);
   return { types: result.type === 'success' ? result.assembly.types ?? {} : undefined, diagnostics };
@@ -14,8 +14,8 @@ function textAt(source: string, diagnostic: JsiiDiagnostic): string {
   return source.slice(diagnostic.start, diagnostic.start! + diagnostic.length!);
 }
 
-test('non-directive tags', () => {
-  const { types, diagnostics } = compile(
+test('non-directive tags', async () => {
+  const { types, diagnostics } = await compile(
     'export class Internal { /** @param param some parameter */ public constructor(public readonly param: unknown) {} }',
   );
 
@@ -24,15 +24,15 @@ test('non-directive tags', () => {
 });
 
 describe('@internal', () => {
-  test('set on declaration', () => {
-    const { types, diagnostics } = compile('/** @internal */ export class Internal { public constructor() {} }');
+  test('set on declaration', async () => {
+    const { types, diagnostics } = await compile('/** @internal */ export class Internal { public constructor() {} }');
 
     expect(diagnostics).toEqual([]);
     expect(types).toEqual({});
   });
 
-  test('next to @jsii ignore', () => {
-    const { types, diagnostics } = compile(
+  test('next to @jsii ignore', async () => {
+    const { types, diagnostics } = await compile(
       'export class Foo {\n  /**\n   * @jsii ignore\n   * @internal\n   */\n  public x(): void {}\n}',
     );
 
@@ -42,9 +42,9 @@ describe('@internal', () => {
 });
 
 describe('@jsii', () => {
-  test('without content', () => {
+  test('without content', async () => {
     const source = '/** @jsii */ export class Internal { public constructor() {} }';
-    const { types, diagnostics } = compile(source);
+    const { types, diagnostics } = await compile(source);
 
     expect(diagnostics.map((d) => [d.jsiiCode, d.messageText])).toEqual([
       [2000, 'Missing argument to @jsii directive. Refer to the jsii compiler documentation for more information.'],
@@ -53,9 +53,9 @@ describe('@jsii', () => {
     expect(Object.keys(types!)).toEqual(['testpkg.Internal']);
   });
 
-  test('with unknown directive', () => {
+  test('with unknown directive', async () => {
     const source = '/** @jsii absolutely-not-a-directive */ export class Internal { public constructor() {} }';
-    const { types, diagnostics } = compile(source);
+    const { types, diagnostics } = await compile(source);
 
     expect(diagnostics.map((d) => [d.jsiiCode, d.messageText])).toEqual([
       [
@@ -67,48 +67,50 @@ describe('@jsii', () => {
     expect(Object.keys(types!)).toEqual(['testpkg.Internal']);
   });
 
-  test('one known, one unknown directive', () => {
+  test('one known, one unknown directive', async () => {
     const source = `/**
        * @jsii absolutely-not-a-directive
        * @jsii ignore
        */
       export class Ignored { public constructor() {} }`;
-    const { types, diagnostics } = compile(source);
+    const { types, diagnostics } = await compile(source);
 
     expect(diagnostics.map((d) => d.jsiiCode)).toEqual([2999]);
     expect(textAt(source, diagnostics[0])).toBe('@jsii absolutely-not-a-directive');
     expect(types).toEqual({});
   });
 
-  test('one known, one unknown directive in multi-line style', () => {
+  test('one known, one unknown directive in multi-line style', async () => {
     const source = `/**
        * @jsii absolutely-not-a-directive
        *       ignore
        */
       export class Ignored { public constructor() {} }`;
-    const { types, diagnostics } = compile(source);
+    const { types, diagnostics } = await compile(source);
 
     expect(diagnostics.map((d) => d.jsiiCode)).toEqual([2999]);
     expect(textAt(source, diagnostics[0])).toBe('@jsii absolutely-not-a-directive\n       *       ignore');
     expect(types).toEqual({});
   });
 
-  test('ignore declaration', () => {
-    const { types, diagnostics } = compile('/** @jsii ignore */ export class Ignored { public constructor() {} }');
+  test('ignore declaration', async () => {
+    const { types, diagnostics } = await compile(
+      '/** @jsii ignore */ export class Ignored { public constructor() {} }',
+    );
 
     expect(diagnostics).toEqual([]);
     expect(types).toEqual({});
   });
 
-  test('ignore declaration on index signature', () => {
+  test('ignore declaration on index signature', async () => {
     const source = (directive: string) => `export class Ignored {
         public constructor() {}
         ${directive}
         [key: string]: unknown;
       }`;
 
-    expect(compile(source('')).diagnostics.map((d) => d.jsiiCode)).toEqual([1999]);
-    const { types, diagnostics } = compile(source('/** @jsii ignore */'));
+    expect((await compile(source(''))).diagnostics.map((d) => d.jsiiCode)).toEqual([1999]);
+    const { types, diagnostics } = await compile(source('/** @jsii ignore */'));
     expect(diagnostics).toEqual([]);
     expect(Object.keys(types!)).toEqual(['testpkg.Ignored']);
   });
@@ -117,8 +119,8 @@ describe('@jsii', () => {
 });
 
 describe('@jsii ignore', () => {
-  test('without an ignore directive, extending a mapped type emits JSII3004', () => {
-    const errors = compileJsiiForErrors(`
+  test('without an ignore directive, extending a mapped type emits JSII3004', async () => {
+    const errors = await compileJsiiForErrors(`
       export interface Base {
         readonly foo: string;
       }
@@ -129,8 +131,8 @@ describe('@jsii ignore', () => {
     expect(errors).toEqual([expect.stringMatching(/Illegal extends clause.*MappedType/)]);
   });
 
-  test('an interface extending a mapped type does not emit an error when ignored', () => {
-    const errors = compileJsiiForErrors(`
+  test('an interface extending a mapped type does not emit an error when ignored', async () => {
+    const errors = await compileJsiiForErrors(`
       export interface Base {
         readonly foo: string;
       }
@@ -143,8 +145,8 @@ describe('@jsii ignore', () => {
     expect(errors).toEqual([]);
   });
 
-  test('a class extending a mapped type does not emit an error when ignored', () => {
-    const errors = compileJsiiForErrors(`
+  test('a class extending a mapped type does not emit an error when ignored', async () => {
+    const errors = await compileJsiiForErrors(`
       export interface Base {
         readonly foo: string;
         readonly bar: string;
@@ -158,8 +160,8 @@ describe('@jsii ignore', () => {
     expect(errors).toEqual([]);
   });
 
-  test('an ignored interface is excluded from the assembly', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('an ignored interface is excluded from the assembly', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       export interface Base {
         readonly foo: string;
       }
@@ -176,8 +178,8 @@ describe('@jsii ignore', () => {
     expect(assembly.types!['testpkg.Base']).toBeDefined();
   });
 
-  test('an ignored class is excluded from the assembly', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('an ignored class is excluded from the assembly', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       export interface Base {
         readonly foo: string;
         readonly bar: string;
@@ -193,8 +195,8 @@ describe('@jsii ignore', () => {
     expect(assembly.types!['testpkg.Base']).toBeDefined();
   });
 
-  test('an ignored member is excluded from its type', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('an ignored member is excluded from its type', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       export class Thing {
         public readonly visible: string = 'x';
 
@@ -209,8 +211,8 @@ describe('@jsii ignore', () => {
     expect(names).not.toContain('hidden');
   });
 
-  test('an ignored type is effectively private and cannot be exposed on the public API', () => {
-    const errors = compileJsiiForErrors(`
+  test('an ignored type is effectively private and cannot be exposed on the public API', async () => {
+    const errors = await compileJsiiForErrors(`
       /** @jsii ignore */
       export interface Hidden {
         readonly foo: string;
@@ -230,8 +232,8 @@ describe('@jsii ignore', () => {
 
   // The directive is honored on any exported declaration, not just classes and
   // interfaces. An ignored enum is dropped from the assembly entirely.
-  test('an ignored enum is excluded from the assembly', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('an ignored enum is excluded from the assembly', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       /** @jsii ignore */
       export enum Hidden {
         A,
@@ -250,8 +252,8 @@ describe('@jsii ignore', () => {
 
   // Ignoring a namespace (submodule) ignores everything nested within it, since
   // jsii never descends into an ignored declaration.
-  test('an ignored namespace excludes all of its nested declarations', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('an ignored namespace excludes all of its nested declarations', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       /** @jsii ignore */
       export namespace hidden {
         export interface Inner {
@@ -271,8 +273,8 @@ describe('@jsii ignore', () => {
   // A symbol is only ignored when *every* one of its (merged) declarations is
   // marked. This keeps emission consistent with reference resolution: a type
   // with one un-ignored declaration is still part of the public API.
-  test('a merged declaration is kept when only some declarations are ignored', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('a merged declaration is kept when only some declarations are ignored', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       /** @jsii ignore */
       export interface Merged {
         readonly a: string;
@@ -285,8 +287,8 @@ describe('@jsii ignore', () => {
     expect(assembly.types!['testpkg.Merged']).toBeDefined();
   });
 
-  test('a merged declaration is excluded only when every declaration is ignored', () => {
-    const assembly = sourceToAssemblyHelper(`
+  test('a merged declaration is excluded only when every declaration is ignored', async () => {
+    const assembly = await sourceToAssemblyHelper(`
       /** @jsii ignore */
       export interface Merged {
         readonly a: string;

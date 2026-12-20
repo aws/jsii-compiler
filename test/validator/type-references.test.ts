@@ -9,17 +9,17 @@ import { compileJsiiForDiagnostics } from '../compiler-helpers';
 describe('JSII9001 type not found in the corresponding assembly', () => {
   // The assembler resolves types of a submodule from the submodules the dependency declares, without looking at the
   // dependency's types. So when the .jsii file lists the submodule but not the type, only the validator notices.
-  test('is reported when a dependency declares a submodule, but not the type that is used from it', () =>
-    TestWorkspace.withWorkspace((ws) => {
+  test('is reported when a dependency declares a submodule, but not the type that is used from it', async () =>
+    TestWorkspace.withWorkspace(async (ws) => {
       ws.addDependency(
-        compileJsiiForTest(
+        await compileJsiiForTest(
           { 'index.ts': 'export * as sub from "./sub"', 'sub.ts': 'export class Foreign {}' },
           { packageJson: { name: 'dependency' } },
         ),
       );
       removeType(ws.dependencyDir('dependency'), 'dependency.sub.Foreign');
 
-      const diagnostics = compileJsiiForDiagnostics(
+      const diagnostics = await compileJsiiForDiagnostics(
         `
         import { sub } from 'dependency';
         export class Klass {
@@ -41,10 +41,10 @@ describe('JSII9001 type not found in the corresponding assembly', () => {
       ).toEqual([{ code: 9001, message: 'Type not found in the corresponding assembly: "dependency.sub.Foreign"' }]);
     }));
 
-  test('is reported when the assembly of the dependency has no types at all', () =>
-    TestWorkspace.withWorkspace((ws) => {
+  test('is reported when the assembly of the dependency has no types at all', async () =>
+    TestWorkspace.withWorkspace(async (ws) => {
       ws.addDependency(
-        compileJsiiForTest(
+        await compileJsiiForTest(
           { 'index.ts': 'export * as sub from "./sub"', 'sub.ts': 'export class Foreign {}' },
           { packageJson: { name: 'dependency' } },
         ),
@@ -52,7 +52,7 @@ describe('JSII9001 type not found in the corresponding assembly', () => {
       // "types" is optional in the assembly schema.
       editAssembly(ws.dependencyDir('dependency'), (assembly) => delete assembly.types);
 
-      const diagnostics = compileJsiiForDiagnostics(
+      const diagnostics = await compileJsiiForDiagnostics(
         `
         import { sub } from 'dependency';
         export class Klass {

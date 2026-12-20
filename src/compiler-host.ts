@@ -20,6 +20,7 @@
 import * as nodeModule from 'node:module';
 import * as path from 'node:path';
 import * as semver from 'semver';
+import { PipeTransport } from './pipe-transport';
 
 /** Minimum TypeScript version that ships the `sync` programmatic API. */
 export const TS7_MIN_VERSION = '7.1.0-0';
@@ -32,6 +33,8 @@ export const TS7_MIN_VERSION = '7.1.0-0';
 export interface TypeScriptApi {
   /* eslint-disable @typescript-eslint/naming-convention */
   readonly API: any;
+  /** The `API` of the async client, which the build uses: it keeps many requests in flight. */
+  readonly AsyncAPI: any;
   readonly SymbolFlags: any;
   readonly TypeFlags: any;
   readonly SyntaxKind: any;
@@ -111,11 +114,13 @@ export function loadTypeScriptApi(): TypeScriptApi {
 
   const nativeRequire = nodeCreateRequire(__filename);
   let apiModule: any;
+  let asyncApiModule: any;
   let astModule: any;
   let factoryModule: any;
   let protoModule: any;
   try {
     apiModule = nativeRequire('#typescript/sync');
+    asyncApiModule = nativeRequire('#typescript/async');
     astModule = nativeRequire('#typescript/ast');
     factoryModule = nativeRequire('#typescript/ast/factory');
     protoModule = nativeRequire('#typescript/proto');
@@ -129,6 +134,7 @@ export function loadTypeScriptApi(): TypeScriptApi {
 
   cached = {
     API: apiModule.API,
+    AsyncAPI: asyncApiModule.API,
     SymbolFlags: apiModule.SymbolFlags,
     TypeFlags: apiModule.TypeFlags,
     SyntaxKind: astModule.SyntaxKind,
@@ -168,15 +174,15 @@ export class CompilerHost {
    * Open an API session against `projectRoot`/`tsconfig.json` and return a host
    * bound to the resulting program + checker.
    */
-  public static open(projectRoot: string, tsconfigFileName = 'tsconfig.json'): CompilerHost {
+  public static async open(projectRoot: string, tsconfigFileName = 'tsconfig.json'): Promise<CompilerHost> {
     const ts = loadTypeScriptApi();
     const tsconfigPath = path.join(projectRoot, tsconfigFileName);
 
     // collectTiming lets us report RPC request counts / bytes for perf work
     // (opt-in via JSII_TS7_TIMING; negligible overhead but off by default).
     const collectTiming = !!process.env.JSII_TS7_TIMING;
-    const api = new ts.API({ cwd: projectRoot, collectTiming });
-    const snapshot = api.createSnapshot({ openProjects: [tsconfigPath] });
+    const api = new ts.AsyncAPI({ transport: pipeTransport(ts.packageDir, projectRoot, collectTiming), collectTiming });
+    const snapshot = await api.createSnapshot({ openProjects: [tsconfigPath] });
 
     return new CompilerHost(ts, api, snapshot, tsconfigPath);
   }
@@ -199,16 +205,16 @@ export class CompilerHost {
    *
    * @internal for the jsii language server.
    */
-  public update(overlay: Readonly<Record<string, string>>, changed: readonly string[]): void {
+  public async update(overlay: Readonly<Record<string, string>>, changed: readonly string[]): Promise<void> {
     // A layer stays in every snapshot made from the one that has it. So the files on disk are kept in a snapshot of
     // their own, and the snapshot the project reads is that one with the current layer.
     // Without `ensurePrograms`, a new snapshot keeps the old program and does not read the changes.
     const previous = this.snapshot;
     const onDisk = changed.filter((file) => !Object.hasOwn(overlay, file));
     if (onDisk.length > 0) {
-      const base = this.diskSnapshot.update({ fileNotifications: { changed: onDisk }, ensurePrograms: true });
+      const base = await this.diskSnapshot.update({ fileNotifications: { changed: onDisk }, ensurePrograms: true });
       if (base !== this.diskSnapshot && this.diskSnapshot !== previous) {
-        this.diskSnapshot.dispose();
+        await this.diskSnapshot.dispose();
       }
       this.diskSnapshot = base;
     }
@@ -216,13 +222,13 @@ export class CompilerHost {
     this.snapshot =
       open.length === 0
         ? this.diskSnapshot
-        : this.diskSnapshot.update({
+        : await this.diskSnapshot.update({
             fileNotifications: { changed: open },
             fileSystem: { kind: 'layer', files: { ...overlay } },
             ensurePrograms: true,
           });
     if (previous !== this.snapshot && previous !== this.diskSnapshot) {
-      previous.dispose();
+      await previous.dispose();
     }
   }
 
@@ -231,16 +237,16 @@ export class CompilerHost {
    *
    * @internal for the jsii language server.
    */
-  public filesReferring(name: any): string[] {
+  public async filesReferring(name: any): Promise<string[]> {
     const project = this.snapshot.getConfiguredProject(this.tsconfigPath);
-    const entries: any[] = project.languageService.getReferencedSymbolsForNode(name, name.end - 1);
+    const entries: any[] = await project.languageService.getReferencedSymbolsForNode(name, name.end - 1);
     return entries.flatMap((entry) => entry.references.map((reference: any) => reference.path as string));
   }
 
   /** RPC timing info (requestCount/bytes) when JSII_TS7_TIMING is enabled. */
-  public getTimingInfo(): any {
+  public async getTimingInfo(): Promise<any> {
     try {
-      return this.api.getTimingInfo();
+      return await this.api.getTimingInfo();
     } catch {
       return undefined;
     }
@@ -262,19 +268,19 @@ export class CompilerHost {
   }
 
   /** Dispose the snapshot and close the API session / native process. */
-  public close(): void {
+  public async close(): Promise<void> {
     // Tolerate a channel that is already gone (e.g. the server process exited):
     // dispose/close can throw EPIPE, which must not mask the real result.
     try {
-      this.snapshot.dispose();
+      await this.snapshot.dispose();
       if (this.diskSnapshot !== this.snapshot) {
-        this.diskSnapshot.dispose();
+        await this.diskSnapshot.dispose();
       }
     } catch {
       /* ignore */
     }
     try {
-      this.api.close();
+      await this.api.close();
     } catch {
       /* ignore */
     }
@@ -289,8 +295,8 @@ export class CompilerHost {
  * call would return.
  */
 function withMemoizedTypeAtLocation(checker: any, api: any): any {
-  const types = new Map<string, any>();
-  const getTypeAtLocation = (node: any) => {
+  const types = new Map<string, Promise<any>>();
+  const getTypeAtLocation = async (node: any): Promise<any> => {
     if (Array.isArray(node)) {
       // An array of nodes is one request for the nodes not answered yet.
       if (node.some((n) => typeof n?.id !== 'string')) {
@@ -298,19 +304,25 @@ function withMemoizedTypeAtLocation(checker: any, api: any): any {
       }
       const missing = [...new Set(node.filter((n) => !types.has(n.id)))];
       if (missing.length > 0) {
-        const fetched = checker.getTypeAtLocation(missing);
-        for (const [i, n] of missing.entries()) types.set(n.id, fetched[i]);
+        const fetched: Promise<any[]> = checker.getTypeAtLocation(missing);
+        // A failed request is forgotten, so a later call for one of the nodes asks again on its own.
+        fetched.catch(() => {
+          for (const n of missing) types.delete(n.id);
+        });
+        for (const [i, n] of missing.entries()) types.set(n.id, handled(fetched.then((all) => all[i])));
       }
-      return node.map((n) => types.get(n.id));
+      return Promise.all(node.map(async (n) => types.get(n.id)));
     }
     const id = node?.id;
     if (typeof id !== 'string') {
       return checker.getTypeAtLocation(node);
     }
-    if (!types.has(id)) {
-      types.set(id, checker.getTypeAtLocation(node));
+    let answer = types.get(id);
+    if (answer === undefined) {
+      answer = checker.getTypeAtLocation(node) as Promise<any>;
+      types.set(id, answer);
     }
-    return types.get(id);
+    return answer;
   };
   const memoized: Record<string, (...args: any[]) => any> = {
     getTypeAtLocation,
@@ -332,6 +344,20 @@ function withMemoizedTypeAtLocation(checker: any, api: any): any {
     get: (target, prop) =>
       typeof prop === 'string' && Object.hasOwn(memoized, prop) ? memoized[prop] : Reflect.get(target, prop, target),
   });
+}
+
+/** A transport to a new TypeScript process for `projectRoot`, started with the arguments the sync client uses. */
+function pipeTransport(packageDir: string, projectRoot: string, collectTiming: boolean): PipeTransport {
+  const nativeRequire = nodeCreateRequire(__filename);
+  const { getAPIProcessArgs } = nativeRequire(`${packageDir}/dist/api/options.js`);
+  const { getDefaultExePath } = nativeRequire(`${packageDir}/dist/api/nodeProcess.js`);
+  return new PipeTransport(getDefaultExePath(), getAPIProcessArgs({ cwd: projectRoot, collectTiming }, false));
+}
+
+/** `promise`, marked as handled: a read ahead that fails and that no call awaits is not an unhandled rejection. */
+function handled<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => undefined);
+  return promise;
 }
 
 /**
@@ -360,22 +386,25 @@ function idsOf(...args: any[]): string | undefined {
  * `readAhead(argLists)` asks for the answers to many argument lists in a few batched requests and caches them, so
  * that the calls that follow find them.
  */
-function memoize(checker: any, api: any, method: string, key: (...args: any[]) => string | undefined): MemoizedCall {
-  const answers = new Map<string, any>();
-  const call: MemoizedCall = (...args: any[]) => {
+function memoize(checker: any, _api: any, method: string, key: (...args: any[]) => string | undefined): MemoizedCall {
+  const answers = new Map<string, Promise<any>>();
+  const ask = (k: string, args: readonly any[]): Promise<any> => {
+    let answer = answers.get(k);
+    if (answer === undefined) {
+      answer = checker[method](...args) as Promise<any>;
+      answers.set(k, answer);
+    }
+    return answer;
+  };
+  const call: MemoizedCall = async (...args: any[]) => {
     const k = key(...args);
     if (k == null) {
       return checker[method](...args);
     }
-    if (!answers.has(k)) {
-      answers.set(k, checker[method](...args));
-    }
-    const answer = answers.get(k);
+    const answer = await ask(k, args);
     return Array.isArray(answer) ? [...answer] : answer;
   };
-  // The form `api.batch` takes is sent as it is.
-  call.gen = (...args: any[]) => checker[method].gen(...args);
-  call.readAhead = (argLists: ReadonlyArray<readonly any[]>) => {
+  call.readAhead = async (argLists: ReadonlyArray<readonly any[]>) => {
     const todo = new Map<string, readonly any[]>();
     for (const args of argLists) {
       const k = key(...args);
@@ -386,26 +415,17 @@ function memoize(checker: any, api: any, method: string, key: (...args: any[]) =
     const entries = [...todo];
     for (let i = 0; i < entries.length; i += READ_AHEAD_CHUNK) {
       const chunk = entries.slice(i, i + READ_AHEAD_CHUNK);
-      let results: any[];
-      try {
-        results = api.batch(...chunk.map(([, args]) => checker[method].gen(...args)));
-      } catch {
-        // shortcut: a failed batch reads nothing more ahead; each call is then sent on its own, as before.
-        return;
-      }
-      for (const [j, [k]] of chunk.entries()) {
-        answers.set(k, results[j]);
-      }
+      // A failed read ahead is forgotten, so the call that needs the answer asks again on its own, as before.
+      await Promise.all(chunk.map(async ([k, args]) => handled(ask(k, args)).catch(() => answers.delete(k))));
     }
   };
   return call;
 }
 
-/** A memoized checker method, with the form `api.batch` takes and a batched read-ahead. */
+/** A memoized checker method, with a batched read-ahead. */
 interface MemoizedCall {
-  (...args: any[]): any;
-  gen?: (...args: any[]) => any;
-  readAhead?: (argLists: ReadonlyArray<readonly any[]>) => void;
+  (...args: any[]): Promise<any>;
+  readAhead?: (argLists: ReadonlyArray<readonly any[]>) => Promise<void>;
 }
 
 /** How many calls go into one batched request when a memoized method reads ahead. */

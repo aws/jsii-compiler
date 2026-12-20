@@ -27,16 +27,16 @@ function notesOf(diagnostics: readonly JsiiDiagnostic[], code: number) {
 // JSII5019 to JSII5021 and JSII7001 are covered by the snapshots of test/negatives.test.ts.
 
 describe('JSII3002 type-model/unexported-foreign-type', () => {
-  test('points to the declaration of the type in the dependency', () =>
-    TestWorkspace.withWorkspace((ws) => {
-      ws.addDependency(compileJsiiForTest('export class Exported {}', { packageJson: { name: 'dependency' } }));
+  test('points to the declaration of the type in the dependency', async () =>
+    TestWorkspace.withWorkspace(async (ws) => {
+      ws.addDependency(await compileJsiiForTest('export class Exported {}', { packageJson: { name: 'dependency' } }));
 
       // Add a type to the dependency's declarations that is absent from its jsii assembly.
       const dependencyDir = ws.dependencyDir('dependency');
       fs.appendFileSync(path.join(dependencyDir, 'index.d.ts'), '\nexport declare class Hidden {}\n');
       fs.appendFileSync(path.join(dependencyDir, 'index.js'), '\nexports.Hidden = class Hidden {};\n');
 
-      const diagnostics = compileJsiiForDiagnostics(
+      const diagnostics = await compileJsiiForDiagnostics(
         `
           import { Hidden } from 'dependency';
           export class Klass {
@@ -63,8 +63,8 @@ describe('JSII3002 type-model/unexported-foreign-type', () => {
 });
 
 describe('JSII3004 type-model/invalid-supertype', () => {
-  test('points to the declaration of the invalid super type', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('points to the declaration of the invalid super type', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       type Alias = { readonly y: string };
       export interface IBad extends Alias {
         readonly z: string;
@@ -81,8 +81,8 @@ describe('JSII3004 type-model/invalid-supertype', () => {
     ]);
   });
 
-  test('has no note when the invalid super type is declared by the TypeScript library', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('has no note when the invalid super type is declared by the TypeScript library', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export interface Base {
         readonly foo: string;
       }
@@ -105,8 +105,8 @@ describe('JSII5002 language-compatibility/override-changes-visibility', () => {
   test.each([
     { member: 'method', base: 'protected member() {}', override: 'member() {}' },
     { member: 'property', base: 'protected readonly member: string = "";', override: 'readonly member: string = "";' },
-  ])('points to the name of an overriding $member that has no visibility modifier', ({ base, override }) => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  ])('points to the name of an overriding $member that has no visibility modifier', async ({ base, override }) => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Base {
         ${base}
       }
@@ -124,9 +124,9 @@ describe('JSII5002 language-compatibility/override-changes-visibility', () => {
   test.each([
     { member: 'method', declaration: 'member(): void;', implementation: 'protected member() {}' },
     { member: 'property', declaration: 'readonly member: string;', implementation: 'protected readonly member = "";' },
-  ])('points the note to the name of an interface $member, which has no visibility modifier', (example) => {
+  ])('points the note to the name of an interface $member, which has no visibility modifier', async (example) => {
     // TypeScript also reports that the class does not implement the interface (TS2420).
-    const diagnostics = compileJsiiForDiagnostics(`
+    const diagnostics = await compileJsiiForDiagnostics(`
       export interface IBase {
         ${example.declaration}
       }
@@ -143,8 +143,8 @@ describe('JSII5002 language-compatibility/override-changes-visibility', () => {
 });
 
 describe('JSII5005 language-compatibility/override-changes-param-count', () => {
-  test('points to the method that is overridden', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('points to the method that is overridden', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Base {
         public method(a: string) {
           return a;
@@ -164,8 +164,8 @@ describe('JSII5005 language-compatibility/override-changes-param-count', () => {
 });
 
 describe('JSII5007 language-compatibility/override-changes-variadic', () => {
-  test('points to the variadic parameter that is overridden', () => {
-    const diagnostics = compileJsiiForDiagnostics(`
+  test('points to the variadic parameter that is overridden', async () => {
+    const diagnostics = await compileJsiiForDiagnostics(`
       export class Base {
         public method(...items: string[]) {
           return items;
@@ -185,8 +185,8 @@ describe('JSII5007 language-compatibility/override-changes-variadic', () => {
 });
 
 describe('JSII7001 documentation/illegal-hint', () => {
-  test('points to the whole declaration of an anonymous class marked "@struct"', () => {
-    const diagnostics = compileJsiiForDiagnostics('/** @struct */\nexport default class {}');
+  test('points to the whole declaration of an anonymous class marked "@struct"', async () => {
+    const diagnostics = await compileJsiiForDiagnostics('/** @struct */\nexport default class {}');
 
     expect(notesOf(diagnostics, 7001)).toEqual([
       {
@@ -212,10 +212,10 @@ describe('JSII9003 miscellaneous/unresolveable-module', () => {
     fs.rmSync(externalDir, { recursive: true, force: true });
   });
 
-  test('points to the declaration of the type outside of any package', () => {
+  test('points to the declaration of the type outside of any package', async () => {
     // A module specifier has `/` separators, also on Windows.
     const externalModule = `${externalDir.split(path.sep).join('/')}/external`;
-    const diagnostics = compileJsiiForDiagnostics(`
+    const diagnostics = await compileJsiiForDiagnostics(`
       import { External } from '${externalModule}';
       export class Klass {
         public method(): External {
