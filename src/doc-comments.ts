@@ -199,9 +199,13 @@ function readFile(fileName: string): string {
   }
 }
 
-/** The name and the text of a `@param` tag, as `@param name text`, `@param [name=default] text` or `@param {T} name`. */
+/**
+ * The name and the text of a `@param` tag, as `@param name text`, `@param [name=default] text` or `@param {T} name`.
+ * The hyphen TSDoc puts between the name and the text (`@param name - text`) is not part of the text. A `-` that is not
+ * followed by a space, like in `-1` or `--flag`, is.
+ */
 export function parseParamTag(tag: DocTag): { name?: string; text: string } {
-  const m = /^(?:\{[^}]*\}\s*)?(?:\[([\w$]+)(?:=[^\]]*)?\]|([\w$]+))\s*([\s\S]*)$/.exec(tag.text);
+  const m = /^(?:\{[^}]*\}\s*)?(?:\[([\w$]+)(?:=[^\]]*)?\]|([\w$]+))\s*(?:-(?:\s+|$))?([\s\S]*)$/.exec(tag.text);
   return m ? { name: m[1] ?? m[2], text: m[3] } : { text: tag.text };
 }
 

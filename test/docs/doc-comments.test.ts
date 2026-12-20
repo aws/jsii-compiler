@@ -1,6 +1,7 @@
 import * as spec from '@jsii/spec';
 
 import { compileJsiiForTest, JsiiDiagnostic } from '../../src';
+import { parseParamTag } from '../../src/doc-comments';
 
 // How jsii reads a doc comment, as the docs of a type in the assembly show it.
 
@@ -135,6 +136,19 @@ test.each([
 
 test('a plain @example is unchanged', () => {
   expect(compileExample('new Foo();')).toEqual({ example: 'new Foo();', errors: [] });
+});
+
+test.each([
+  ['x - the text', 'x', 'the text'],
+  ['x the text', 'x', 'the text'],
+  ['x -the text', 'x', '-the text'],
+  ['x --flag', 'x', '--flag'],
+  ['x - first\nsecond', 'x', 'first\nsecond'],
+  ['x -', 'x', ''],
+  ['[x=5] - the text', 'x', 'the text'],
+  ['{string} x - the text', 'x', 'the text'],
+])('the text of the @param tag %j has no hyphen after the name', (text, name, expected) => {
+  expect(parseParamTag({ name: 'param', text, pos: 0, end: text.length })).toEqual({ name, text: expected });
 });
 
 // How the docs are inherited from another declaration is in test/assembler/internals/assembler.test.ts.
