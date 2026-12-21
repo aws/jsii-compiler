@@ -20,6 +20,7 @@ import { DiagnosticCategory } from '../diagnostic';
 import { SuppressionDirective } from '../directives';
 import { configureCategories, JsiiDiagnostic } from '../jsii-diagnostic';
 import { loadProjectInfo, ProjectInfo } from '../project-info';
+import { posixPath } from '../utils';
 import { VERSION } from '../version';
 import { isSilenced } from '../warnings';
 import { Cache, CacheContents } from './check-cache';
@@ -72,7 +73,7 @@ export function isJsiiProject(projectRoot: string): boolean {
 export class JsiiChecker {
   /** Open the project. The `tsconfig.json` is the one on disk: jsii writes it, and the editor needs it as well. */
   public static open(projectRoot: string): JsiiChecker {
-    const { projectInfo } = loadProjectInfo(projectRoot);
+    const projectInfo = loadProjectInfo(projectRoot);
     const categoriesBefore = configureCategories(projectInfo.diagnostics ?? {});
     const tsconfigFileName = 'tsconfig.json';
     const generatedTsconfig = fs
@@ -107,6 +108,9 @@ export class JsiiChecker {
    * After an edit, only the files the edit can change are checked again, and the result is the same as a full pass.
    */
   public check(overlay: Readonly<Record<string, string>>, changed: readonly string[]): JsiiDiagnosticsByUri {
+    // The file names from the editor are native paths. The program's have `/` separators, also on Windows.
+    overlay = Object.fromEntries(Object.entries(overlay).map(([file, text]) => [posixPath(file), text]));
+    changed = changed.map(posixPath);
     const packageChange = this.reloadPackageJson();
     if (packageChange === 'full') {
       this.last = undefined;
@@ -146,9 +150,12 @@ export class JsiiChecker {
     return itemsOf(run, this.projectRoot);
   }
 
-  /** Whether a file is outside the sources of the project, such as a declaration file of a dependency. */
+  /**
+   * Whether a file is outside the sources of the project, such as a declaration file of a dependency. `file` is a file
+   * name of the program, with `/` separators.
+   */
   private isExternal(file: string): boolean {
-    return file.includes('/node_modules/') || !file.startsWith(this.projectRoot + path.sep);
+    return file.includes('/node_modules/') || !file.startsWith(`${posixPath(this.projectRoot)}/`);
   }
 
   /**
@@ -332,7 +339,7 @@ export class JsiiChecker {
     if (sameJson(before, JSON.parse(fs.readFileSync(path.join(this.projectRoot, 'package.json'), 'utf8')))) {
       return 'none';
     }
-    this.projectInfo = loadProjectInfo(this.projectRoot).projectInfo;
+    this.projectInfo = loadProjectInfo(this.projectRoot);
     configureCategories(this.categoriesBefore);
     this.categoriesBefore = configureCategories(this.projectInfo.diagnostics ?? {});
     return packageJsonChange(before, this.projectInfo.packageJson);

@@ -17,7 +17,8 @@ describe('validate-tsconfig CLI defaults', () => {
   });
 
   function run(...args: string[]) {
-    return spawnSync('npx', ['tsx', MAIN, 'validate-tsconfig', ...args], {
+    // Run tsx with node, rather than through `npx`: Windows can't start `npx` without a shell.
+    return spawnSync(process.execPath, [require.resolve('tsx/cli'), MAIN, 'validate-tsconfig', ...args], {
       cwd: workdir,
       encoding: 'utf-8',
     });

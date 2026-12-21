@@ -26,7 +26,7 @@ export function compile(_lock: Lock, name: string, addDeprecationWarnings: boole
 
   expect(existsSync(projectRoot)).toBeTruthy();
 
-  const { projectInfo } = loadProjectInfo(projectRoot);
+  const projectInfo = loadProjectInfo(projectRoot);
 
   const compiler = new Compiler({
     projectInfo,

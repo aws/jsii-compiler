@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { compileJsiiForTest, TestWorkspace } from '../src';
 import { makeCliProject } from './cli-helpers';
 
 jest.setTimeout(120_000);
@@ -122,6 +123,30 @@ describe('jsii --watch', () => {
       'the recompilation',
       () => fs.writeFileSync(path.join(dir, 'index.ts'), 'export class Klass {}\nexport class Added {}\n'),
     );
+    expect(child?.exitCode).toBeNull();
+  });
+
+  test('reports JSII0006 for a peer dependency with no devDependency', async () => {
+    const packageJson = path.join(dir, 'package.json');
+    fs.writeFileSync(
+      packageJson,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(packageJson, 'utf-8')),
+        dependencies: { dependency: '^0.0.1' },
+        peerDependencies: { dependency: '^0.0.1' },
+      }),
+    );
+    TestWorkspace.withWorkspace((ws) => {
+      ws.addDependency(compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'dependency' } }));
+      fs.cpSync(ws.dependencyDir('dependency'), path.join(dir, 'node_modules', 'dependency'), { recursive: true });
+    });
+
+    start('--watch');
+    await eventually(() => output.includes('Watching for file changes.'), 'the first compilation');
+
+    // A warning does not fail the build: the assembly is written before the status line.
+    expect(hasType('cli-test-package.Klass')).toBe(true);
+    expect(output).toContain('warning JSII0006');
     expect(child?.exitCode).toBeNull();
   });
 

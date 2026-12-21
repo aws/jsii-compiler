@@ -63,7 +63,7 @@ import {
   typeReferenceToString,
 } from './type-reference';
 import { isBehavioralInterfaceType, isDataType, visitTypeReference } from './type-visitor';
-import { JsiiError, parentFqn } from './utils';
+import { JsiiError, parentFqn, posixPath } from './utils';
 import { Validator } from './validator';
 import { SHORT_VERSION, VERSION } from './version';
 import { parseWarningCodes, suppressInline } from './warnings';
@@ -683,6 +683,8 @@ export class Assembler {
 
   /** The name of each source file relative to the project root, as `locationInModule` gives it. */
   private readonly _relativeFileNames = new WeakMap<object, string>();
+  /** The real path of the project root, once a file was outside of the project root as it was given. */
+  private _realRoot?: string;
   /** The doc comment of each declaration, by the path of its file and then its index in the file. */
   private readonly _docCommentCache = new Map<string, Map<number, DocComment | undefined>>();
   private readonly _typeOfSymbolAtCache = new Map<string, any>();
@@ -1793,8 +1795,9 @@ export class Assembler {
     const { dependencies, peerDependencies } = this.options.projectInfo;
     for (const dep of Object.keys({ ...dependencies, ...peerDependencies })) {
       try {
-        // The directory is found without the package's `exports` map, which may not expose package.json.
-        const depDir = fs.realpathSync(findDependencyDirectory(dep, this.root));
+        // The directory is found without the package's `exports` map, which may not expose package.json. The native
+        // realpath gives the path as TypeScript has it, also on Windows (for example without 8.3 short names).
+        const depDir = fs.realpathSync.native(findDependencyDirectory(dep, this.root));
         this.externalDepDirs.set(depDir, dep);
         let depJsii = JSON.parse(fs.readFileSync(path.join(depDir, '.jsii'), 'utf8'));
         if (depJsii.schema === 'jsii/file-redirect') {
@@ -1858,15 +1861,15 @@ export class Assembler {
    * The loaded jsii dependency a declaration path belongs to, if any: the
    * dependency whose (real) directory is a prefix of the path, falling back to
    * the `node_modules/<name>/` segment for paths that were not resolved.
-   * A declaration path is in TypeScript's canonical form, which is lower case
-   * on a case-insensitive file system (macOS), so the directory is compared in that form too.
+   * A declaration path is in TypeScript's canonical form, with `/` separators, and in lower case on a case-insensitive
+   * file system (macOS, Windows), so the directory is compared in that form too.
    */
   private _dependencyOfPath(declPath: string): string | undefined {
     if (!declPath) {
       return undefined;
     }
     for (const [realDir, dep] of this.externalDepDirs) {
-      const dir = this.project.api.getCanonicalFileName(realDir);
+      const dir = this.project.api.getCanonicalFileName(posixPath(realDir));
       if (declPath === dir || declPath.startsWith(`${dir}/`)) {
         return dep;
       }
@@ -5691,10 +5694,29 @@ export class Assembler {
     // The file name is decoded and made relative once per source file, not once per location.
     let filename = this._relativeFileNames.get(sf);
     if (filename == null) {
-      filename = path.relative(this.root, sf.fileName);
+      filename = posixPath(this._relativeToRoot(sf.fileName));
       this._relativeFileNames.set(sf, filename);
     }
     return { filename, line: line + 1 };
+  }
+
+  /**
+   * A file path of TypeScript's, relative to the project root. TypeScript gives the files of dependencies with their
+   * real paths. So when the project root is not a real path (a symlink, or an 8.3 short name on Windows), a file in the
+   * real project directory is made relative to that instead.
+   */
+  private _relativeToRoot(fileName: string): string {
+    const relative = path.relative(this.root, fileName);
+    if (!isOutside(relative)) {
+      return relative;
+    }
+    this._realRoot ??= fs.realpathSync.native(this.root);
+    const fromRealRoot = path.relative(this._realRoot, fileName);
+    return isOutside(fromRealRoot) ? relative : fromRealRoot;
+
+    function isOutside(relativePath: string) {
+      return relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath);
+    }
   }
 
   /**

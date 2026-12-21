@@ -75,7 +75,7 @@ const WORKER_KIND = 'jsii-background-check';
 
 /**
  * The worker thread. It does what `compiler.ts` does with the program in its own
- * TypeScript process: it collects the diagnostics like `collectTsDiagnostics`,
+ * TypeScript process: it collects the program's pre-emit diagnostics,
  * then calls `program.emit()` unless errors and `noEmitOnError` skip it. The
  * results are plain values.
  */

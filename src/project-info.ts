@@ -5,13 +5,13 @@ import { findAssemblyFile, loadAssemblyFromFile } from '@jsii/spec';
 import * as log4js from 'log4js';
 import * as semver from 'semver';
 import { findDependencyDirectory } from './common/find-utils';
-import { Diagnostic, DiagnosticCategory } from './diagnostic';
+import { DiagnosticCategory } from './diagnostic';
 
 import { ASSEMBLY_FEATURES_SUPPORTED } from './helpers';
 import { JsiiDiagnostic } from './jsii-diagnostic';
 import { JAVA_RESERVED } from './reserved-words';
 import { TypeScriptConfigValidationRuleSet } from './tsconfig';
-import { JsiiError, parsePerson, parseRepository } from './utils';
+import { JsiiError, parsePerson, parseRepository, relativeRealPath } from './utils';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports
 const spdx: Set<string> = require('spdx-license-list/simple');
@@ -166,19 +166,19 @@ export interface PackageJson {
   readonly [key: string]: unknown;
 }
 
-export interface ProjectInfoResult {
-  readonly projectInfo: ProjectInfo;
-  readonly diagnostics: readonly Diagnostic[];
+function relativeToProject(projectRoot: string, dir: string | undefined): string | undefined {
+  if (dir == null || !path.isAbsolute(dir)) {
+    return dir;
+  }
+  return relativeRealPath(projectRoot, dir) || '.';
 }
 
-export function loadProjectInfo(projectRoot: string): ProjectInfoResult {
+export function loadProjectInfo(projectRoot: string): ProjectInfo {
   const packageJsonPath = path.join(projectRoot, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     throw new JsiiError(`Could not find a "package.json" file in ${projectRoot}`);
   }
   const pkg: PackageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
-
-  const diagnostics: Diagnostic[] = [];
 
   let bundleDependencies: { [name: string]: string } | undefined;
   for (const name of pkg.bundleDependencies ?? pkg.bundledDependencies ?? []) {
@@ -197,28 +197,6 @@ export function loadProjectInfo(projectRoot: string): ProjectInfoResult {
 
     bundleDependencies = bundleDependencies ?? {};
     bundleDependencies[name] = _resolveVersion(version, projectRoot).version;
-  }
-
-  // Check peerDependencies are also in devDependencies
-  // You need this to write tests properly. There are probably cases where
-  // it makes sense to have this different, so most of what this checking
-  // produces is warnings, not errors.
-  const devDependencies = pkg.devDependencies ?? {};
-  for (const [name, rng] of Object.entries(pkg.peerDependencies ?? {})) {
-    const range = new semver.Range(_resolveVersion(rng as string, projectRoot).version);
-    const minVersion = semver.minVersion(range)?.raw;
-
-    if (!(name in devDependencies) || devDependencies[name] !== `${minVersion}`) {
-      diagnostics.push(
-        JsiiDiagnostic.JSII_0006_MISSING_DEV_DEPENDENCY.createDetached(
-          name,
-          `${rng as any}`,
-          `${minVersion}`,
-          `${devDependencies[name]}`,
-        ),
-      );
-      continue;
-    }
   }
 
   const bundled = new Set(Object.keys(bundleDependencies ?? {}));
@@ -287,8 +265,10 @@ export function loadProjectInfo(projectRoot: string): ProjectInfoResult {
     excludeTypescript: pkg.jsii?.excludeTypescript ?? [],
     projectReferences: pkg.jsii?.projectReferences,
     tsc: {
-      outDir: pkg.jsii?.tsc?.outDir,
-      rootDir: pkg.jsii?.tsc?.rootDir,
+      // An absolute outDir or rootDir is made relative to the project root (as real paths), so that the generated
+      // tsconfig, the program's files and the assembly all agree on one spelling of the package's directory.
+      outDir: relativeToProject(projectRoot, pkg.jsii?.tsc?.outDir),
+      rootDir: relativeToProject(projectRoot, pkg.jsii?.tsc?.rootDir),
       paths: pkg.jsii?.tsc?.paths,
       forceConsistentCasingInFileNames: pkg.jsii?.tsc?.forceConsistentCasingInFileNames,
       noImplicitOverride: pkg.jsii?.tsc?.noImplicitOverride,
@@ -305,7 +285,35 @@ export function loadProjectInfo(projectRoot: string): ProjectInfoResult {
     tsconfig: pkg.jsii?.tsconfig,
     validateTsconfig: validateTsconfigRuleSet(pkg.jsii?.validateTsconfig ?? 'strict'),
   };
-  return { projectInfo, diagnostics };
+  return projectInfo;
+}
+
+/**
+ * Checks that every peerDependency also has a matching devDependency pinned at the
+ * minimum version of the peer range.
+ *
+ * Callers run this after `configureCategories`, so `jsii.diagnostics` overrides apply
+ * to JSII0006 and it takes part in deciding whether the build fails.
+ */
+export function peerDependencyDiagnostics(projectInfo: ProjectInfo): JsiiDiagnostic[] {
+  const diagnostics: JsiiDiagnostic[] = [];
+  const devDependencies = projectInfo.packageJson.devDependencies ?? {};
+  for (const [name, rng] of Object.entries(projectInfo.peerDependencies)) {
+    const range = new semver.Range(_resolveVersion(rng, projectInfo.projectRoot).version);
+    const minVersion = semver.minVersion(range)?.raw;
+
+    if (!(name in devDependencies) || devDependencies[name] !== `${minVersion}`) {
+      diagnostics.push(
+        JsiiDiagnostic.JSII_0006_MISSING_DEV_DEPENDENCY.createDetached(
+          name,
+          `${rng}`,
+          `${minVersion}`,
+          `${devDependencies[name]}`,
+        ),
+      );
+    }
+  }
+  return diagnostics;
 }
 
 /**
@@ -467,7 +475,7 @@ class DependencyResolver {
       }
 
       const actualVersion = resolved.dependencyInfo.assembly.version;
-      if (!semver.satisfies(actualVersion, declaration)) {
+      if (!semver.satisfies(actualVersion, resolved.resolvedVersion)) {
         throw new JsiiError(
           `Declared dependency on version ${declaration} of ${name}, but version ${actualVersion} was found`,
         );

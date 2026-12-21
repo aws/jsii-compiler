@@ -125,7 +125,10 @@ class TestClient {
 
   public async stop() {
     await this.request('shutdown', undefined);
+    // Wait for the server to exit: Windows can't remove the project directory while the server runs in it.
+    const exited = new Promise((resolve) => this.child.once('exit', resolve));
     this.send({ method: 'exit' });
+    await exited;
   }
 }
 

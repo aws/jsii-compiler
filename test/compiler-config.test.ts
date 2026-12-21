@@ -234,7 +234,7 @@ describe('Compiler project references', () => {
     TestWorkspace.withWorkspace((ws) => {
       installPeer(ws, 'peer', { compilerOptions: { composite: true } }, 'packages/peer');
 
-      expect(compileWithDependencies(ws, { peer: '*' }).references).toEqual([{ path: join('packages', 'peer') }]);
+      expect(compileWithDependencies(ws, { peer: '*' }).references).toEqual([{ path: 'packages/peer' }]);
     }));
 
   test('adds the same reference when the project is reached through a symlink', () =>
@@ -253,7 +253,7 @@ describe('Compiler project references', () => {
           { projectReferences: true },
         );
         expect(JSON.parse(readFileSync(join(linkedRoot, 'tsconfig.json'), 'utf-8')).references).toEqual([
-          { path: join('packages', 'peer') },
+          { path: 'packages/peer' },
         ]);
       } finally {
         rmSync(linkedRoot);

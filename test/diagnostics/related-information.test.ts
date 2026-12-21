@@ -213,8 +213,10 @@ describe('JSII9003 miscellaneous/unresolveable-module', () => {
   });
 
   test('points to the declaration of the type outside of any package', () => {
+    // A module specifier has `/` separators, also on Windows.
+    const externalModule = `${externalDir.split(path.sep).join('/')}/external`;
     const diagnostics = compileJsiiForDiagnostics(`
-      import { External } from '${externalDir}/external';
+      import { External } from '${externalModule}';
       export class Klass {
         public method(): External {
           return null as any;

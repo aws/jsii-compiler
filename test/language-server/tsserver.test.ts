@@ -102,7 +102,10 @@ class TestClient {
   }
 
   public async stop() {
-    const exited = new Promise((resolve) => this.child.on('exit', resolve));
+    if (this.child.exitCode != null || this.child.signalCode != null) {
+      return;
+    }
+    const exited = new Promise((resolve) => this.child.once('exit', resolve));
     this.send('exit', undefined);
     await exited;
   }
@@ -131,14 +134,20 @@ test.each([
   ['the standard streams', false],
 ])('over %s, the semantic diagnostics have those of TypeScript and of jsii', async (_, ipc) => {
   const client = new TestClient(ipc);
-  client.send('open', { file, fileContent: RESERVED_WORD, projectRootPath: projectRoot });
-  client.send('geterr', { files: [file], delay: 0 });
+  let event: TsServerMessage;
+  let answer: TsServerMessage;
+  try {
+    client.send('open', { file, fileContent: RESERVED_WORD, projectRootPath: projectRoot });
+    client.send('geterr', { files: [file], delay: 0 });
 
-  // After the checks of jsii, the server sends the semantic diagnostics again, with the items of jsii.
-  const event = await client.waitFor(hasJsiiItem);
-  const sync = client.send('semanticDiagnosticsSync', { file });
-  const answer = await client.waitFor((m) => m.type === 'response' && m.request_seq === sync);
-  await client.stop();
+    // After the checks of jsii, the server sends the semantic diagnostics again, with the items of jsii.
+    event = await client.waitFor(hasJsiiItem);
+    const sync = client.send('semanticDiagnosticsSync', { file });
+    answer = await client.waitFor((m) => m.type === 'response' && m.request_seq === sync);
+  } finally {
+    // Also when the server does not answer: Windows can't remove the directory while the server runs in it.
+    await client.stop();
+  }
 
   for (const diagnostics of [event.body.diagnostics, answer.body]) {
     expect(diagnostics.find((d: { code: unknown }) => d.code === 2322)).toBeDefined();
