@@ -180,22 +180,30 @@ describe('dependencies', () => {
   });
 
   describe('local "file:" dependencies', () => {
-    function withLocalPackage(ws: TestWorkspace, assembly: boolean) {
+    function withLocalPackage(ws: TestWorkspace, assembly: boolean, assemblyVersion = '1.2.3') {
       const dependency = compileJsiiForTest('export class Foreign {}', { packageJson: { name: 'jsii-test-local' } });
       const dir = path.join(ws.rootDirectory, 'local');
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'jsii-test-local', version: '1.2.3' }));
       if (assembly) {
-        fs.writeFileSync(path.join(dir, '.jsii'), JSON.stringify({ ...dependency.assembly, version: '1.2.3' }));
+        fs.writeFileSync(path.join(dir, '.jsii'), JSON.stringify({ ...dependency.assembly, version: assemblyVersion }));
       }
     }
     const LOCAL = { 'jsii-test-local': 'file:./local' };
 
-    // This documents current behavior, see https://github.com/aws/jsii-compiler/issues/2946
-    test('are found, but fail the version check against the raw "file:" declaration', () => {
+    // https://github.com/aws/jsii-compiler/issues/2946
+    test('are found and pass the version check against the local package version', () => {
+      const { assembly } = compileWith({ dependencies: LOCAL, peerDependencies: LOCAL }, (ws) =>
+        withLocalPackage(ws, true),
+      );
+      expect(assembly.dependencies).toEqual(LOCAL);
+      expect(assembly.dependencyClosure).toHaveProperty(['jsii-test-local']);
+    });
+
+    test('fail the version check when the assembly does not match the local package version', () => {
       expect(() =>
-        compileWith({ dependencies: LOCAL, peerDependencies: LOCAL }, (ws) => withLocalPackage(ws, true)),
-      ).toThrow(/Declared dependency on version file:\.\/local of jsii-test-local, but version 1\.2\.3 was found/);
+        compileWith({ dependencies: LOCAL, peerDependencies: LOCAL }, (ws) => withLocalPackage(ws, true, '2.0.0')),
+      ).toThrow(/Declared dependency on version file:\.\/local of jsii-test-local, but version 2\.0\.0 was found/);
     });
 
     test('are rejected when the local package has no assembly', () => {

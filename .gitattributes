@@ -10,6 +10,7 @@
 /.github/workflows/auto-merge.yml linguist-generated
 /.github/workflows/auto-tag-dev-v5.9.yml linguist-generated
 /.github/workflows/auto-tag-dev-v6.0.yml linguist-generated
+/.github/workflows/auto-tag-dev-v7.2.yml linguist-generated
 /.github/workflows/auto-tag-dev.yml linguist-generated
 /.github/workflows/auto-tag-releases-v5.9.yml linguist-generated
 /.github/workflows/auto-tag-releases-v6.0.yml linguist-generated
@@ -21,6 +22,7 @@
 /.github/workflows/upgrade-main.yml linguist-generated
 /.github/workflows/upgrade-maintenance-v5.9.yml linguist-generated
 /.github/workflows/upgrade-maintenance-v6.0.yml linguist-generated
+/.github/workflows/upgrade-preview-v7.2.yml linguist-generated
 /.gitignore linguist-generated
 /.npmignore linguist-generated
 /.pnp.* binary linguist-vendored

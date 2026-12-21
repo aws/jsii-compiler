@@ -48,7 +48,7 @@ afterEach(() => {
 /** The assembler of the project with `source` as its `index.ts`, after it assembled it. */
 function assembled(source: string): Assembler {
   fs.writeFileSync(path.join(projectRoot, 'index.ts'), source);
-  const { projectInfo } = loadProjectInfo(projectRoot);
+  const projectInfo = loadProjectInfo(projectRoot);
   host?.close();
   host = CompilerHost.open(projectRoot);
   const project = host.getProject();

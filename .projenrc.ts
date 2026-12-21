@@ -395,7 +395,8 @@ new UpdateIntegPackage(project);
 for (const task of project.tasks.all) {
   for (const [index, step] of task.steps.entries()) {
     if (step.execArgs?.[0] === 'tsc') {
-      task.updateStep(index, { ...step, execArgs: [TSC, ...step.execArgs.slice(1)] });
+      // Run the script with `node`, as Windows can't run it by its shebang.
+      task.updateStep(index, { ...step, execArgs: ['node', TSC, ...step.execArgs.slice(1)] });
     }
   }
 }

@@ -1245,20 +1245,20 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jsii/check-node@npm:1.144.0":
-  version: 1.144.0
-  resolution: "@jsii/check-node@npm:1.144.0"
+"@jsii/check-node@npm:1.500.0":
+  version: 1.500.0
+  resolution: "@jsii/check-node@npm:1.500.0"
   dependencies:
     chalk: "npm:^4.1.2"
     semver: "npm:^7.8.6"
-  checksum: 10c0/ef77aad044b420f5ec643569f7612d28f4c9d126b58484573d3d1592c8b9de90493eff510720942e520d3ebab528c5b7655abeb1e8ad342f9037f091cf674403
+  checksum: 10c0/21283c9c5dcb5caf151e32d3f683d047d07e0de69263d32bfb2df5b285fb2a3e1f63a425f50a98ba9d9280b793a3e4230ae1a8e6842ca7d06aee028fa10344ed
   languageName: node
   linkType: hard
 
-"@jsii/spec@npm:1.144.0":
-  version: 1.144.0
-  resolution: "@jsii/spec@npm:1.144.0"
-  checksum: 10c0/ad8aace7fade69b0d1e6045287e522cd12635f7566ac83f2426893c7f1f8389e9bff12c87d76bb64b6acd210c849172c53be27086e97fae8187ae439e98cf8da
+"@jsii/spec@npm:1.500.0":
+  version: 1.500.0
+  resolution: "@jsii/spec@npm:1.500.0"
+  checksum: 10c0/97d26ddd8659a8f490e958d2c6cec92b09a049b0face4532ae88448e21e4ef77cc8a47eadaae12bb4838d7ef876023aac04151e56ede76e7a88174e6abcdec85
   languageName: node
   linkType: hard
 
@@ -5915,8 +5915,8 @@ __metadata:
   dependencies:
     "@actions/core": "npm:^3"
     "@actions/github": "npm:^9"
-    "@jsii/check-node": "npm:1.144.0"
-    "@jsii/spec": "npm:1.144.0"
+    "@jsii/check-node": "npm:1.500.0"
+    "@jsii/spec": "npm:1.500.0"
     "@microsoft/tsdoc": "npm:^0.17.1"
     "@swc/core": "npm:^1.16.31"
     "@swc/jest": "npm:^0.2.39"
@@ -5951,7 +5951,7 @@ __metadata:
     npm: "npm:^12"
     npm-check-updates: "npm:^20"
     prettier: "npm:^2.8.8"
-    projen: "npm:^0.105.39"
+    projen: "npm:^0.105.40"
     semver: "npm:^7.8.6"
     semver-intersect: "npm:^1.5.0"
     spdx-license-list: "npm:^6.12.0"
@@ -7305,9 +7305,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"projen@npm:^0.105.39":
-  version: 0.105.39
-  resolution: "projen@npm:0.105.39"
+"projen@npm:^0.105.40":
+  version: 0.105.40
+  resolution: "projen@npm:0.105.40"
   dependencies:
     "@iarna/toml": "npm:^2.2.5"
     case: "npm:^1.6.3"
@@ -7329,7 +7329,7 @@ __metadata:
     constructs: ^10.5.0
   bin:
     projen: bin/projen
-  checksum: 10c0/5d59524b6ec4fc07b34f557f79e39d5928063da6a9ebe4e7b0efac9075332043b7e08b2792110a2a545a713058b98e0d04223b2614023ef8e10ed3a748af9f9f
+  checksum: 10c0/8d6c1d4b49ae742b715d85d51c922f2f7f02911d88b3d08dc3dfacc4163fa031a115eb9f8426bf8b6ddc529e203131e0252677641c07b2404a793e7da3d09154
   languageName: node
   linkType: hard
 

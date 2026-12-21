@@ -1,3 +1,4 @@
+import type * as childProcess from 'node:child_process';
 import * as cluster from 'node:cluster';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -98,7 +99,11 @@ export async function runCliWithEnv(
     }) as any);
   // yargs terminates the process after printing the version or a usage error.
   let exitedWith: number | undefined;
+  // The processes the CLI starts (TypeScript's), which run in `cwd`. TypeScript loads `child_process` through
+  // `process.getBuiltinModule`, which bypasses Jest's module registry, so the spy goes on that module.
+  const spawn = jest.spyOn((process as any).getBuiltinModule('node:child_process') as typeof childProcess, 'spawn');
   const spies = [
+    spawn,
     jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
       exitedWith = code ?? 0;
     }) as any),
@@ -145,6 +150,14 @@ export async function runCliWithEnv(
 
     return { exitCode: exitedWith ?? process.exitCode, stdout, stderr };
   } finally {
+    // Wait for the processes of the CLI to exit, so that the test can remove `cwd`: Windows can't remove a directory
+    // that is the current directory of a running process.
+    await Promise.all(
+      spawn.mock.results
+        .map((result) => result.value as childProcess.ChildProcess | undefined)
+        .filter((child) => child != null && child.exitCode == null && child.signalCode == null)
+        .map((child) => new Promise((resolve) => child!.once('exit', resolve))),
+    );
     for (const listener of clusterEmitter().listeners('message')) {
       if (!originalClusterListeners.includes(listener)) {
         clusterEmitter().removeListener('message', listener as (...args: any[]) => void);

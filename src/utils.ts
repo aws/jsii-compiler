@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as log4js from 'log4js';
 import { Diagnostic, DiagnosticCategory, formatDiagnosticWithColorAndContext } from './diagnostic';
 
@@ -238,4 +240,42 @@ export class JsiiError extends Error {
  */
 export function parentFqn(fqn: string): string {
   return fqn.substring(0, fqn.lastIndexOf('.'));
+}
+
+/**
+ * A file path with `/` separators. jsii writes paths with `/` into assemblies, generated files and messages on every
+ * platform, so that they are the same on Windows as elsewhere.
+ */
+export function posixPath(filePath: string): string {
+  return filePath.split(path.sep).join('/');
+}
+
+/**
+ * The path from `from` to `to`, with `/` separators, compared as real paths. The same directory can have several
+ * absolute paths (through a symlink such as macOS' `/var`, or a Windows 8.3 short name such as `RUNNER~1`), and the
+ * relative path between two spellings of it goes all the way up to the file system root. Neither path has to exist.
+ */
+export function relativeRealPath(from: string, to: string): string {
+  return posixPath(path.relative(realPathOfExisting(from), realPathOfExisting(to)));
+}
+
+/**
+ * The real path of `p`, also when `p` does not exist (yet): the real path of its closest existing ancestor, followed by
+ * the rest of `p`.
+ */
+function realPathOfExisting(p: string): string {
+  const rest: string[] = [];
+  let current = path.resolve(p);
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(current), ...rest.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.resolve(p);
+      }
+      rest.push(path.basename(current));
+      current = parent;
+    }
+  }
 }

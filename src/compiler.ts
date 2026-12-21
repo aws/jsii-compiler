@@ -23,7 +23,7 @@ import { parseTsconfigJson, readTypeScriptConfigFile, TsconfigReadError } from '
 import { TypeScriptConfigValidator } from './tsconfig/tsconfig-validator';
 import { ValidationError } from './tsconfig/validator';
 import * as utils from './utils';
-import { diagsHaveAbortableErrors, isSilenced } from './warnings';
+import { diagsHaveAbortableErrors } from './warnings';
 
 const LOG = log4js.getLogger('jsii/compiler');
 export const DIAGNOSTICS = 'diagnostics';
@@ -76,6 +76,11 @@ export interface CompilerOptions {
    * @default false
    */
   compressAssembly?: boolean;
+  /**
+   * Diagnostics produced while loading project info, to include in build results and failure checks.
+   * @internal
+   */
+  projectInfoDiagnostics?: readonly Diagnostic[];
 }
 
 export interface EmitResult {
@@ -337,6 +342,8 @@ export class Compiler {
       this.writeTypeScriptConfig(files);
     }
 
+    const preDiagnostics: Diagnostic[] = [...this.configDiagnostics, ...(this.options.projectInfoDiagnostics ?? [])];
+
     const result = buildProject({
       projectRoot: this.projectRoot,
       projectInfo: this.options.projectInfo,
@@ -347,7 +354,7 @@ export class Compiler {
       addDeprecationWarnings: this.options.addDeprecationWarnings,
       compressAssembly: this.options.compressAssembly,
       failOnWarnings: this.options.failOnWarnings,
-      configFailsBuild: diagsHaveAbortableErrors(this.configDiagnostics, this.options.failOnWarnings),
+      configFailsBuild: diagsHaveAbortableErrors(preDiagnostics, this.options.failOnWarnings),
       listWatchInputs: this.watching,
     });
     this.watchInputs = result.watchInputs;
@@ -355,8 +362,7 @@ export class Compiler {
     // Some extra validation on the config.
     // Make sure that { "./.warnings.jsii.js": "./.warnings.jsii.js" } is in the set of
     // exports, if they are specified.
-    const diagnostics: Diagnostic[] = [...result.diagnostics, ...this.configDiagnostics];
-    let missingWarningsExport = false;
+    const diagnostics: Diagnostic[] = [...result.diagnostics, ...preDiagnostics];
     if (this.options.addDeprecationWarnings && this.options.projectInfo.exports !== undefined) {
       const expected = `./${WARNINGSCODE_FILE_NAME}`;
       const warningsExport = Object.entries(this.options.projectInfo.exports).filter(
@@ -364,14 +370,12 @@ export class Compiler {
       );
 
       if (warningsExport.length === 0) {
-        missingWarningsExport = true;
         diagnostics.push(JsiiDiagnostic.JSII_0007_MISSING_WARNINGS_EXPORT.createDetached());
       }
     }
 
-    const hasWarnings = diagnostics.some((d) => d.category === DiagnosticCategory.Warning && !isSilenced(d));
     return {
-      emitSkipped: result.emitSkipped || missingWarningsExport || (this.options.failOnWarnings === true && hasWarnings),
+      emitSkipped: result.emitSkipped || diagsHaveAbortableErrors(diagnostics, this.options.failOnWarnings),
       // TypeScript and jsii diagnostics together, sorted and de-duplicated.
       diagnostics: sortAndDeduplicateDiagnostics(diagnostics),
       emittedFiles: result.emittedFiles,
@@ -598,22 +602,24 @@ export class Compiler {
         // Enable composite mode if project references are enabled
         composite: isComposite,
         // When incremental, configure a tsbuildinfo file
-        tsBuildInfoFile: path.join(pi.tsc?.outDir ?? '.', 'tsconfig.tsbuildinfo'),
+        tsBuildInfoFile: utils.posixPath(path.join(pi.tsc?.outDir ?? '.', 'tsconfig.tsbuildinfo')),
       },
-      include: [pi.tsc?.rootDir != null ? path.join(pi.tsc.rootDir, '**', '*.ts') : path.join('**', '*.ts')],
+      include: [
+        utils.posixPath(pi.tsc?.rootDir != null ? path.join(pi.tsc.rootDir, '**', '*.ts') : path.join('**', '*.ts')),
+      ],
       exclude: [
         'node_modules',
         ...(pi.excludeTypescript ?? []),
         ...(pi.tsc?.outDir != null &&
         (pi.tsc?.rootDir == null || path.resolve(pi.tsc.outDir).startsWith(path.resolve(pi.tsc.rootDir) + path.sep))
-          ? [path.join(pi.tsc.outDir, '**', '*.ts')]
+          ? [utils.posixPath(path.join(pi.tsc.outDir, '**', '*.ts'))]
           : []),
       ],
       // Change the references a little. We write 'originalpath' to the
       // file under the 'path' key, which is the same as what the
       // TypeScript compiler does. Make it relative so that the files are
       // movable. Not strictly required but looks better.
-      references: references?.map((p) => ({ path: p })),
+      references: references?.map((p) => ({ path: utils.posixPath(p) })),
     };
   }
 
@@ -680,9 +686,10 @@ export class Compiler {
       const tsconfig = parseTsconfigJson(fs.readFileSync(tsconfigFile, 'utf8'), tsconfigFile);
 
       // Add references to any TypeScript package we find that is 'composite' enabled.
-      // Make it relative. The peer's path has its symlinks resolved, so the project root's are resolved too.
+      // Make it relative. The peer's path has its symlinks resolved, so the project root's are resolved too. Both as
+      // native real paths: on Windows, the JavaScript realpath keeps 8.3 short names such as RUNNER~1.
       if (tsconfig.compilerOptions?.composite) {
-        ret.push(path.relative(fs.realpathSync(this.options.projectInfo.projectRoot), path.dirname(tsconfigFile)));
+        ret.push(utils.relativeRealPath(this.options.projectInfo.projectRoot, path.dirname(tsconfigFile)));
       } else {
         // Not a composite package--if this package is in a 'node_modules' directory, that is most
         // likely correct, otherwise it is most likely an error (heuristic).
@@ -850,7 +857,9 @@ function deriveEntry(projectRoot: string, projectInfo: ProjectInfo, rootDir?: st
  * does.
  */
 function relativeConfigPath(projectRoot: string, configPath: string | undefined): string | undefined {
-  return configPath != null && path.isAbsolute(configPath) ? path.relative(projectRoot, configPath) : configPath;
+  return configPath != null && path.isAbsolute(configPath)
+    ? utils.posixPath(path.relative(projectRoot, configPath))
+    : configPath;
 }
 
 /**
@@ -864,7 +873,7 @@ function missingEntryDiagnostic(entry: string, projectInfo: ProjectInfo, rootDir
     return JsiiDiagnostic.JSII_0004_COULD_NOT_FIND_ENTRYPOINT.createDetached(entry);
   }
   const fromRootDir = path.relative(rootDir ?? '.', dts);
-  const suggestion = isOutsideOfDirectory(fromRootDir) ? undefined : path.join(outDir, fromRootDir);
+  const suggestion = isOutsideOfDirectory(fromRootDir) ? undefined : utils.posixPath(path.join(outDir, fromRootDir));
   return JsiiDiagnostic.JSII_0008_TYPES_OUTSIDE_OUT_DIR.createDetached(dts, outDir, suggestion);
 }
 
@@ -892,10 +901,11 @@ export function buildProject(options: BuildProjectOptions): BuildProjectResult {
 /**
  * Open the TypeScript 7 project of the tsconfig.
  *
- * TypeScript 7 no longer infers `rootDir` from the common directory of the sources when `outDir` is set (TS5011).
- * jsii on TypeScript 6 relied on that inference for the output layout, and recorded the inferred directory as
- * `metadata.tscRootDir`. For a generated tsconfig, this infers it from the root files, writes it into the tsconfig and
- * opens the project again.
+ * TypeScript 7 no longer infers `rootDir` from the common directory of the sources when `outDir` is set. jsii on
+ * TypeScript 6 relied on that inference for the output layout, and recorded the inferred directory as
+ * `metadata.tscRootDir`. For a generated tsconfig with an `outDir` and no `rootDir`, this infers it from the root files,
+ * writes it into the tsconfig and opens the project again. TypeScript does not always report this case (TS5011), for
+ * example not for a composite project, so it is checked on the options.
  */
 function openProject(options: BuildProjectOptions): { host: CompilerHost; project: TypeScriptProject } {
   const { projectRoot, projectInfo, tsconfigFileName } = options;
@@ -904,12 +914,12 @@ function openProject(options: BuildProjectOptions): { host: CompilerHost; projec
   if (!options.generatedTsconfig || projectInfo.tsc?.rootDir != null) {
     return { host, project };
   }
-  // Only the diagnostics of the options and of the tsconfig. The full type check is slow, and the build runs it later.
-  const configDiagnostics = collectTsDiagnostics(project.program, CONFIG_DIAGNOSTICS);
-  const inferred = configDiagnostics.some((d) => d.code === 5011)
-    ? inferRootDir(project.rootFileNames, projectRoot)
-    : undefined;
-  if (inferred == null) {
+  const compilerOptions = project.program.getCompilerOptions();
+  const inferred =
+    compilerOptions.outDir != null && compilerOptions.rootDir == null
+      ? inferRootDir(project.rootFileNames, projectRoot)
+      : undefined;
+  if (!inferred) {
     return { host, project };
   }
   const tsconfigPath = path.join(projectRoot, tsconfigFileName ?? 'tsconfig.json');
@@ -1301,15 +1311,6 @@ const ALL_DIAGNOSTICS = [
   'getSyntacticDiagnostics',
   'getSemanticDiagnostics',
 ];
-
-/**
- * Collect the program's pre-emit diagnostics (options, global, syntactic and
- * semantic) from the program and map them to jsii's `Diagnostic` for the
- * standard reporting pipeline.
- */
-function collectTsDiagnostics(program: any, names = ALL_DIAGNOSTICS): Diagnostic[] {
-  return toDiagnostics(tsDiagnosticsOf(program, names));
-}
 
 /** The program's pre-emit diagnostics, in the shape of the API. */
 function tsDiagnosticsOf(program: any, names = ALL_DIAGNOSTICS): any[] {

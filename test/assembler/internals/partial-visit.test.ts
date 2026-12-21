@@ -50,7 +50,7 @@ afterEach(() => {
 
 /** An assembler of the project as `host` sees it. */
 function assemblerOf(host: CompilerHost, reuse?: AssemblerOptions['reuse']): Assembler {
-  const { projectInfo } = loadProjectInfo(projectRoot);
+  const projectInfo = loadProjectInfo(projectRoot);
   const project = host.getProject();
   const layout = outputLayout({ projectRoot, projectInfo }, project);
   return new Assembler(host.ts, project, {

@@ -98,6 +98,27 @@ describe('the generated tsconfig', () => {
     }
   });
 
+  test.each([{ flags: [] }, { flags: ['--project-references'] }])(
+    'infers rootDir from the sources when only outDir is set (flags: $flags)',
+    async ({ flags }) => {
+      const { dir, result } = await cli(
+        { 'lib/index.ts': 'export class MarkerA {}' },
+        { types: 'build/index.d.ts', main: 'build/index.js', jsii: { targets: {}, tsc: { outDir: 'build' } } },
+        '--fail-on-warnings',
+        ...flags,
+      );
+      try {
+        expect(result.exitCode).toBeUndefined();
+        expect(existsSync(join(dir, 'build', 'index.js'))).toBe(true);
+        expect(loadAssemblyFromPath(dir).metadata).toEqual(
+          expect.objectContaining({ tscRootDir: 'lib', tscOutDir: 'build' }),
+        );
+      } finally {
+        rmSync(dir, { force: true, recursive: true });
+      }
+    },
+  );
+
   test('records an absolute rootDir relative to the package root in the assembly', async () => {
     const dir = makeCliProject({ 'index.ts': null, 'jsii-rootdir/index.ts': 'export class MarkerA {}' });
     try {
@@ -121,7 +142,7 @@ describe('the generated tsconfig', () => {
   });
 
   test.each([
-    { sources: '.', rootDir: undefined, advice: `Set it to "${join('dist', 'index.d.ts')}"` },
+    { sources: '.', rootDir: undefined, advice: 'Set it to "dist/index.d.ts"' },
     { sources: 'lib', rootDir: 'lib', advice: 'Point "types" and "main" at the compiled files' },
   ])('reports "types" outside of outDir (sources in $sources)', async ({ sources, rootDir, advice }) => {
     const { dir, result } = await cli(
@@ -580,7 +601,7 @@ function expectedTypeScriptConfig() {
       types: ['*'],
     },
     exclude: ['node_modules'],
-    include: [join('**', '*.ts')],
+    include: ['**/*.ts'],
   };
 }
 

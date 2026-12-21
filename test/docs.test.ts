@@ -102,6 +102,46 @@ test('does not validate a param-like word in inline code as a parameter tag', ()
   expect(classType.methods![0].parameters![0].docs!.summary).toBe('Actual argument.');
 });
 
+test.each([
+  ['@param x - the text', 'the text.'],
+  ['@param x the text', 'the text.'],
+  ['@param x -the text', '-the text.'],
+  ['@param x --flag to set', '--flag to set.'],
+  ['@param x -1 is the default', '-1 is the default.'],
+  ['@param x -\n       * the text', 'the text.'],
+  ['@param x - first line\n       * second line', 'first line second line.'],
+])('the hyphen after the name of a @param tag is not part of its docs: %j', (tag, summary) => {
+  const assembly = compile(`
+    export class Foo {
+      /**
+       * Summary.
+       *
+       * ${tag}
+       */
+      public bar(x: string) { Array.isArray(x); }
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.methods![0].parameters![0].docs!.summary).toBe(summary);
+});
+
+test('a @param tag with nothing after the hyphen has no docs', () => {
+  const assembly = compile(`
+    export class Foo {
+      /**
+       * Summary.
+       *
+       * @param x -
+       */
+      public bar(x: string) { Array.isArray(x); }
+    }
+  `);
+
+  const classType = assembly.types!['testpkg.Foo'] as spec.ClassType;
+  expect(classType.methods![0].parameters![0].docs).toBeUndefined();
+});
+
 // ----------------------------------------------------------------------
 test('separate long doc comment into summary and remarks', () => {
   const assembly = compile(`

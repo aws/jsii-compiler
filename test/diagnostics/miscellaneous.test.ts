@@ -63,8 +63,10 @@ describe('JSII9003 miscellaneous/unresolveable-module', () => {
   });
 
   test('is reported when a type is declared in a location that is not part of any package', () => {
+    // Imports take `/` separators, on Windows too.
+    const externalModule = `${externalDir.split(path.sep).join('/')}/external`;
     const diagnostics = compileJsiiForDiagnostics(`
-      import { External } from '${externalDir}/external';
+      import { External } from '${externalModule}';
       export class Klass {
         public method(): External {
           return null as any;
@@ -75,7 +77,7 @@ describe('JSII9003 miscellaneous/unresolveable-module', () => {
     expect(diagnostics).toContainEqual(
       expect.objectContaining({
         jsiiCode: 9003,
-        messageText: `Unable to resolve module location "${externalDir}/external"`,
+        messageText: `Unable to resolve module location "${externalModule}"`,
       }),
     );
   });

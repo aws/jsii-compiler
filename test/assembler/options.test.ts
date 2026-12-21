@@ -1,4 +1,3 @@
-import * as path from 'node:path';
 import { compileJsiiForTest, JsiiDiagnostic } from '../../src';
 
 describe('stripDeprecatedAllowListFile', () => {
@@ -55,7 +54,7 @@ describe('tsc outDir without rootDir', () => {
     expect(result.type).toBe('failure');
     expect(result.diagnostics.filter(JsiiDiagnostic.isJsiiDiagnostic).map((d) => d.messageText)).toContainEqual(
       'The "types" entry in package.json ("index.d.ts") is outside of the TypeScript outDir ("dist"), so the entry ' +
-        `point cannot be found. Set it to "${path.join('dist', 'index.d.ts')}" and update "main" to match.`,
+        `point cannot be found. Set it to "dist/index.d.ts" and update "main" to match.`,
     );
   });
 });

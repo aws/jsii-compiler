@@ -179,13 +179,14 @@ export class BuildWorkflow {
                 }
                 return [`${release.majorVersion}.x`];
               }),
+              'os': ['ubuntu-latest', 'windows-latest'],
             },
           },
         },
-        name: 'test (node ${{ matrix.node-version }})',
+        name: 'test (node ${{ matrix.node-version }}, ${{ matrix.os }})',
         needs: ['build'],
         permissions: {},
-        runsOn: ['ubuntu-latest'],
+        runsOn: ['${{ matrix.os }}'],
         steps: [
           {
             name: 'Download artifact',
@@ -194,7 +195,16 @@ export class BuildWorkflow {
           },
           {
             name: 'Enable corepack',
-            run: 'corepack enable',
+            shell: 'bash',
+            run: [
+              '# The pre-installed Yarn Classic shims on Windows GHA runners shadow',
+              "# Corepack's yarn proxy. Re-installing corepack globally replaces them.",
+              '# See: https://github.com/actions/setup-node/issues/531',
+              'if [[ "$RUNNER_OS" == "Windows" ]]; then',
+              '  npm install -g corepack@0.34.6 --force',
+              'fi',
+              'corepack enable',
+            ].join('\n'),
           },
           {
             name: 'Setup Node.js',
@@ -209,11 +219,12 @@ export class BuildWorkflow {
             run: 'yarn install --immutable',
           },
           // Re-run post-compile to ensure /fixtures/ symlinks are correctly present...
+          // `yarn projen` rather than `npx projen`, which can't find the projen bin of the downloaded artifact on Windows.
           {
             name: 'Re-run post-compile',
-            run: 'npx projen post-compile',
+            run: 'yarn projen post-compile',
           },
-          { name: 'Test', run: 'npx projen test' },
+          { name: 'Test', run: 'yarn projen test' },
           {
             name: 'Assert clean working directory',
             run: 'git diff --cached --exit-code',
