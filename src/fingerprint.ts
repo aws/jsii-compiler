@@ -26,7 +26,27 @@ export function assemblyFiles(assembly: spec.Assembly, compress: boolean): Assem
   if (!compress) {
     return [{ name: spec.SPEC_FILE_NAME, data: text(JSON.stringify(assembly, null, 2)) }];
   }
-  const gzipped = zlib.gzipSync(JSON.stringify(assembly));
+  return compressedFiles(JSON.stringify(assembly));
+}
+
+/**
+ * The files of `fingerprint(assembly)`, as `assemblyFiles` makes them. The sorted assembly is turned into text once,
+ * for its hash and for the compressed file: the fingerprint is its last key, so it is added at the end of that text.
+ */
+export function fingerprintedFiles(assembly: spec.Assembly, compress: boolean): AssemblyFile[] {
+  if (!compress) {
+    return assemblyFiles(fingerprint(assembly), false);
+  }
+  delete (assembly as any).fingerprint;
+  const sortedText = JSON.stringify(sortJson(assembly));
+  const hash = crypto.createHash('sha256').update(sortedText).digest('base64');
+  return compressedFiles(`${sortedText.slice(0, -1)},"fingerprint":${JSON.stringify(hash)}}`);
+}
+
+/** The `.jsii` file that points to the compressed file, and the compressed file of the assembly's text. */
+function compressedFiles(assemblyText: string): AssemblyFile[] {
+  const text = (value: string) => new TextEncoder().encode(value);
+  const gzipped = zlib.gzipSync(assemblyText);
   return [
     {
       name: spec.SPEC_FILE_NAME,

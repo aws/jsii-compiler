@@ -18,7 +18,7 @@ import { isMainThread, MessageChannel, receiveMessageOnPort, Worker, workerData 
 import type * as spec from '@jsii/spec';
 import * as log4js from 'log4js';
 import { loadTypeScriptApi } from './compiler-host';
-import { AssemblyFile, assemblyFiles, fingerprint } from './fingerprint';
+import { AssemblyFile, fingerprintedFiles } from './fingerprint';
 import { jsClassIndices, withoutSourceMapComment } from './transforms/emitted-js';
 
 /** Below this many files, starting the worker's TypeScript process costs more time than the background check saves. */
@@ -155,7 +155,7 @@ function makeAssemblyFiles(
   job: { assembly: spec.Assembly; compress: boolean },
 ): void {
   try {
-    const files = assemblyFiles(fingerprint(job.assembly), job.compress);
+    const files = fingerprintedFiles(job.assembly, job.compress);
     data.port.postMessage(
       { assemblyFiles: files },
       files.map((f) => f.data.buffer as ArrayBuffer),
