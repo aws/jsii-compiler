@@ -748,8 +748,10 @@ export class JsiiDiagnostic implements Diagnostic {
 
   public static readonly JSII_7000_NON_EXISTENT_PARAMETER = Code.warning({
     code: 7000,
-    formatter: (method: spec.Method, param: string) =>
-      `Documentation for method "${method.name}" refers to non-existent @param "${param}"`,
+    formatter: (callable: spec.Callable, param: string) => {
+      const target = spec.isMethod(callable) ? `method "${callable.name}"` : 'constructor';
+      return `Documentation for ${target} refers to non-existent @param "${param}"`;
+    },
     name: 'documentation/non-existent-parameter',
   });
 

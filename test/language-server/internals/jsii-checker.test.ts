@@ -807,6 +807,11 @@ describe('the quick fixes of errors', () => {
     ],
     [
       'JSII7000',
+      'export class Foo {\n  /** @param scopee the scope */\n  public constructor(scope: string) {}\n}\n',
+      'Rename @param "scopee" to "scope"',
+    ],
+    [
+      'JSII7000',
       'export class Foo {\n  /**\n   * Greets.\n   * @param nope a missing param\n   *   on two lines\n   * @returns nothing\n   */\n  public greet() {\n    return 1;\n  }\n}\n',
       'Remove @param "nope"',
     ],
