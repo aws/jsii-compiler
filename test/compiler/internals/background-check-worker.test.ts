@@ -3,6 +3,7 @@ import * as nodeModule from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+import * as zlib from 'node:zlib';
 import * as spec from '@jsii/spec';
 
 import { resolveTypeScript7PackageDir } from '../../../src/compiler-host';
@@ -181,10 +182,18 @@ test('posts the error when the TypeScript package cannot be loaded', () => {
 
 // Direct: jest cannot see code that runs in a worker thread, so the worker code is loaded in this thread.
 test.each([false, true])(
-  'makes the files of an assembly as writeAssembly writes them (compress: %s)',
+  'makes the files of an assembly with the text writeAssembly writes (compress: %s)',
   async (compress) => {
     fs.writeFileSync(path.join(projectRoot, 'a.ts'), 'export class A {}\n');
-    const assembly = { name: 'testpkg', version: '1.0.0', types: { 'testpkg.A': { kind: 'class', fqn: 'testpkg.A' } } };
+    const assembly = {
+      name: 'testpkg',
+      version: '1.0.0',
+      submodules: { 'testpkg.sub': {} },
+      types: {
+        'testpkg.A': { kind: 'class', fqn: 'testpkg.A' },
+        'testpkg.sub.B': { kind: 'class', fqn: 'testpkg.sub.B' },
+      },
+    };
     const { port, done } = runWorker({ keepPort: true });
 
     port.postMessage({ assembly, compress });
@@ -192,13 +201,23 @@ test.each([false, true])(
     port.close();
 
     const expected = fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-worker-expected-'));
+    const made = fs.mkdtempSync(path.join(os.tmpdir(), 'jsii-worker-made-'));
     try {
       spec.writeAssembly(expected, fingerprint(structuredClone(assembly) as any), { compress });
-      expect(assemblyFiles.map((f: any) => [f.name, Buffer.from(f.data).toString('base64')])).toEqual(
-        fs.readdirSync(expected).map((name) => [name, fs.readFileSync(path.join(expected, name)).toString('base64')]),
+      // The compressed file has one gzip member per submodule, so its text is compared, not its bytes.
+      const textOf = (name: string, data: Uint8Array) =>
+        (name.endsWith('.gz') ? zlib.gunzipSync(data) : Buffer.from(data)).toString('utf8');
+      expect(assemblyFiles.map((f: any) => [f.name, textOf(f.name, f.data)])).toEqual(
+        fs.readdirSync(expected).map((name) => [name, textOf(name, fs.readFileSync(path.join(expected, name)))]),
       );
+      // @jsii/spec's reader reads all the gzip members.
+      for (const file of assemblyFiles) {
+        fs.writeFileSync(path.join(made, file.name), file.data);
+      }
+      expect(spec.loadAssemblyFromPath(made, false)).toEqual(spec.loadAssemblyFromPath(expected, false));
     } finally {
       fs.rmSync(expected, { recursive: true, force: true });
+      fs.rmSync(made, { recursive: true, force: true });
     }
     expect(Atomics.load(done, 3)).toBe(1);
   },
