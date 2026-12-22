@@ -48,6 +48,11 @@ export interface EmitProjectOptions {
   };
   /** What --strip-deprecated removes from the `.d.ts` files. */
   readonly declarationsStripping?: DeclarationsStripping;
+  /**
+   * The source files to emit alone. The output files of the other source files are those of the build before, which
+   * stay as they are. Without it, the whole project is emitted.
+   */
+  readonly onlyFiles?: readonly string[];
 }
 
 export interface EmitProjectResult {
@@ -93,13 +98,17 @@ export function emitProject(
   const stripper =
     options.declarationsStripping && new DeclarationsStripper(ts, project, options.declarationsStripping);
   const tsFileByDtsRel = stripper != null ? tsFilesByDtsRel(project, options) : new Map<string, string>();
-  const result = emitOnce(project, options.emitResult);
+  const result =
+    options.onlyFiles != null ? emitFiles(project, options.onlyFiles) : emitOnce(project, options.emitResult);
   // The TypeScript 7 process may leave out `emittedFiles`. The `.js` files with classes are then enough for the rtti.
   const reported: string[] | undefined = result?.emittedFiles;
   const outputNames = reported !== undefined ? reported : [...classes.byJsRel.keys()];
 
+  // The `.js` files of the whole project, also when only some are emitted: `classesOfJs` tells them apart by them.
   const emittedJsRels = new Set(
-    outputNames.filter((n) => /\.js$/.test(n)).map((n) => normalizeRel(path.relative(root, path.resolve(root, n)))),
+    (options.onlyFiles != null ? allJsFiles(project, options) : outputNames)
+      .filter((n) => /\.js$/.test(n))
+      .map((n) => normalizeRel(path.relative(root, path.resolve(root, n)))),
   );
   const emittedFiles: string[] = [];
   for (const name of outputNames) {
@@ -181,6 +190,37 @@ function emitOnce(project: TypeScriptProject, emitResult: EmitProjectOptions['em
     throw new Error(`TypeScript emit was skipped${reasons.length ? `: ${reasons.join('; ')}` : ''}`);
   }
   return result;
+}
+
+/**
+ * Emit `files` alone. TypeScript gives the text of their `.js` and `.d.ts` files, and they are written here, as the
+ * emit of the whole program writes them.
+ */
+function emitFiles(
+  project: TypeScriptProject,
+  files: readonly string[],
+): { emittedFiles: string[]; diagnostics: any[] } {
+  const outputs = [project.program.getJavaScriptEmit(files), project.program.getDeclarationEmit(files)];
+  const emittedFiles: string[] = [];
+  const diagnostics: any[] = [];
+  for (const output of outputs) {
+    if (output.emitSkipped) {
+      throw new Error(`TypeScript emit was skipped for ${files.join(', ')}`);
+    }
+    diagnostics.push(...output.diagnostics);
+    for (const [name, { text }] of output.outputFiles) {
+      fs.writeFileSync(name, text, 'utf8');
+      emittedFiles.push(name);
+    }
+  }
+  return { emittedFiles, diagnostics };
+}
+
+/** The `.js` file of each source file of the project, which is what the emit of the whole project writes. */
+function allJsFiles(project: TypeScriptProject, options: EmitProjectOptions): string[] {
+  return project.rootFileNames
+    .filter((f) => !/\.d\.ts$/.test(f))
+    .map((f) => sourceRelToJsRel(normalizeRel(path.relative(options.projectRoot, f)), options.outDir, options.rootDir));
 }
 
 /**

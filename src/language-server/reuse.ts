@@ -17,8 +17,8 @@ import { LspDiagnostic, LspRange } from './lsp-protocol';
  */
 const MAX_TYPES_TO_REVISIT = 3_000;
 
-/** A diagnostic of a run, with what is needed to tell whether the next run makes it again. */
-export interface CheckedDiagnostic {
+/** A diagnostic of a run, as far as the next run needs to know where it came from. */
+export interface RunDiagnostic {
   /** The file of the type whose visit reported it. The diagnostics of the exports and of the validator have none. */
   readonly ownerFile?: string;
   /** The file it is in, if it has a location. */
@@ -26,6 +26,10 @@ export interface CheckedDiagnostic {
   readonly isError: boolean;
   /** Whether the checks of the finished assembly reported it. They run only when the type model has no error. */
   readonly fromValidation: boolean;
+}
+
+/** A diagnostic of a run of the language server, with what the editor shows. */
+export interface CheckedDiagnostic extends RunDiagnostic {
   /** The diagnostic for the editor, with the URI of its file, if it has a location. */
   readonly lsp?: { readonly uri: string; readonly diagnostic: LspDiagnostic };
   /** Set on a suppressed warning: by a `@jsii suppress` directive (its key), else by `--silence-warnings`. */
@@ -41,8 +45,8 @@ export interface ReadSuppression {
   readonly range: LspRange;
 }
 
-/** What a run found. */
-export interface RunResult {
+/** What a run of the assembler found, as far as the next run can keep it: the language server's, or a build's. */
+export interface ReusableRun {
   /** Whether the assembler finished. */
   readonly assembled: boolean;
   /** The types of the assembly, by fqn. */
@@ -53,13 +57,18 @@ export interface RunResult {
   readonly fileOfType: ReadonlyMap<string, string>;
   /** The names of the declarations of the jsii types at the top level of each file. */
   readonly typeNames: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly diagnostics: readonly CheckedDiagnostic[];
-  /** The `@jsii suppress` directives the run read, by file. */
-  readonly suppressions: ReadonlyMap<string, readonly ReadSuppression[]>;
+  readonly diagnostics: readonly RunDiagnostic[];
   /** Whether the checks of the finished assembly ran. */
   readonly validated: boolean;
   /** What the walk over the exports found, for the next run. A run read from the cache has none. */
   readonly exportWalk?: WalkedExports;
+}
+
+/** What a run of the language server found. */
+export interface RunResult extends ReusableRun {
+  readonly diagnostics: readonly CheckedDiagnostic[];
+  /** The `@jsii suppress` directives the run read, by file. */
+  readonly suppressions: ReadonlyMap<string, readonly ReadSuppression[]>;
   /** The shape of each file as the run read it. Only a run read from the cache has them; else they are read again. */
   readonly shapes?: ReadonlyMap<string, FileShape>;
 }
@@ -72,7 +81,7 @@ export interface FileShape {
   readonly statements: ReadonlyArray<{ readonly typeName?: string; readonly hash: string }>;
 }
 
-export function typeNamesIn(run: RunResult, file: string): ReadonlySet<string> {
+export function typeNamesIn(run: ReusableRun, file: string): ReadonlySet<string> {
   return run.typeNames.get(file) ?? new Set();
 }
 
@@ -84,7 +93,7 @@ export function typeNamesIn(run: RunResult, file: string): ReadonlySet<string> {
  * Gives `undefined` when that is so many types that all of them are better visited.
  */
 export function filesToRevisit(
-  last: RunResult,
+  last: ReusableRun,
   changedFiles: readonly string[],
   fileOfType: ReadonlyMap<string, string>,
   filesUsing: (fqns: readonly string[]) => Iterable<string>,
@@ -130,7 +139,7 @@ function typeName(fqn: string): string {
 }
 
 /** Whether a type kept from `last` had an error that its visit reported. The validator does not run then. */
-export function hasErrorsOutside(last: RunResult, revisitFiles: ReadonlySet<string>): boolean {
+export function hasErrorsOutside(last: ReusableRun, revisitFiles: ReadonlySet<string>): boolean {
   return last.diagnostics.some((d) => d.isError && d.ownerFile != null && !revisitFiles.has(d.ownerFile));
 }
 
@@ -142,12 +151,12 @@ export function hasErrorsOutside(last: RunResult, revisitFiles: ReadonlySet<stri
  *
  * The new run must not validate when `last` did not: the diagnostics of the validation in the other files are missing.
  */
-export function mergeDiagnostics(
-  last: RunResult,
-  fresh: RunResult,
+export function mergeDiagnostics<D extends RunDiagnostic>(
+  last: { readonly diagnostics: readonly D[] },
+  fresh: { readonly diagnostics: readonly D[]; readonly validated: boolean },
   revisitFiles: ReadonlySet<string>,
-): CheckedDiagnostic[] {
-  const fromNewRun = (d: CheckedDiagnostic) =>
+): D[] {
+  const fromNewRun = (d: D) =>
     d.ownerFile != null ? revisitFiles.has(d.ownerFile) : d.file == null || revisitFiles.has(d.file);
   const kept = last.diagnostics.filter((d) => !fromNewRun(d) && (fresh.validated || !d.fromValidation));
   return [...kept, ...fresh.diagnostics.filter(fromNewRun)];
