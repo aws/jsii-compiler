@@ -6089,7 +6089,7 @@ __metadata:
     lockfile: "npm:^1.0.4"
     log4js: "npm:^6.9.1"
     npm: "npm:^12"
-    npm-check-updates: "npm:^20"
+    npm-check-updates: "npm:^23"
     prettier: "npm:^2.8.8"
     projen: "npm:^0.105.40"
     semver: "npm:^7.8.6"
@@ -6856,13 +6856,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"npm-check-updates@npm:^20":
-  version: 20.0.0
-  resolution: "npm-check-updates@npm:20.0.0"
+"npm-check-updates@npm:^23":
+  version: 23.1.0
+  resolution: "npm-check-updates@npm:23.1.0"
   bin:
     ncu: build/cli.js
     npm-check-updates: build/cli.js
-  checksum: 10c0/cf34e509aef8a801b567aea6c836b2064f824d854021e69c5c773afc5eae981d29ad06068a3fa0bcb85ccf765f0771fb925250c12f6f6a10c91f1e43c2aec621
+  checksum: 10c0/154233b979ad6d570c6dff3af86e3cb4e7b71aff763c4d50be1c1d5aaa08c87a45e10b84ec637c756b0937d08ff2a713f961979c90ae0263c2e3e449945f23cb
   languageName: node
   linkType: hard
 
