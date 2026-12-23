@@ -60,7 +60,7 @@
     "jsii-1.x": "npm:jsii@1",
     "lockfile": "^1.0.4",
     "npm": "^12",
-    "npm-check-updates": "^20",
+    "npm-check-updates": "^23",
     "prettier": "^2.8.8",
     "projen": "^0.105.40",
     "tar": "^7.5.24",
