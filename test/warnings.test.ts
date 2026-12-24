@@ -203,6 +203,23 @@ describe('inline @jsii suppress', () => {
     expect(result.type).toBe('success');
   });
 
+  test('a reason with a comma or on more lines does not fail the build', () => {
+    const result = compileJsiiForTest(
+      withReadme(`
+      export class Foo {
+        /**
+         * @jsii suppress JSII5019 this name is intentional, it mirrors
+         * the upstream API
+         */
+        public foo(): void { /* noop */ }
+      }
+    `),
+      { captureDiagnostics: true },
+      { failOnWarnings: true },
+    );
+    expect(result.type).toBe('success');
+  });
+
   test('multiple tags suppress multiple warnings', () => {
     const result = compileJsiiForTest(
       withReadme(`
