@@ -180,7 +180,8 @@ Individual warnings can be suppressed directly in source code using the `@jsii s
 when you want `--fail-on-warnings` enabled globally but need to allow specific instances of a warning.
 
 Each directive accepts a single warning identifier using the same formats as `--silence-warnings`. An optional text after
-the identifier is treated as an explanation comment. Use multiple directives to suppress multiple warnings:
+the identifier is treated as an explanation comment; it can contain commas and continue on the next lines. Use
+multiple directives to suppress multiple warnings:
 
 ```ts
 export class MyClass {

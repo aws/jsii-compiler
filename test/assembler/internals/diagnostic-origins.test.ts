@@ -95,6 +95,27 @@ test('a warning knows its node, its type, and the @jsii suppress that suppressed
   expect(assembler.isFromValidation(open)).toBe(false);
 });
 
+test('the reason of a @jsii suppress keeps its commas and the lines it wraps onto', () => {
+  const assembler = assembled(
+    [
+      'export class Greeter {',
+      '  /**',
+      '   * @jsii suppress JSII5018 the name is intentional, it mirrors',
+      '   * the upstream API',
+      '   */',
+      '  public readonly default = 1;',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  const [suppressed] = byCode(assembler, 5018);
+
+  expect(assembler.suppressionOf(suppressed)).toMatchObject({
+    code: 'JSII5018',
+    reason: 'the name is intentional, it mirrors the upstream API',
+  });
+});
+
 test('a diagnostic of a deferred check belongs to the type that deferred it, and the validator says so', () => {
   const assembler = assembled(
     ['export interface IBase {', '  greet(): void;', '}', 'export interface Greeter extends IBase {}', ''].join('\n'),

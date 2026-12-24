@@ -129,6 +129,25 @@ describe('@jsii with a list of directives', () => {
   });
 });
 
+describe('@jsii suppress with a reason', () => {
+  // The reason runs on to the next directive, so it can contain commas and wrap onto more lines.
+  test.each([
+    ['a comma', '/** @jsii suppress JSII5019 the name is intentional, see the docs */'],
+    ['more lines', '/**\n   * @jsii suppress JSII5019 the name is intentional\n   * because it mirrors the API\n   */'],
+  ])('a reason with %s is not read as another directive', (_, directive) => {
+    const source = `export class Foo {\n  ${directive}\n  public foo(): void {}\n}`;
+
+    expect(compileJsiiForDiagnostics(source).map((d) => d.jsiiCode)).not.toContain(2999);
+  });
+
+  test('a directive after the reason is still read', () => {
+    const source = '/**\n * @jsii suppress JSII5019 the name is intentional\n * ignore\n */\nexport class Foo {}';
+
+    expect(compileJsiiForTest(source).assembly.types ?? {}).toEqual({});
+    expect(compileJsiiForDiagnostics(source).map((d) => d.jsiiCode)).not.toContain(2999);
+  });
+});
+
 describe('@jsii with inline {@link} tags in the comment', () => {
   function compileWithDirective(directive: string) {
     const diagnostics = compileJsiiForDiagnostics(`

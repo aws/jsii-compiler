@@ -62,7 +62,7 @@ export class Directives {
           this.tsInternal ??= tag;
           break;
         case 'jsii': {
-          const lines = tag.text.split(/[\n,]/).flatMap((line) => (line.trim() ? [line.trim()] : []));
+          const lines = directiveLines(tag.text);
           if (lines.length === 0) {
             onDiagnostic(JsiiDiagnostic.JSII_2000_MISSING_DIRECTIVE_ARGUMENT.create(locationOf(node, tag)));
             continue;
@@ -109,6 +109,38 @@ export interface SuppressionDirective {
   readonly code: string;
   readonly reason?: string;
   readonly location: DiagnosticLocation;
+}
+
+/**
+ * Splits the text of a `@jsii` tag into its directives, one per comma or line.
+ *
+ * The reason of a `@jsii suppress` runs on to the next directive, so a reason
+ * that contains a comma or wraps onto more lines stays one directive.
+ */
+function directiveLines(text: string): string[] {
+  const lines: string[] = [];
+  let previousEnd = 0;
+  for (const match of text.matchAll(/[^\n,]+/g)) {
+    const line = match[0].trim();
+    if (!line) {
+      continue;
+    }
+    const last = lines.length - 1;
+    const continuesReason =
+      last >= 0 && firstWord(lines[last]) === 'suppress' && !Object.hasOwn(JSII_DIRECTIVES, firstWord(line));
+    if (continuesReason) {
+      const separator = text.slice(previousEnd, match.index).includes(',') ? ', ' : ' ';
+      lines[last] = `${lines[last]}${separator}${line}`;
+    } else {
+      lines.push(line);
+    }
+    previousEnd = match.index + match[0].length;
+  }
+  return lines;
+}
+
+function firstWord(text: string): string {
+  return text.split(/\s+/)[0];
 }
 
 function locationOf(node: DirectiveNode, tag: DocTag): DiagnosticLocation {
