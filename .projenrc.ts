@@ -210,7 +210,7 @@ project.addDevDeps('typescript@~6.0');
 // Both TypeScript packages provide a `tsc` binary, and which one a bare `tsc` resolves to depends on how the task is
 // started: `npx projen` gets TypeScript 7, but `yarn build` and `yarn release` get TypeScript 6. Point every `tsc` step
 // at the TypeScript 7 binary so all of them compile with the same version.
-const TSC = 'node_modules/@typescript/native/bin/tsc';
+const TSC = 'node_modules/@typescript/native/bin/tsc.js';
 
 // Each base tsconfig sets the options its rule set requires, with the values of the tsconfig jsii generates.
 const generatedCompilerOptions = convertForJson(BASE_COMPILER_OPTIONS);
@@ -273,7 +273,7 @@ project.addDeps(
   'semver',
   'semver-intersect',
   'spdx-license-list',
-  '@typescript/native@npm:typescript@7.1.2',
+  '@typescript/native@npm:typescript@7.2.0-dev.20261217.1',
   'yargs',
 );
 
