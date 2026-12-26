@@ -168,6 +168,7 @@ jobs:
       fail-fast: false
       matrix:
         node-version:
+          - 20.x
           - 22.x
           - 24.x
           - 26.x
@@ -276,6 +277,7 @@ jobs:
       fail-fast: false
       matrix:
         node-version:
+          - 20.x
           - 22.x
           - 24.x
           - 26.x
