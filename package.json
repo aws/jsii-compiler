@@ -62,15 +62,15 @@
     "npm": "^12",
     "npm-check-updates": "^20",
     "prettier": "^2.8.8",
-    "projen": "^0.105.39",
+    "projen": "^0.105.44",
     "tar": "^7.5.24",
     "ts-jest": "^29.4.15",
     "ts-node": "^10.9.2",
     "tsx": "^4.23.16"
   },
   "dependencies": {
-    "@jsii/check-node": "1.144.0",
-    "@jsii/spec": "1.144.0",
+    "@jsii/check-node": "1.500.0",
+    "@jsii/spec": "1.500.0",
     "case": "^1.6.3",
     "chalk": "^4",
     "fast-deep-equal": "^3.1.3",
