@@ -3640,6 +3640,9 @@ export class Assembler {
           }
         }
         this._verifyConsecutiveOptionals(effectiveCtor, initializer.parameters);
+        if (ctorSym != null) {
+          this._validateReferencedDocParams(ctorSym, effectiveCtor, initializer);
+        }
       }
       // strada: initializer docs come from the constructor symbol's JSDoc
       // (summary/remarks + tags like @default), same as any member.
@@ -5550,17 +5553,17 @@ export class Assembler {
   // -------------------------------------------------------------------------
 
   /**
-   * Every `@param` of a method's docs must name one of its parameters (JSII7000).
+   * Every `@param` on a method or constructor must name one of its parameters (JSII7000).
    */
-  private _validateReferencedDocParams(msym: any, decl: any, method: spec.Method): void {
-    const actualNames = new Set((method.parameters ?? []).map((p) => p.name));
-    for (const tag of this._docTags(msym)) {
+  private _validateReferencedDocParams(sym: any, decl: any, callable: spec.Callable): void {
+    const actualNames = new Set((callable.parameters ?? []).map((p) => p.name));
+    for (const tag of this._docTags(sym)) {
       if (tag.name !== 'param') {
         continue;
       }
       const param = parseParamTag(tag).name ?? tag.text.split(' ')[0];
       if (!actualNames.has(param)) {
-        this._report(JsiiDiagnostic.JSII_7000_NON_EXISTENT_PARAMETER, decl, method, param);
+        this._report(JsiiDiagnostic.JSII_7000_NON_EXISTENT_PARAMETER, decl, callable, param);
       }
     }
   }

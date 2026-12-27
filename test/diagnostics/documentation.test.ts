@@ -23,9 +23,30 @@ describe('JSII7000 documentation/non-existent-parameter', () => {
     );
   });
 
+  test('is reported when @param refers to a parameter the constructor does not have', () => {
+    const diagnostics = compileJsiiForDiagnostics(`
+      export class Klass {
+        /**
+         * @param scopee the scope
+         * @param id the identifier
+         */
+        public constructor(scope: string, id: string) {}
+      }
+    `);
+
+    expect(diagnostics.filter((d) => d.jsiiCode === 7000)).toEqual([
+      expect.objectContaining({
+        messageText: 'Documentation for constructor refers to non-existent @param "scopee"',
+      }),
+    ]);
+  });
+
   test('is not reported when every @param exists', () => {
     const diagnostics = compileJsiiForDiagnostics(`
       export class Klass {
+        /** @param name the name */
+        public constructor(name: string) {}
+
         /**
          * @param actual the parameter
          */
