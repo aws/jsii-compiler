@@ -4,7 +4,7 @@ name: auto-tag-releases-v6.0
 run-name: Auto-Tag Release (v6.0)
 on:
   schedule:
-    - cron: 0 10 * * 1
+    - cron: 0 5 * * 1
   workflow_dispatch: {}
 jobs:
   pre-flight:
