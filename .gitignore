@@ -52,7 +52,6 @@ jspm_packages/
 !/.eslintrc.json
 !/projenrc/tsconfig.json
 !/.github/workflows/upgrade-main.yml
-!/.github/workflows/upgrade-maintenance-v5.9.yml
 !/.github/workflows/upgrade-preview-v7.1.yml
 !/.vscode/settings.json
 !/.vscode/extensions.json
@@ -66,8 +65,6 @@ jspm_packages/
 !/.github/workflows/release.yml
 !/.github/workflows/auto-tag-dev.yml
 !/.github/workflows/auto-tag-releases.yml
-!/.github/workflows/auto-tag-dev-v5.9.yml
-!/.github/workflows/auto-tag-releases-v5.9.yml
 !/.github/workflows/auto-tag-dev-v7.1.yml
 !/.backportrc.json
 !/.github/workflows/backport.yml
